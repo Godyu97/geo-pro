@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
@@ -323,6 +324,191 @@ test("brand owners can register, accept and dispute their own deliveries", async
         expect(remaining).toEqual({ account: false, brand: false, delivery: false });
       }
       if (brandId) expect(await sql`select 1 from brand_version where brand_id = ${brandId}`).toHaveLength(0);
+    } finally {
+      await sql.end();
+    }
+  }
+});
+
+test("authorized member registers delivery linked to snapshot and export job, owner signs off, read_only is restricted", async ({ context, page, browser }) => {
+  test.setTimeout(150_000);
+  const url = process.env.DATABASE_URL;
+  if (!url || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname)) {
+    throw new Error("Delivery acceptance tests require loopback PostgreSQL");
+  }
+  const sql = postgres(url, { max: 1 });
+  const memberCtx = await browser.newContext({ baseURL: origin });
+  const readOnlyCtx = await browser.newContext({ baseURL: origin });
+  const outsiderCtx = await browser.newContext({ baseURL: origin });
+  const accounts: Awaited<ReturnType<typeof register>>[] = [];
+  let brandId: string | undefined;
+
+  try {
+    const owner = await register(context);
+    const member = await register(memberCtx);
+    const readOnly = await register(readOnlyCtx);
+    await register(outsiderCtx).then((acc) => accounts.push(acc));
+    accounts.push(owner, member, readOnly);
+
+    const brandResp = await context.request.post("/api/brands", {
+      headers,
+      data: {
+        action: "submit",
+        actorId: owner.id,
+        operationId: randomUUID(),
+        target: null,
+        expectedDraft: null,
+        acceptedPolicyVersion: publishedRetentionVersion(),
+        fields: {
+          name: "授权协作交付测试品牌",
+          description: "Synthetic delivery authorization fixture.",
+          website: "https://delivery-auth.example.com",
+          aliases: [],
+          region: "CN",
+          language: "zh-CN",
+          competitors: [],
+          questions: [],
+        },
+      },
+    });
+    expect(brandResp.status()).toBe(200);
+    brandId = (await brandResp.json()).id as string;
+
+    expect((await context.request.post("/api/settings/team/grants", {
+      headers,
+      data: { userId: member.id, brandId, role: "member" },
+    })).status()).toBe(200);
+    expect((await context.request.post("/api/settings/team/grants", {
+      headers,
+      data: { userId: readOnly.id, brandId, role: "read_only" },
+    })).status()).toBe(200);
+
+    const seeded = JSON.parse(execFileSync(process.execPath, [
+      "--conditions=react-server",
+      "scripts/e2e-m0-fixture.mjs",
+      "report-observations",
+      JSON.stringify({ userId: owner.id, brandId }),
+    ], { encoding: "utf8" })) as {
+      before: { start: string; endExclusive: string; samples: unknown[] };
+      after: { start: string; endExclusive: string; samples: unknown[] };
+    };
+    const retestResp = await context.request.post("/api/reports", {
+      headers,
+      data: {
+        action: "request-retest",
+        brandId,
+        operationId: randomUUID(),
+        kind: "exploratory",
+        intent: "diagnostic",
+        track: "model_api",
+        timezone: "Asia/Shanghai",
+        entityVersion: 1,
+        before: seeded.before,
+        after: seeded.after,
+        locale: "zh-CN",
+        metric: "recommendation_rate",
+      },
+    });
+    expect(retestResp.status()).toBe(200);
+    const retestId = (await retestResp.json()).retest.id as string;
+    const snapResp = await context.request.post("/api/reports", {
+      headers,
+      data: {
+        action: "generate-report",
+        brandId,
+        operationId: randomUUID(),
+        retestId,
+        before: seeded.before,
+        after: seeded.after,
+        locale: "zh-CN",
+        metric: "recommendation_rate",
+        brandName: "授权协作交付测试品牌",
+      },
+    });
+    expect(snapResp.status()).toBe(200);
+    const snapshotId = (await snapResp.json()).snapshot.id as string;
+
+    const exportJobId = randomUUID();
+    const exportOperationId = randomUUID();
+    const versionId = randomUUID();
+    const nowIso = new Date().toISOString();
+    await sql`
+      insert into content_export_job (
+        id, brand_id, owner_id, operation_id, status, selection_json,
+        preflight_json, chosen_subset_json, result_package_ids_json, error, created_at, updated_at
+      ) values (
+        ${exportJobId}, ${brandId}, ${owner.id}, ${exportOperationId}, 'ready',
+        ${JSON.stringify({ versionIds: [versionId], mode: "formal" })},
+        ${JSON.stringify({
+          items: [{ versionId, title: "交付包内容版本夹具", status: "approved", targetChannel: "primary_page", kind: "formal", eligible: true }],
+          eligibleVersionIds: [versionId],
+          checkedAt: nowIso,
+        })},
+        ${JSON.stringify([versionId])},
+        ${JSON.stringify([randomUUID()])},
+        null, ${nowIso}, ${nowIso}
+      )`;
+
+    const memberPage = await memberCtx.newPage();
+    await visit(memberPage, "zh-CN", 1440);
+    const memberMain = memberPage.getByRole("main");
+    const memberForm = memberMain.getByRole("form", { name: zh.deliveries.registerTitle });
+    const linkedTitle = "成员登记关联快照与交付包";
+    await memberForm.getByRole("textbox", { name: zh.deliveries.deliveryTitle }).fill(linkedTitle);
+    await memberForm.getByRole("combobox", { name: zh.deliveries.snapshotLabel }).selectOption(snapshotId);
+    await memberForm.getByRole("combobox", { name: zh.deliveries.exportJobLabel }).selectOption(exportJobId);
+    await memberForm.getByRole("button", { name: zh.deliveries.registerDelivery }).click();
+    await expect(memberForm.getByRole("status")).toHaveText(zh.deliveries.saved);
+
+    const memberCard = memberMain.getByRole("article", { name: linkedTitle, exact: true });
+    await expect(memberCard.getByText(zh.deliveries.statusPending, { exact: true })).toBeVisible();
+    const snapLink = memberCard.getByRole("link", { name: zh.deliveries.openSnapshotDetail });
+    await expect(snapLink).toHaveAttribute("href", `/dashboard/reports?brandId=${brandId}#report-snapshot-${snapshotId}`);
+    const exportLink = memberCard.getByRole("link", { name: zh.deliveries.openExportJobDetail });
+    await expect(exportLink).toHaveAttribute("href", `/dashboard/content?brandId=${brandId}&op=${exportOperationId}#batch-preflight-heading`);
+
+    // Verify snapshot jump link navigates cleanly
+    await snapLink.click();
+    await expect(memberPage).toHaveURL(new RegExp(`/dashboard/reports\\?brandId=${brandId}#report-snapshot-${snapshotId}$`));
+    await expect(memberPage.locator(`#report-snapshot-${snapshotId}`)).toBeVisible();
+
+    // Owner refreshes and accepts the member-registered delivery
+    await visit(page, "en", 1440);
+    const ownerCard = page.getByRole("main").getByRole("article", { name: linkedTitle, exact: true });
+    await expect(ownerCard.getByText(en.deliveries.statusPending, { exact: true })).toBeVisible();
+    await ownerCard.getByRole("button", { name: en.deliveries.accept, exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: en.deliveries.confirmAcceptance });
+    await dialog.getByRole("button", { name: en.deliveries.confirmAcceptance }).click();
+    await expect(dialog).toBeHidden();
+    await expect(ownerCard.getByText(en.deliveries.statusAccepted, { exact: true })).toBeVisible();
+
+    // read_only sees the delivery and snapshot link, cannot write or open package download detail
+    const readOnlyPage = await readOnlyCtx.newPage();
+    await visit(readOnlyPage, "zh-CN", 375);
+    const readOnlyMain = readOnlyPage.getByRole("main");
+    await expect(readOnlyMain.getByRole("form")).toHaveCount(0);
+    await expect(readOnlyMain.getByText(zh.deliveries.readOnlyNotice, { exact: true })).toBeVisible();
+    const roCard = readOnlyMain.getByRole("article", { name: linkedTitle, exact: true });
+    await expect(roCard.getByText(zh.deliveries.statusAccepted, { exact: true })).toBeVisible();
+    await expect(roCard.getByRole("link", { name: zh.deliveries.openSnapshotDetail })).toBeVisible();
+    await expect(roCard.getByRole("link", { name: zh.deliveries.openExportJobDetail })).toHaveCount(0);
+    await expect(roCard.getByText(zh.deliveries.exportJobDownloadRestricted)).toBeVisible();
+    expect((await readOnlyCtx.request.post(endpoint, { headers, data: { brandId, title: "Read only forbidden" } })).status()).toBe(403);
+    const [storedDelivery] = await sql`select id from brand_delivery where brand_id = ${brandId} limit 1`;
+    expect((await readOnlyCtx.request.post(`${endpoint}/${storedDelivery.id}/accept`, { headers, data: {} })).status()).toBe(403);
+    expect((await readOnlyCtx.request.post(`${endpoint}/${storedDelivery.id}/dispute`, { headers, data: { reason: "Blocked" } })).status()).toBe(403);
+
+    // outsider gets 404
+    expect((await outsiderCtx.request.post(endpoint, { headers, data: { brandId, title: "Outsider" } })).status()).toBe(404);
+    expect((await outsiderCtx.request.post(`${endpoint}/${storedDelivery.id}/accept`, { headers, data: {} })).status()).toBe(404);
+  } finally {
+    await memberCtx.close();
+    await readOnlyCtx.close();
+    await outsiderCtx.close();
+    try {
+      for (const { id, email } of accounts) {
+        await sql`delete from "user" where id = ${id} and email = ${email}`;
+      }
     } finally {
       await sql.end();
     }

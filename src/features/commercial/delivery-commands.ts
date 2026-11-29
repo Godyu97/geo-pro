@@ -2,6 +2,9 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { QueryConnection } from "../../lib/db/connection.ts";
+import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
+import { brandDutyAllows } from "../team-access/rules.ts";
 import type { DeliveryView, DeliveryWorkspace, RegisterDeliveryInput } from "./delivery-contracts.ts";
 import { DeliveryDao } from "./delivery-dao.ts";
 import { acceptDelivery, disputeDelivery, registerDeliveryState, type DeliveryState } from "./delivery.ts";
@@ -14,24 +17,73 @@ function stateOf(delivery: DeliveryView): DeliveryState {
   return { status: delivery.status, disputeReason: delivery.disputeReason };
 }
 
-export async function listBrandDeliveries(db: QueryConnection, ownerId: string) {
-  const deliveries = await new DeliveryDao(db).deliveriesForOwner(ownerId);
+export async function listBrandDeliveries(db: QueryConnection, actorId: string, now = clock()) {
+  const dao = new DeliveryDao(db);
+  const accessDao = new TeamAccessDao(db);
+  const [accessible, archivedOwned] = await Promise.all([
+    accessDao.accessibleBrands(actorId, now),
+    dao.archivedOwnedBrandIds(actorId),
+  ]);
+  const readableBrandIds = [...new Set([
+    ...accessible.map((row) => row.brandId),
+    ...archivedOwned.map((row) => row.id),
+  ])];
+  const deliveries = await dao.deliveriesForBrands(readableBrandIds);
   return { deliveries };
 }
 
-export async function loadDeliveryWorkspace(db: QueryConnection, ownerId: string): Promise<DeliveryWorkspace> {
+export async function loadDeliveryWorkspace(
+  db: QueryConnection,
+  actorId: string,
+  now = clock(),
+): Promise<DeliveryWorkspace> {
   const dao = new DeliveryDao(db);
-  const deliveries = await dao.deliveriesForOwner(ownerId);
-  const brands = await dao.ownedBrands(ownerId);
-  return { deliveries, brands };
+  const accessDao = new TeamAccessDao(db);
+  const [accessible, archivedOwned] = await Promise.all([
+    accessDao.accessibleBrands(actorId, now),
+    dao.archivedOwnedBrandIds(actorId),
+  ]);
+  const writableBrandIds = accessible
+    .filter((row) => brandDutyAllows(row.role, "write"))
+    .map((row) => row.brandId);
+  const readableBrandIds = [...new Set([
+    ...accessible.map((row) => row.brandId),
+    ...archivedOwned.map((row) => row.id),
+  ])];
+
+  const [labels, deliveries, snapshots, exportJobs] = await Promise.all([
+    accessDao.brandLabels(accessible.map((row) => row.brandId)),
+    dao.deliveriesForBrands(readableBrandIds),
+    dao.snapshotsForBrands(writableBrandIds),
+    dao.exportJobsForBrands(writableBrandIds),
+  ]);
+
+  const activeNameMap = new Map(labels.map((row) => [row.brandId, row.name]));
+  const brands = writableBrandIds.map((id) => ({ id, name: activeNameMap.get(id) ?? id }));
+  const brandNames: Record<string, string> = {};
+  for (const label of labels) brandNames[label.brandId] = label.name;
+
+  return {
+    deliveries,
+    brands,
+    writableBrandIds,
+    brandNames,
+    snapshots,
+    exportJobs,
+  };
 }
 
-export async function readBrandDelivery(db: QueryConnection, ownerId: string, deliveryId: string): Promise<
-  { error: "NOT_FOUND" } | { delivery: DeliveryView }
-> {
-  const delivery = await new DeliveryDao(db).deliveryForOwner(deliveryId, ownerId);
-  if (!delivery) return { error: "NOT_FOUND" };
-  return { delivery };
+export async function readBrandDelivery(
+  db: QueryConnection,
+  actorId: string,
+  deliveryId: string,
+  now = clock(),
+): Promise<{ error: "NOT_FOUND" } | { delivery: DeliveryView }> {
+  const found = await new DeliveryDao(db).deliveryById(deliveryId);
+  if (!found) return { error: "NOT_FOUND" };
+  const scope = await authorizeBrandActor(db, actorId, found.delivery.brandId, "read", now);
+  if (!scope || scope.ownerId !== found.ownerId) return { error: "NOT_FOUND" };
+  return { delivery: found.delivery };
 }
 
 export async function registerBrandDelivery(
@@ -39,24 +91,46 @@ export async function registerBrandDelivery(
   actorId: string,
   input: RegisterDeliveryInput,
   now = clock(),
-): Promise<{ error: "INVALID_INPUT" | "NOT_FOUND" } | { delivery: DeliveryView }> {
+): Promise<{ error: "INVALID_INPUT" | "FORBIDDEN" | "NOT_FOUND" } | { delivery: DeliveryView }> {
   const state = registerDeliveryState();
   if (state.status !== "pending" || state.disputeReason !== null) return { error: "INVALID_INPUT" };
+
+  const writeScope = await authorizeBrandActor(db, actorId, input.brandId, "write", now);
+  if (!writeScope) {
+    const readScope = await authorizeBrandActor(db, actorId, input.brandId, "read", now);
+    return { error: readScope && readScope.role === "read_only" ? "FORBIDDEN" : "NOT_FOUND" };
+  }
+
+  const snapshotId = input.snapshotId ?? null;
+  const exportJobId = input.exportJobId ?? null;
+  const dao = new DeliveryDao(db);
   const id = randomUUID();
-  const inserted = await new DeliveryDao(db).insertPending({
+  const inserted = await dao.insertForBrand({
     id,
     brandId: input.brandId,
-    ownerId: actorId,
+    ownerId: writeScope.ownerId,
     title: input.title,
+    snapshotId,
+    exportJobId,
     state,
     createdAt: now,
   });
   if (!inserted) return { error: "NOT_FOUND" };
+
+  if (snapshotId !== null || exportJobId !== null) {
+    const created = await dao.deliveryById(id);
+    if (created) return { delivery: created.delivery };
+  }
+
   return {
     delivery: {
       id,
       brandId: input.brandId,
       title: input.title,
+      snapshotId: null,
+      exportJobId: null,
+      snapshot: null,
+      exportJob: null,
       status: state.status,
       disputeReason: state.disputeReason,
       createdAt: now,
@@ -69,22 +143,41 @@ async function applyTransition(
   actorId: string,
   deliveryId: string,
   decide: (current: DeliveryState) => { ok: true; state: DeliveryState } | { ok: false; error: "CONFLICT" },
-): Promise<{ error: "NOT_FOUND" | "CONFLICT" } | { delivery: DeliveryView }> {
+  now = clock(),
+): Promise<{ error: "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" } | { delivery: DeliveryView }> {
   const dao = new DeliveryDao(db);
-  const current = await dao.deliveryForOwner(deliveryId, actorId);
-  if (!current) return { error: "NOT_FOUND" };
-  const decision = decide(stateOf(current));
+  const found = await dao.deliveryById(deliveryId);
+  if (!found) return { error: "NOT_FOUND" };
+
+  const writeScope = await authorizeBrandActor(db, actorId, found.delivery.brandId, "write", now);
+  if (!writeScope) {
+    const readScope = await authorizeBrandActor(db, actorId, found.delivery.brandId, "read", now);
+    return {
+      error: readScope && readScope.ownerId === found.ownerId && readScope.role === "read_only"
+        ? "FORBIDDEN"
+        : "NOT_FOUND",
+    };
+  }
+  if (writeScope.ownerId !== found.ownerId) return { error: "NOT_FOUND" };
+
+  const decision = decide(stateOf(found.delivery));
   if (!decision.ok) return { error: "CONFLICT" };
-  const updated = await dao.applyAllowedTransition(deliveryId, actorId, decision.state);
+  const updated = await dao.applyAllowedTransition(deliveryId, found.delivery.brandId, found.ownerId, decision.state);
   if (updated) return { delivery: updated };
-  const again = await dao.deliveryForOwner(deliveryId, actorId);
+  const again = await dao.deliveryById(deliveryId);
   return again ? { error: "CONFLICT" } : { error: "NOT_FOUND" };
 }
 
-export function acceptBrandDelivery(db: QueryConnection, actorId: string, deliveryId: string) {
-  return applyTransition(db, actorId, deliveryId, acceptDelivery);
+export function acceptBrandDelivery(db: QueryConnection, actorId: string, deliveryId: string, now = clock()) {
+  return applyTransition(db, actorId, deliveryId, acceptDelivery, now);
 }
 
-export function disputeBrandDelivery(db: QueryConnection, actorId: string, deliveryId: string, reason: string) {
-  return applyTransition(db, actorId, deliveryId, (current) => disputeDelivery(current, reason));
+export function disputeBrandDelivery(
+  db: QueryConnection,
+  actorId: string,
+  deliveryId: string,
+  reason: string,
+  now = clock(),
+) {
+  return applyTransition(db, actorId, deliveryId, (current) => disputeDelivery(current, reason), now);
 }

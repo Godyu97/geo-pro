@@ -25,8 +25,12 @@ export default async function DeliveriesPage() {
     console.error("deliveries-page-unavailable");
   }
   const canRegister = Boolean(workspace?.brands.length);
+  const hasReadableBrands = Boolean(workspace && Object.keys(workspace.brandNames).length > 0);
   const hasDeliveries = Boolean(workspace?.deliveries.length);
-  const firstPending = workspace?.deliveries.find((delivery) => delivery.status === "pending");
+  const writableSet = new Set(workspace?.writableBrandIds ?? []);
+  const firstPending = workspace?.deliveries.find(
+    (delivery) => delivery.status === "pending" && writableSet.has(delivery.brandId),
+  );
 
   return (
     <div className="min-w-0 space-y-6">
@@ -57,7 +61,7 @@ export default async function DeliveriesPage() {
                   <a href="#brand-deliveries-list-heading">{t("viewDeliveries")}</a>
                 </Button>
               )}
-              {!canRegister && !hasDeliveries && (
+              {!canRegister && !hasDeliveries && !hasReadableBrands && (
                 <Button asChild className={actionClass}>
                   <Link href="/dashboard/brands" prefetch={false}>{t("openBrands")}</Link>
                 </Button>

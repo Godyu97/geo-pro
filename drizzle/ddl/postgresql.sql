@@ -2819,6 +2819,8 @@ CREATE TABLE "brand_delivery" (
 	"status" text NOT NULL,
 	"dispute_reason" text,
 	"created_at" text NOT NULL,
+	"snapshot_id" text,
+	"export_job_id" text,
 	CONSTRAINT "brand_delivery_state_check" CHECK ("brand_delivery"."status" in ('pending', 'accepted', 'disputed')
     and (("brand_delivery"."status" = 'disputed' and "brand_delivery"."dispute_reason" is not null and length("brand_delivery"."dispute_reason") between 1 and 500)
       or ("brand_delivery"."status" in ('pending', 'accepted') and "brand_delivery"."dispute_reason" is null))
@@ -2826,6 +2828,8 @@ CREATE TABLE "brand_delivery" (
     and length("brand_delivery"."id") = 36
     and length("brand_delivery"."brand_id") = 36
     and length("brand_delivery"."owner_id") between 1 and 128
+    and ("brand_delivery"."snapshot_id" is null or length("brand_delivery"."snapshot_id") = 36)
+    and ("brand_delivery"."export_job_id" is null or length("brand_delivery"."export_job_id") = 36)
     and length("brand_delivery"."created_at") between 20 and 40)
 );
 
@@ -3130,6 +3134,8 @@ ALTER TABLE "media_review" ADD CONSTRAINT "media_review_owner_id_user_id_fk" FOR
 ALTER TABLE "media_review" ADD CONSTRAINT "media_review_fact_fk" FOREIGN KEY ("brand_id","fact_version_id") REFERENCES "public"."brand_fact_version"("brand_id","id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "brand_delivery" ADD CONSTRAINT "brand_delivery_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "brand_delivery" ADD CONSTRAINT "brand_delivery_owner_id_user_id_fk" FOREIGN KEY ("owner_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "brand_delivery" ADD CONSTRAINT "brand_delivery_snapshot_id_report_snapshot_id_fk" FOREIGN KEY ("snapshot_id") REFERENCES "public"."report_snapshot"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "brand_delivery" ADD CONSTRAINT "brand_delivery_export_job_id_content_export_job_id_fk" FOREIGN KEY ("export_job_id") REFERENCES "public"."content_export_job"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "entitlement_usage" ADD CONSTRAINT "entitlement_usage_entitlement_id_service_entitlement_id_fk" FOREIGN KEY ("entitlement_id") REFERENCES "public"."service_entitlement"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "service_entitlement" ADD CONSTRAINT "service_entitlement_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "service_entitlement" ADD CONSTRAINT "service_entitlement_owner_id_user_id_fk" FOREIGN KEY ("owner_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;
@@ -3377,6 +3383,9 @@ CREATE INDEX "store_fact_use_owner_idx" ON "store_fact_use" USING btree ("owner_
 CREATE INDEX "media_review_owner_idx" ON "media_review" USING btree ("owner_id","recorded_at","id");
 CREATE INDEX "media_review_owner_brand_idx" ON "media_review" USING btree ("owner_id","brand_id","recorded_at","id");
 CREATE INDEX "brand_delivery_owner_idx" ON "brand_delivery" USING btree ("owner_id","created_at","id");
+CREATE INDEX "brand_delivery_brand_idx" ON "brand_delivery" USING btree ("brand_id","created_at","id");
+CREATE INDEX "brand_delivery_snapshot_idx" ON "brand_delivery" USING btree ("snapshot_id");
+CREATE INDEX "brand_delivery_export_job_idx" ON "brand_delivery" USING btree ("export_job_id");
 CREATE INDEX "entitlement_usage_entitlement_idx" ON "entitlement_usage" USING btree ("entitlement_id","created_at","id");
 CREATE UNIQUE INDEX "service_entitlement_brand_kind_version_uidx" ON "service_entitlement" USING btree ("brand_id","kind","version");
 CREATE INDEX "service_entitlement_owner_idx" ON "service_entitlement" USING btree ("owner_id","created_at","id");

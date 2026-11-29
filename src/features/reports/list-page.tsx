@@ -576,7 +576,7 @@ export default async function ReportsListPage({
         ) : (
           <ul className="space-y-3">
             {result.snapshots.map((item) => (
-              <li key={item.id} className={itemClass}>
+              <li key={item.id} id={`report-snapshot-${item.id}`} className={`${itemClass} scroll-mt-20`}>
                 <p className="break-words font-medium">
                   {t("snapshotLine", {
                     grade: item.grade,

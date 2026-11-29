@@ -608,7 +608,7 @@ export default async function ContentListPage({
 
       {job ? (
         <section className={panelClass} aria-labelledby="batch-preflight-heading">
-          <h2 id="batch-preflight-heading" className="text-lg font-semibold">{t("batchPreflightTitle")}</h2>
+          <h2 id="batch-preflight-heading" className="scroll-mt-20 text-lg font-semibold">{t("batchPreflightTitle")}</h2>
           <p className="max-w-2xl break-words text-sm leading-6 text-muted-foreground">{t("batchPreflightHint")}</p>
           <p className="[overflow-wrap:anywhere] text-xs leading-5 text-muted-foreground">{job.job.operationId}</p>
           <ExportNotice code={exportError ?? jobError} t={t} />

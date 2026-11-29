@@ -16,6 +16,8 @@ const paymentKeys = ["paid", "paymentReceived", "paymentConnected", "collected",
 export const registerDeliverySchema = z.strictObject({
   brandId: brandIdSchema,
   title: boundedText(120),
+  snapshotId: brandIdSchema.nullable().optional(),
+  exportJobId: brandIdSchema.nullable().optional(),
 });
 
 export const disputeDeliverySchema = z.strictObject({
@@ -34,10 +36,40 @@ export const deliveryErrors = {
 export type DeliveryError = keyof typeof deliveryErrors;
 export type RegisterDeliveryInput = z.infer<typeof registerDeliverySchema>;
 
+export type DeliverySnapshotSummary = {
+  id: string;
+  status: "created" | "superseded";
+  grade: "exploratory" | "incomparable";
+  intent: "business_loop" | "diagnostic";
+  track: "model_api" | "consumer_ui";
+  createdAt: string;
+};
+
+export type DeliverySnapshotOption = DeliverySnapshotSummary & {
+  brandId: string;
+};
+
+export type DeliveryExportJobSummary = {
+  id: string;
+  operationId: string;
+  status: "queued" | "ready" | "failed";
+  packageCount: number;
+  title: string | null;
+  updatedAt: string;
+};
+
+export type DeliveryExportJobOption = DeliveryExportJobSummary & {
+  brandId: string;
+};
+
 export type DeliveryView = {
   id: string;
   brandId: string;
   title: string;
+  snapshotId: string | null;
+  exportJobId: string | null;
+  snapshot: DeliverySnapshotSummary | null;
+  exportJob: DeliveryExportJobSummary | null;
   status: DeliveryStatus;
   disputeReason: string | null;
   createdAt: string;
@@ -46,6 +78,10 @@ export type DeliveryView = {
 export type DeliveryWorkspace = {
   deliveries: DeliveryView[];
   brands: { id: string; name: string }[];
+  writableBrandIds: string[];
+  brandNames: Record<string, string>;
+  snapshots: DeliverySnapshotOption[];
+  exportJobs: DeliveryExportJobOption[];
 };
 
 function record(body: unknown) {

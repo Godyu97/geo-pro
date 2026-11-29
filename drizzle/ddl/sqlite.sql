@@ -3317,8 +3317,12 @@ CREATE TABLE `brand_delivery` (
 	`status` text NOT NULL,
 	`dispute_reason` text,
 	`created_at` text NOT NULL,
+	`snapshot_id` text,
+	`export_job_id` text,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`owner_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`snapshot_id`) REFERENCES `report_snapshot`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`export_job_id`) REFERENCES `content_export_job`(`id`) ON UPDATE no action ON DELETE set null,
 	CONSTRAINT "brand_delivery_state_check" CHECK("brand_delivery"."status" in ('pending', 'accepted', 'disputed')
     and (("brand_delivery"."status" = 'disputed' and "brand_delivery"."dispute_reason" is not null and length("brand_delivery"."dispute_reason") between 1 and 500)
       or ("brand_delivery"."status" in ('pending', 'accepted') and "brand_delivery"."dispute_reason" is null))
@@ -3326,10 +3330,15 @@ CREATE TABLE `brand_delivery` (
     and length("brand_delivery"."id") = 36
     and length("brand_delivery"."brand_id") = 36
     and length("brand_delivery"."owner_id") between 1 and 128
+    and ("brand_delivery"."snapshot_id" is null or length("brand_delivery"."snapshot_id") = 36)
+    and ("brand_delivery"."export_job_id" is null or length("brand_delivery"."export_job_id") = 36)
     and length("brand_delivery"."created_at") between 20 and 40)
 );
 
 CREATE INDEX `brand_delivery_owner_idx` ON `brand_delivery` (`owner_id`,`created_at`,`id`);
+CREATE INDEX `brand_delivery_brand_idx` ON `brand_delivery` (`brand_id`,`created_at`,`id`);
+CREATE INDEX `brand_delivery_snapshot_idx` ON `brand_delivery` (`snapshot_id`);
+CREATE INDEX `brand_delivery_export_job_idx` ON `brand_delivery` (`export_job_id`);
 CREATE TABLE `entitlement_usage` (
 	`id` text PRIMARY KEY NOT NULL,
 	`entitlement_id` text NOT NULL,
