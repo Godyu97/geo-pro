@@ -4,11 +4,16 @@ import { randomUUID } from "node:crypto";
 import { getAuthEnvironment } from "@/lib/auth/env";
 import { getSessionState } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
-import { isAllowedApiOrigin } from "@/lib/http/web-cors";
+import { allowsOptionalApiOrigin, isAllowedApiOrigin } from "@/lib/http/web-cors";
 import { readBoundedJson } from "@/lib/http/read-bounded-json";
 import { getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { listLocalObservations, readLocalObservation, registerLocalObservation } from "./commands.ts";
+import {
+  listLocalObservations,
+  readLocalObservation,
+  readLocalObservationsForBrand,
+  registerLocalObservation,
+} from "./commands.ts";
 import { localObservationErrors, registerLocalObservationSchema, type LocalObservationError } from "./contracts.ts";
 
 const privateHeaders = {
@@ -33,7 +38,8 @@ async function requireTrustedOrigin(request: Request) {
   }
   try {
     const origin = new URL(getAuthEnvironment().BETTER_AUTH_URL).origin;
-    if (!isAllowedApiOrigin(request, origin)) return { error: await failure("FORBIDDEN") };
+    const allowed = request.method === "GET" ? allowsOptionalApiOrigin(request, origin) : isAllowedApiOrigin(request, origin);
+    if (!allowed) return { error: await failure("FORBIDDEN") };
     return { session };
   } catch {
     return { error: await failure("SERVICE_UNAVAILABLE", randomUUID()) };
@@ -49,13 +55,20 @@ export async function localObservationListResponse(request: Request) {
   if ("error" in gate) return gate.error;
   const url = new URL(request.url);
   const keys = [...url.searchParams.keys()];
-  if (keys.length > 1 || (keys.length === 1 && keys[0] !== "id")) return failure("INVALID_INPUT");
+  if (keys.length > 1 || (keys.length === 1 && keys[0] !== "brandId" && keys[0] !== "id")) return failure("INVALID_INPUT");
   try {
-    const ownerId = gate.session.session.user.id;
-    if (keys.length === 0) return json(await listLocalObservations(getConnection(), ownerId));
+    const actorId = gate.session.session.user.id;
+    if (keys.length === 0) return json(await listLocalObservations(getConnection(), actorId));
+    if (keys[0] === "brandId") {
+      const brandId = brandIdSchema.safeParse(url.searchParams.get("brandId"));
+      if (!brandId.success) return failure("INVALID_INPUT");
+      const result = await readLocalObservationsForBrand(getConnection(), actorId, brandId.data);
+      if ("error" in result && result.error) return failure(result.error);
+      return json(result);
+    }
     const observationId = brandIdSchema.safeParse(url.searchParams.get("id"));
     if (!observationId.success) return failure("INVALID_INPUT");
-    const result = await readLocalObservation(getConnection(), ownerId, observationId.data);
+    const result = await readLocalObservation(getConnection(), actorId, observationId.data);
     if ("error" in result && result.error) return failure(result.error);
     return json(result);
   } catch {

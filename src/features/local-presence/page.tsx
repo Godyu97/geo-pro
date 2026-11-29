@@ -1,11 +1,13 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { WorkspaceJump } from "@/components/layout/workspace-jump";
 import { Button } from "@/components/ui/button";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { loadOwnedLabels } from "../team-access/commands.ts";
-import { listLocalObservations, localObservationsUnavailable } from "./commands.ts";
+import { listLocalObservations, localObservationsUnavailable, readLocalObservationsForBrand } from "./commands.ts";
 import { LocalObservationsPanel } from "./panel";
 
 const retryHref = "/dashboard/brands/local-observations";
@@ -17,13 +19,27 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-export default async function LocalObservationsPage() {
+export default async function LocalObservationsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+} = {}) {
   const { user } = await requireSession();
+  const params = searchParams ? await searchParams : {};
+  if (Array.isArray(params.brandId)) notFound();
+  const requestedBrandId = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
+  if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
+
   const locale = await getLocale();
   const t = await getTranslator("localObservations");
   const messages = getMessages(locale).localObservations;
-  const listed = await listLocalObservations(getConnection(), user.id).catch(localObservationsUnavailable);
-  if ("error" in listed) {
+  const listed = await (
+    requestedBrandId
+      ? readLocalObservationsForBrand(getConnection(), user.id, requestedBrandId)
+      : listLocalObservations(getConnection(), user.id)
+  ).catch(localObservationsUnavailable);
+  if ("error" in listed && listed.error) {
+    if (listed.error === "NOT_FOUND") notFound();
     return (
       <div className="min-w-0 space-y-6">
         <header className="min-w-0 space-y-3">
@@ -45,7 +61,7 @@ export default async function LocalObservationsPage() {
 
   let labels: { brandId: string; name: string }[] = [];
   try {
-    labels = await loadOwnedLabels(getConnection(), listed.brands.map((brand) => brand.id));
+    labels = await loadOwnedLabels(getConnection(), listed.readableBrandIds);
   } catch (error) {
     const failed = localObservationsUnavailable(error);
     return (
@@ -67,8 +83,11 @@ export default async function LocalObservationsPage() {
     );
   }
 
+  const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
+  const brandsHref = requestedBrandId ? `/dashboard/brands/${encodeURIComponent(requestedBrandId)}` : "/dashboard/brands";
+  const storesHref = `/dashboard/brands/stores${brandQuery}`;
   const nameFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
-  if (listed.brands.length === 0 && listed.observations.length === 0) {
+  if (listed.readableBrandIds.length === 0 && listed.observations.length === 0) {
     return (
       <div className="min-w-0 space-y-6">
         <header className="min-w-0 space-y-3">
@@ -92,6 +111,7 @@ export default async function LocalObservationsPage() {
   }
 
   const hasObservations = listed.observations.length > 0;
+  const canWrite = listed.brands.length > 0;
   return (
     <div className="min-w-0 space-y-6">
       <header className="min-w-0 space-y-3">
@@ -99,11 +119,11 @@ export default async function LocalObservationsPage() {
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{messages.description}</p>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{messages.fixtureNote}</p>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{hasObservations ? messages.savedTask : messages.emptyTask}</p>
-        {listed.brands.length > 0 ? (
+        {listed.readableBrandIds.length > 0 ? (
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <span className="font-medium text-foreground">{messages.activeBrand}</span>
-            {listed.brands.map((brand) => (
-              <span key={brand.id} className="min-w-0 [overflow-wrap:anywhere]">{nameFor(brand.id)}</span>
+            {listed.readableBrandIds.map((brandId) => (
+              <span key={brandId} className="min-w-0 [overflow-wrap:anywhere]">{nameFor(brandId)}</span>
             ))}
           </div>
         ) : null}
@@ -112,18 +132,18 @@ export default async function LocalObservationsPage() {
             <Button asChild className={actionClass}>
               <WorkspaceJump href="#local-observation-list">{messages.viewObservations}</WorkspaceJump>
             </Button>
-          ) : (
+          ) : canWrite ? (
             <Button asChild className={actionClass}>
               <WorkspaceJump href="#local-observation-target">{messages.fillObservation}</WorkspaceJump>
             </Button>
-          )}
-          <Button asChild variant="outline" className={actionClass}>
-            <Link href="/dashboard/brands" prefetch={false}>{messages.backBrands}</Link>
+          ) : null}
+          <Button asChild variant={hasObservations || canWrite ? "outline" : "default"} className={actionClass}>
+            <Link href={brandsHref} prefetch={false}>{messages.backBrands}</Link>
           </Button>
         </div>
         <nav aria-label={messages.relatedEntries} className="flex min-w-0 flex-wrap gap-2">
-          <Link href="/dashboard/brands" prefetch={false} className={relatedLinkClass}>{messages.backBrands}</Link>
-          <Link href="/dashboard/brands/stores" prefetch={false} className={relatedLinkClass}>{messages.openStores}</Link>
+          <Link href={brandsHref} prefetch={false} className={relatedLinkClass}>{messages.backBrands}</Link>
+          <Link href={storesHref} prefetch={false} className={relatedLinkClass}>{messages.openStores}</Link>
           <Link href="/dashboard" prefetch={false} className={relatedLinkClass}>{messages.backOverview}</Link>
         </nav>
       </header>

@@ -41,8 +41,9 @@ function noticeFrom(payload: unknown): MediaReviewError {
   return isMediaReviewError(error.code) ? error.code : "SERVICE_UNAVAILABLE";
 }
 
-export function MediaReviewsPanel({ brands, facts, reviews, labels, messages, initialBrandId }: {
+export function MediaReviewsPanel({ brands, hasReadableBrands, facts, reviews, labels, messages, initialBrandId }: {
   brands: { id: string }[];
+  hasReadableBrands?: boolean;
   facts: ApprovedFactOption[];
   reviews: MediaReviewView[];
   labels: { brandId: string; name: string }[];
@@ -66,7 +67,7 @@ export function MediaReviewsPanel({ brands, facts, reviews, labels, messages, in
           initialBrandId={initialBrandId}
         />
       )}
-      {(brands.length > 0 || reviews.length > 0) && (
+      {(brands.length > 0 || hasReadableBrands || reviews.length > 0) && (
         <section id="media-check-history" tabIndex={-1} aria-labelledby="media-check-history-title" className="min-w-0 scroll-mt-24 space-y-3 rounded-xl outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
           <h2 id="media-check-history-title" className="text-base font-semibold">{t("historyTitle")}</h2>
           {reviews.length === 0 ? (
@@ -145,7 +146,7 @@ function RegisterForm({ brands, facts, labelFor, t, initialBrandId }: {
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath(returnPath, "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search || returnPath, "session-required"));
           return;
         }
         setNotice(noticeFrom(await response.json()));

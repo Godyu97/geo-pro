@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { brandOwnerPredicate } from "./brand-access.ts";
 import { citySchema, localObservationListLimit } from "./contracts.ts";
 
 const timestampSchema = z.iso.datetime({ precision: 3 });
@@ -17,7 +18,12 @@ const observationRow = z.object({
   recordedAt: timestampSchema,
 });
 
+const scopedObservationRow = observationRow.extend({
+  ownerId: z.string().min(1).max(128),
+});
+
 export type LocalObservationRecord = z.infer<typeof observationRow>;
+export type ScopedLocalObservationRecord = z.infer<typeof scopedObservationRow>;
 
 export type LocalObservationInsert = {
   id: string;
@@ -31,6 +37,9 @@ export type LocalObservationInsert = {
 };
 
 const observationColumns = `id, brand_id AS "brandId", target_city AS "targetCity",
+  sampled_city AS "sampledCity", ranked, claimed_local_users AS "claimedLocalUsers",
+  recorded_at AS "recordedAt"`;
+const scopedObservationColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", target_city AS "targetCity",
   sampled_city AS "sampledCity", ranked, claimed_local_users AS "claimedLocalUsers",
   recorded_at AS "recordedAt"`;
 
@@ -66,6 +75,37 @@ export class LocalObservationDao {
   async observationsForOwner(ownerId: string) {
     const query = localObservationsForOwnerQuery(ownerId);
     return z.array(observationRow).parse(await queryWithParameters(this.db, query.sql, query.values));
+  }
+
+  async observationsForScopes(scopes: readonly { ownerId: string; brandId: string }[]) {
+    if (scopes.length === 0) return [];
+    const predicate = brandOwnerPredicate(scopes);
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${observationColumns} FROM local_observation
+        WHERE ${predicate.sql}
+        ORDER BY recorded_at DESC, id ASC
+        LIMIT ?`,
+      [...predicate.values, localObservationListLimit],
+    );
+    return z.array(observationRow).parse(rows);
+  }
+
+  async observationsByAnyIds(observationIds: readonly string[]): Promise<ScopedLocalObservationRecord[]> {
+    if (observationIds.length === 0) return [];
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${scopedObservationColumns} FROM local_observation
+        WHERE id IN (${observationIds.map(() => "?").join(", ")})
+        LIMIT ?`,
+      [...observationIds, observationIds.length],
+    );
+    const parsed = z.array(scopedObservationRow).parse(rows);
+    const byId = new Map(parsed.map((row) => [row.id, row]));
+    return observationIds.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
   }
 
   async observationsByIds(ownerId: string, observationIds: readonly string[]) {

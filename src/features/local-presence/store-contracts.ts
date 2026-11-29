@@ -55,6 +55,7 @@ export type StoreFactUseView = {
 
 export type BrandStoreList = {
   brands: { id: string }[];
+  readableBrandIds: string[];
   stores: BrandStoreView[];
   uses: StoreFactUseView[];
 };

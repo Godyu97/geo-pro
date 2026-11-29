@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
-import { BrandDao } from "../brands/dao.ts";
+import { lockLocalPresenceWrite, readLocalPresenceBrandAccess, resolveLocalPresenceScopes } from "./brand-access.ts";
 import { reviewMedia } from "./media.ts";
 import {
   approvedFactValue,
@@ -43,44 +43,52 @@ function visibleFacts(rows: readonly ApprovedFactRecord[]) {
   });
 }
 
-export async function listMediaReviews(db: DatabaseConnection, ownerId: string): Promise<MediaReviewList> {
+export async function listMediaReviews(db: DatabaseConnection, actorId: string): Promise<MediaReviewList> {
   return db.transaction(async (tx) => {
+    const scopes = (await resolveLocalPresenceScopes(tx, actorId)) ?? [];
+    const brands = scopes.filter((scope) => scope.canWrite).map((scope) => ({ id: scope.brandId }));
+    const readableBrandIds = scopes.map((scope) => scope.brandId);
     const dao = new MediaReviewDao(tx);
-    const brands = await dao.activeBrandIds(ownerId);
-    const facts = visibleFacts(await dao.approvedFactsForOwner(ownerId));
-    const reviews = (await dao.reviewsForOwner(ownerId)).map(toReviewView);
-    return { brands, facts, reviews };
+    const facts = visibleFacts(await dao.approvedFactsForScopes(scopes));
+    const reviews = (await dao.reviewsForScopes(scopes)).map(toReviewView);
+    return { brands, readableBrandIds, facts, reviews };
   });
 }
 
-export async function readMediaReviewsForBrand(db: DatabaseConnection, ownerId: string, brandId: string) {
+export async function readMediaReviewsForBrand(db: DatabaseConnection, actorId: string, brandId: string) {
   return db.transaction(async (tx) => {
-    const owned = await new BrandDao(tx).owned(ownerId, brandId);
-    if (!owned) return { error: "NOT_FOUND" as const };
+    const scopes = await resolveLocalPresenceScopes(tx, actorId, brandId);
+    if (!scopes) return { error: "NOT_FOUND" as const };
+    const brands = scopes.filter((scope) => scope.canWrite).map((scope) => ({ id: scope.brandId }));
+    const readableBrandIds = scopes.map((scope) => scope.brandId);
     const dao = new MediaReviewDao(tx);
-    const facts = visibleFacts(await dao.approvedFactsForBrand(ownerId, brandId));
-    const reviews = (await dao.reviewsForBrand(ownerId, brandId)).map(toReviewView);
-    return { brandId, facts, reviews };
+    const facts = visibleFacts(await dao.approvedFactsForScopes(scopes));
+    const reviews = (await dao.reviewsForScopes(scopes)).map(toReviewView);
+    return { brandId, brands, readableBrandIds, facts, reviews };
   });
 }
 
-export async function readMediaReview(db: DatabaseConnection, ownerId: string, reviewId: string) {
+export async function readMediaReview(db: DatabaseConnection, actorId: string, reviewId: string) {
   return db.transaction(async (tx) => {
-    const [review] = await new MediaReviewDao(tx).reviewsByIds(ownerId, [reviewId]);
+    const [review] = await new MediaReviewDao(tx).reviewsByAnyIds([reviewId]);
     if (!review) return { error: "NOT_FOUND" as const };
-    return { review: toReviewView(review) };
+    const access = await readLocalPresenceBrandAccess(tx, actorId, review.brandId);
+    if (!access || review.ownerId !== access.ownerId) return { error: "NOT_FOUND" as const };
+    return { review: toReviewView(review), canWrite: access.canWrite };
   });
 }
 
 export async function recordMediaReview(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: RecordMediaReviewInput,
   clock: Clock = systemClock,
-): Promise<{ review: MediaReviewView } | { error: "NOT_FOUND" }> {
+): Promise<{ review: MediaReviewView } | { error: "NOT_FOUND" | "FORBIDDEN" }> {
   return db.transaction(async (tx) => {
+    const access = await lockLocalPresenceWrite(tx, actorId, input.brandId);
+    if ("error" in access) return access;
     const dao = new MediaReviewDao(tx);
-    const fact = await dao.approvedFactForBrand(ownerId, input.brandId, input.factVersionId);
+    const fact = await dao.approvedFactForBrand(access.ownerId, access.brandId, input.factVersionId);
     if (!fact) return { error: "NOT_FOUND" as const };
     const approvedValue = approvedFactValue(fact.content);
     if (!approvedValue) return { error: "NOT_FOUND" as const };
@@ -103,8 +111,8 @@ export async function recordMediaReview(
     const recordedAt = clock();
     await dao.insertReview({
       id,
-      brandId: input.brandId,
-      ownerId,
+      brandId: access.brandId,
+      ownerId: access.ownerId,
       kind: input.kind,
       shownValue: input.shownValue,
       approvedValue,
@@ -113,7 +121,7 @@ export async function recordMediaReview(
       deliver: decision.deliver ? 1 : 0,
       recordedAt,
     });
-    const [stored] = await dao.reviewsByIds(ownerId, [id]);
+    const [stored] = await dao.reviewsByIds(access.ownerId, [id]);
     if (
       !stored
       || stored.factVersionId !== fact.id

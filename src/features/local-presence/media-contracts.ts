@@ -72,6 +72,7 @@ export type MediaReviewView = {
 
 export type MediaReviewList = {
   brands: { id: string }[];
+  readableBrandIds: string[];
   facts: ApprovedFactOption[];
   reviews: MediaReviewView[];
 };

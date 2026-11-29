@@ -41,5 +41,6 @@ export type LocalObservationView = {
 
 export type LocalObservationList = {
   brands: { id: string }[];
+  readableBrandIds: string[];
   observations: LocalObservationView[];
 };

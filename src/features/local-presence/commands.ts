@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
-import { BrandDao } from "../brands/dao.ts";
+import { lockLocalPresenceWrite, readLocalPresenceBrandAccess, resolveLocalPresenceScopes } from "./brand-access.ts";
 import { localObservation } from "./rules.ts";
 import type { LocalObservationList, LocalObservationView, RegisterLocalObservationInput } from "./contracts.ts";
 import { unknownSampledPlace } from "./contracts.ts";
@@ -37,33 +37,47 @@ export function localObservationsUnavailable(error: unknown) {
   return { error: "SERVICE_UNAVAILABLE" as const, traceId };
 }
 
-export async function listLocalObservations(db: DatabaseConnection, ownerId: string): Promise<LocalObservationList> {
+export async function listLocalObservations(db: DatabaseConnection, actorId: string): Promise<LocalObservationList> {
   return db.transaction(async (tx) => {
-    const dao = new LocalObservationDao(tx);
-    const brands = await dao.activeBrandIds(ownerId);
-    const observations = await dao.observationsForOwner(ownerId);
-    return { brands, observations: observations.map(toView) };
+    const scopes = (await resolveLocalPresenceScopes(tx, actorId)) ?? [];
+    const brands = scopes.filter((scope) => scope.canWrite).map((scope) => ({ id: scope.brandId }));
+    const readableBrandIds = scopes.map((scope) => scope.brandId);
+    const observations = await new LocalObservationDao(tx).observationsForScopes(scopes);
+    return { brands, readableBrandIds, observations: observations.map(toView) };
   });
 }
 
-export async function readLocalObservation(db: DatabaseConnection, ownerId: string, observationId: string) {
+export async function readLocalObservationsForBrand(db: DatabaseConnection, actorId: string, brandId: string) {
+  return db.transaction(async (tx) => {
+    const scopes = await resolveLocalPresenceScopes(tx, actorId, brandId);
+    if (!scopes) return { error: "NOT_FOUND" as const };
+    const brands = scopes.filter((scope) => scope.canWrite).map((scope) => ({ id: scope.brandId }));
+    const readableBrandIds = scopes.map((scope) => scope.brandId);
+    const observations = await new LocalObservationDao(tx).observationsForScopes(scopes);
+    return { brandId, brands, readableBrandIds, observations: observations.map(toView) };
+  });
+}
+
+export async function readLocalObservation(db: DatabaseConnection, actorId: string, observationId: string) {
   return db.transaction(async (tx) => {
     const dao = new LocalObservationDao(tx);
-    const [row] = await dao.observationsByIds(ownerId, [observationId]);
+    const [row] = await dao.observationsByAnyIds([observationId]);
     if (!row) return { error: "NOT_FOUND" as const };
-    return { observation: toView(row) };
+    const access = await readLocalPresenceBrandAccess(tx, actorId, row.brandId);
+    if (!access || row.ownerId !== access.ownerId) return { error: "NOT_FOUND" as const };
+    return { observation: toView(row), canWrite: access.canWrite };
   });
 }
 
 export async function registerLocalObservation(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: RegisterLocalObservationInput,
   clock: Clock = systemClock,
-): Promise<{ observation: LocalObservationView } | { error: "NOT_FOUND" }> {
+): Promise<{ observation: LocalObservationView } | { error: "NOT_FOUND" | "FORBIDDEN" }> {
   return db.transaction(async (tx) => {
-    const owned = await new BrandDao(tx).owned(ownerId, input.brandId);
-    if (!owned || owned.status !== "active") return { error: "NOT_FOUND" as const };
+    const access = await lockLocalPresenceWrite(tx, actorId, input.brandId);
+    if ("error" in access) return access;
     const facts = localObservation({
       targetCity: input.targetCity,
       sampledCity: input.sampledCity ?? null,
@@ -74,15 +88,15 @@ export async function registerLocalObservation(
     const dao = new LocalObservationDao(tx);
     await dao.insertObservations([{
       id,
-      brandId: input.brandId,
-      ownerId,
+      brandId: access.brandId,
+      ownerId: access.ownerId,
       targetCity: facts.targetCity,
       sampledCity: facts.sampledCity,
       ranked: 0,
       claimedLocalUsers: 0,
       recordedAt,
     }]);
-    const [stored] = await dao.observationsByIds(ownerId, [id]);
+    const [stored] = await dao.observationsByIds(access.ownerId, [id]);
     if (!stored) throw new Error("local-observation-missing");
     return { observation: toView(stored) };
   });

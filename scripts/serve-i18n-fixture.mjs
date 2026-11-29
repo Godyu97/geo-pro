@@ -751,21 +751,25 @@ await writeFile(strategyCommands, strategySource
 
 const localObservationCommands = path.join(fixture, "src/features/local-presence/commands.ts");
 const localObservationSource = await readFile(localObservationCommands, "utf8");
-const localObservationRead = "export async function listLocalObservations(db: DatabaseConnection, ownerId: string): Promise<LocalObservationList> {";
+const localObservationRead = "export async function listLocalObservations(db: DatabaseConnection, actorId: string): Promise<LocalObservationList> {";
+const localObservationBrandRead = "export async function readLocalObservationsForBrand(db: DatabaseConnection, actorId: string, brandId: string) {";
 const localObservationWrite = `export async function registerLocalObservation(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: RegisterLocalObservationInput,
   clock: Clock = systemClock,
-): Promise<{ observation: LocalObservationView } | { error: "NOT_FOUND" }> {`;
+): Promise<{ observation: LocalObservationView } | { error: "NOT_FOUND" | "FORBIDDEN" }> {`;
 assert.ok(localObservationSource.includes(localObservationRead));
+assert.ok(localObservationSource.includes(localObservationBrandRead));
 assert.ok(localObservationSource.includes(localObservationWrite));
-await writeFile(localObservationCommands, localObservationSource
-  .replace(localObservationRead, `${localObservationRead}
+const localObservationFailSnippet = `
   if ((await (await import("next/headers")).cookies()).get("geo-local-observations-read")?.value === "slow-unavailable") {
     await new Promise(resolve => setTimeout(resolve, 1800));
     throw new Error("Private local observations fixture failure");
-  }`)
+  }`;
+await writeFile(localObservationCommands, localObservationSource
+  .replace(localObservationRead, `${localObservationRead}${localObservationFailSnippet}`)
+  .replace(localObservationBrandRead, `${localObservationBrandRead}${localObservationFailSnippet}`)
   .replace(localObservationWrite, `${localObservationWrite}
   if ((await (await import("next/headers")).cookies()).get("geo-local-observations-write")?.value === "slow") {
     await new Promise(resolve => setTimeout(resolve, 1200));
@@ -773,21 +777,25 @@ await writeFile(localObservationCommands, localObservationSource
 
 const brandStoreCommands = path.join(fixture, "src/features/local-presence/store-commands.ts");
 const brandStoreSource = await readFile(brandStoreCommands, "utf8");
-const brandStoreRead = "export async function listBrandStores(db: DatabaseConnection, ownerId: string): Promise<BrandStoreList> {";
+const brandStoreRead = "export async function listBrandStores(db: DatabaseConnection, actorId: string): Promise<BrandStoreList> {";
+const brandStoreBrandRead = "export async function readBrandStoresForBrand(db: DatabaseConnection, actorId: string, brandId: string) {";
 const brandStoreWrite = `export async function registerBrandStore(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: RegisterBrandStoreInput,
   clock: Clock = systemClock,
-): Promise<{ store: BrandStoreView } | { error: "NOT_FOUND" }> {`;
+): Promise<{ store: BrandStoreView } | { error: "NOT_FOUND" | "FORBIDDEN" }> {`;
 assert.ok(brandStoreSource.includes(brandStoreRead));
+assert.ok(brandStoreSource.includes(brandStoreBrandRead));
 assert.ok(brandStoreSource.includes(brandStoreWrite));
-await writeFile(brandStoreCommands, brandStoreSource
-  .replace(brandStoreRead, `${brandStoreRead}
+const brandStoreFailSnippet = `
   if ((await (await import("next/headers")).cookies()).get("geo-brand-stores-read")?.value === "slow-unavailable") {
     await new Promise(resolve => setTimeout(resolve, 1800));
     throw new Error("Private brand stores fixture failure");
-  }`)
+  }`;
+await writeFile(brandStoreCommands, brandStoreSource
+  .replace(brandStoreRead, `${brandStoreRead}${brandStoreFailSnippet}`)
+  .replace(brandStoreBrandRead, `${brandStoreBrandRead}${brandStoreFailSnippet}`)
   .replace(brandStoreWrite, `${brandStoreWrite}
   if ((await (await import("next/headers")).cookies()).get("geo-brand-stores-write")?.value === "slow") {
     await new Promise(resolve => setTimeout(resolve, 1200));
@@ -795,13 +803,18 @@ await writeFile(brandStoreCommands, brandStoreSource
 
 const mediaCommands = path.join(fixture, "src/features/local-presence/media-commands.ts");
 const mediaSource = await readFile(mediaCommands, "utf8");
-const mediaRead = "export async function listMediaReviews(db: DatabaseConnection, ownerId: string): Promise<MediaReviewList> {";
+const mediaRead = "export async function listMediaReviews(db: DatabaseConnection, actorId: string): Promise<MediaReviewList> {";
+const mediaBrandRead = "export async function readMediaReviewsForBrand(db: DatabaseConnection, actorId: string, brandId: string) {";
 assert.ok(mediaSource.includes(mediaRead));
-await writeFile(mediaCommands, mediaSource.replace(mediaRead, `${mediaRead}
+assert.ok(mediaSource.includes(mediaBrandRead));
+const mediaFailSnippet = `
   if ((await (await import("next/headers")).cookies()).get("geo-media-reviews-read")?.value === "slow-unavailable") {
     await new Promise(resolve => setTimeout(resolve, 1800));
     throw new Error("Private media review fixture failure");
-  }`));
+  }`;
+await writeFile(mediaCommands, mediaSource
+  .replace(mediaRead, `${mediaRead}${mediaFailSnippet}`)
+  .replace(mediaBrandRead, `${mediaBrandRead}${mediaFailSnippet}`));
 
 const workspaceReadPages = [
   ["local-presence/industry-packs-page.tsx", "industry-packs"],

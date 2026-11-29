@@ -425,7 +425,61 @@ test("brand stores keep separate service areas, the next action, and read recove
     await expect(stranger.getByText(areaLine("en", westArea), { exact: true })).toHaveCount(0);
     await expect(stranger.getByText(areaLine("en", riverArea), { exact: true })).toHaveCount(0);
     await expectNoOverflow(stranger);
+    expect((await stranger.goto(`${entryPath}?brandId=${brandId}`))?.status()).toBe(404);
     await stranger.close();
+
+    for (const role of ["read_only", "member"] as const) {
+      const collaborator = await browser.newContext({ baseURL: origin, viewport: { width: 375, height: 800 } });
+      try {
+        const email = `brand-stores-${role}-${randomUUID()}@example.invalid`;
+        const userId = await register(collaborator, email);
+        accounts.push({ userId, email });
+        const granted = await context.request.post("/api/settings/team/grants", {
+          headers,
+          data: { userId, brandId, role },
+        });
+        expect(granted.ok()).toBe(true);
+        const collabPage = await collaborator.newPage();
+        await collaborator.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+        await collabPage.goto(`/dashboard/brands/${brandId}`);
+        await activateFromKeyboard(collabPage, collabPage.getByRole("main").getByRole("link", { name: copy["zh-CN"].brandsEntry, exact: true }));
+        await expect(collabPage).toHaveURL(`${entryPath}?brandId=${brandId}`);
+        await expect(collabPage.getByRole("main").getByText(westName, { exact: true })).toBeVisible();
+        if (role === "read_only") {
+          await expect(collabPage.locator("#brand-store-form")).toHaveCount(0);
+          await expect(collabPage.locator("[id^='brand-store-check-']")).toHaveCount(0);
+          const deniedStore = await collaborator.request.post("/api/brands/stores", {
+            headers,
+            data: { brandId, name: "只读门店", serviceArea: "拱墅" },
+          });
+          expect(deniedStore.status()).toBe(403);
+          expect((await deniedStore.json()).error.code).toBe("FORBIDDEN");
+          const [westRow] = await sql`SELECT id FROM brand_store WHERE brand_id = ${brandId} AND name = ${westName}`;
+          const deniedUse = await collaborator.request.post(`/api/brands/stores/${westRow.id}/uses`, {
+            headers,
+            data: { serviceArea: westArea },
+          });
+          expect(deniedUse.status()).toBe(403);
+          expect((await deniedUse.json()).error.code).toBe("FORBIDDEN");
+        } else {
+          const memberStoreName = "组内新增门店";
+          const memberArea = "上城";
+          const form = collabPage.locator("#brand-store-form");
+          await form.getByLabel(copy["zh-CN"].storeName, { exact: true }).fill(memberStoreName);
+          await form.getByLabel(copy["zh-CN"].serviceArea, { exact: true }).fill(memberArea);
+          const created = collabPage.waitForResponse((response) => (
+            new URL(response.url()).pathname === "/api/brands/stores" && response.request().method() === "POST"
+          ));
+          await form.getByRole("button", { name: copy["zh-CN"].save, exact: true }).click();
+          expect((await created).ok()).toBe(true);
+          await collabPage.reload();
+          await expect(collabPage.getByRole("heading", { level: 3, name: memberStoreName, exact: true })).toBeVisible();
+          await expect(collabPage.getByText(areaLine("zh-CN", memberArea), { exact: true })).toBeVisible();
+        }
+      } finally {
+        await collaborator.close();
+      }
+    }
 
     for (const locale of locales) {
       const t = copy[locale];

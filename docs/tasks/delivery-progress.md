@@ -30,6 +30,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-11-29，商业交付签收 `/dashboard/commercial/deliveries` 已接入组内品牌授权，支持登记时可选关联同品牌报告快照或已导出交付包并跳转详情。开发环境已实测 `member` 登记并跳转关联详情、`owner` 回读并完成签收、`readonly` 只读且写入返回 403、`outsider` 返回 404。见 [#202 组内品牌交付签收](M2-202-delivery-authorization.md)。
 
+2026-11-29，门店服务范围、本地观察与图文/口播核对已接入组内品牌授权并从 `/dashboard/brands/[id]` 透传 `brandId` 上下文。开发环境已实测 `member` 从品牌详情进入三个页面分别保存并回读、`read_only` 与 `admin` 只读查看且写入返回 403、`outsider` 带 `brandId` 页面与接口返回 404。见 [#203 门店、本地观察与图文核对品牌授权](M2-203-local-presence-authorization.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

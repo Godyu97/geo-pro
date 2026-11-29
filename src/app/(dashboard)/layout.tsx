@@ -25,6 +25,7 @@ import { calendarBrandUnavailable } from "@/features/content/calendar-workspace"
 import { dataConnectionsBrandUnavailable } from "@/features/data-connections/brand-access";
 import { entityBrandUnavailable } from "@/features/entity-accuracy/access";
 import { retestBrandUnavailable } from "@/features/formal-retest/workspace";
+import { localPresenceBrandUnavailable } from "@/features/local-presence/brand-access";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslator("common");
@@ -44,6 +45,7 @@ export default async function DashboardLayout({
   const connection = getConnection();
   if (await assistantBrandUnavailable(connection, user.id, requestPath)
     || await dataConnectionsBrandUnavailable(connection, user.id, requestPath)
+    || await localPresenceBrandUnavailable(connection, user.id, requestPath)
     || await entityBrandUnavailable(user.id, requestPath)
     || await retestBrandUnavailable(user.id, requestPath)
     || await feedbackBrandUnavailable(user.id, requestPath)

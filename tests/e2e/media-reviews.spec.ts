@@ -320,11 +320,53 @@ test("media checks show the next action, persist a blocked price, and recover th
     accounts.push({ userId: await register(outsider, otherEmail), email: otherEmail });
     await outsider.addCookies([{ name: "geo-locale", value: "en", url: origin }]);
     const stranger = await outsider.newPage();
-    await stranger.goto(brandedEntry);
+    await stranger.goto(entry);
     await expect(stranger.getByText(copy.en.noBrand)).toBeVisible();
     await expect(stranger.getByText(brandName, { exact: true })).toHaveCount(0);
     await expect(stranger.getByText(shown, { exact: false })).toHaveCount(0);
     await expect(stranger.getByText(factId, { exact: false })).toHaveCount(0);
+    expect((await stranger.goto(brandedEntry))?.status()).toBe(404);
+    await stranger.close();
+
+    for (const role of ["read_only", "member"] as const) {
+      const collaborator = await browser.newContext({ baseURL: origin, viewport: { width: 375, height: 800 } });
+      try {
+        const collabEmail = `media-check-${role}-${randomUUID()}@example.invalid`;
+        const collabId = await register(collaborator, collabEmail);
+        accounts.push({ userId: collabId, email: collabEmail });
+        const granted = await context.request.post("/api/settings/team/grants", {
+          headers: { Origin: origin },
+          data: { userId: collabId, brandId, role },
+        });
+        expect(granted.ok()).toBe(true);
+        const collabPage = await collaborator.newPage();
+        await collaborator.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+        await collabPage.goto(`/dashboard/brands/${brandId}`);
+        await activate(collabPage, collabPage.getByRole("main").getByRole("link", { name: zh.entry, exact: true }));
+        await expect(collabPage).toHaveURL(brandedEntry);
+        await expect(collabPage.getByRole("main").getByText(`${zh.shownLine} ${shown}`, { exact: true })).toBeVisible();
+        if (role === "read_only") {
+          await expect(collabPage.getByRole("button", { name: zh.save, exact: true })).toHaveCount(0);
+          const denied = await collaborator.request.post("/api/content/media-reviews", {
+            headers: { Origin: origin },
+            data: { brandId, kind: "image", shownValue: approved, factVersionId: factId, presentedAsCustomerProof: false },
+          });
+          expect(denied.status()).toBe(403);
+          expect((await denied.json()).error.code).toBe("FORBIDDEN");
+        } else {
+          await collabPage.getByRole("main").getByLabel(zh.shown, { exact: true }).fill(approved);
+          const created = collabPage.waitForResponse((response) => (
+            new URL(response.url()).pathname === "/api/content/media-reviews" && response.request().method() === "POST"
+          ));
+          await collabPage.getByRole("button", { name: zh.save, exact: true }).click();
+          expect((await created).ok()).toBe(true);
+          await collabPage.reload();
+          await expect(collabPage.getByRole("main").getByText(`${zh.shownLine} ${approved}`, { exact: true })).toBeVisible();
+        }
+      } finally {
+        await collaborator.close();
+      }
+    }
 
     for (const locale of locales) {
       const t = copy[locale];

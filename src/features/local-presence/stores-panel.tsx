@@ -55,8 +55,9 @@ function noticeFrom(payload: unknown, t: Translator) {
   return isBrandStoreError(error.code) ? t(error.code) : t("SERVICE_UNAVAILABLE");
 }
 
-export function BrandStoresPanel({ brands, stores, uses, labels, locale, messages }: {
+export function BrandStoresPanel({ brands, writableBrandIds, stores, uses, labels, locale, messages }: {
   brands: { id: string }[];
+  writableBrandIds?: string[];
   stores: BrandStoreView[];
   uses: StoreFactUseView[];
   labels: { brandId: string; name: string }[];
@@ -65,6 +66,7 @@ export function BrandStoresPanel({ brands, stores, uses, labels, locale, message
 }) {
   const t = createTranslator(locale, messages);
   const router = useRouter();
+  const writable = new Set(writableBrandIds ?? brands.map((brand) => brand.id));
   const labelFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
   const when = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
   const usesFor = (storeId: string) => uses.filter((item) => item.storeId === storeId);
@@ -108,7 +110,7 @@ export function BrandStoresPanel({ brands, stores, uses, labels, locale, message
         const payload = await response.json().catch(() => null);
         if (!response.ok) {
           if (response.status === 401) {
-            window.location.replace(loginPath(returnPath, "session-required"));
+            window.location.replace(loginPath(window.location.pathname + window.location.search || returnPath, "session-required"));
             return;
           }
           setNotice({ kind: "alert", text: noticeFrom(payload, t) });
@@ -200,7 +202,7 @@ export function BrandStoresPanel({ brands, stores, uses, labels, locale, message
               <CardContent className="space-y-3">
                 <p className="text-sm leading-6 [overflow-wrap:anywhere]">{t("serviceAreaLine", { area: store.serviceArea })}</p>
                 <p className="text-sm leading-6 text-muted-foreground">{t("createdAt", { time: when.format(new Date(store.createdAt)) })}</p>
-                <UseForm store={store} t={t} />
+                {writable.has(store.brandId) ? <UseForm store={store} t={t} /> : null}
                 {usesFor(store.id).length === 0 ? <p className="text-sm leading-6 text-muted-foreground">{t("useEmpty")}</p> : (
                   <ul className="space-y-2">
                     {usesFor(store.id).map((item) => (
@@ -261,7 +263,7 @@ function UseForm({ store, t }: { store: BrandStoreView; t: Translator }) {
         const payload = await response.json().catch(() => null);
         if (!response.ok) {
           if (response.status === 401) {
-            window.location.replace(loginPath(returnPath, "session-required"));
+            window.location.replace(loginPath(window.location.pathname + window.location.search || returnPath, "session-required"));
             return;
           }
           setNotice({ kind: "alert", text: noticeFrom(payload, t) });

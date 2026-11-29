@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { brandOwnerPredicate } from "./brand-access.ts";
 import {
   approvedFactListLimit,
   mediaKindSchema,
@@ -25,6 +26,10 @@ const reviewRow = z.object({
   recordedAt: timestampSchema,
 });
 
+const scopedReviewRow = reviewRow.extend({
+  ownerId: z.string().min(1).max(128),
+});
+
 const factRow = z.object({
   id: brandIdSchema,
   brandId: brandIdSchema,
@@ -39,6 +44,7 @@ const ownedFactRow = z.object({
 });
 
 export type MediaReviewRecord = z.infer<typeof reviewRow>;
+export type ScopedMediaReviewRecord = z.infer<typeof scopedReviewRow>;
 export type ApprovedFactRecord = z.infer<typeof factRow>;
 
 export type MediaReviewInsert = {
@@ -55,6 +61,9 @@ export type MediaReviewInsert = {
 };
 
 const reviewColumns = `id, brand_id AS "brandId", kind, shown_value AS "shownValue",
+  approved_value AS "approvedValue", fact_version_id AS "factVersionId", reason,
+  deliver, recorded_at AS "recordedAt"`;
+const scopedReviewColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", kind, shown_value AS "shownValue",
   approved_value AS "approvedValue", fact_version_id AS "factVersionId", reason,
   deliver, recorded_at AS "recordedAt"`;
 
@@ -107,6 +116,37 @@ export class MediaReviewDao {
     return z.array(reviewRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
+  async reviewsForScopes(scopes: readonly { ownerId: string; brandId: string }[]) {
+    if (scopes.length === 0) return [];
+    const predicate = brandOwnerPredicate(scopes);
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${reviewColumns} FROM media_review
+        WHERE ${predicate.sql}
+        ORDER BY recorded_at DESC, id ASC
+        LIMIT ?`,
+      [...predicate.values, mediaReviewListLimit],
+    );
+    return z.array(reviewRow).parse(rows);
+  }
+
+  async reviewsByAnyIds(reviewIds: readonly string[]): Promise<ScopedMediaReviewRecord[]> {
+    if (reviewIds.length === 0) return [];
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${scopedReviewColumns} FROM media_review
+        WHERE id IN (${reviewIds.map(() => "?").join(", ")})
+        LIMIT ?`,
+      [...reviewIds, reviewIds.length],
+    );
+    const parsed = z.array(scopedReviewRow).parse(rows);
+    const byId = new Map(parsed.map((row) => [row.id, row]));
+    return reviewIds.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
+  }
+
   async reviewsByIds(ownerId: string, reviewIds: readonly string[]) {
     if (reviewIds.length === 0) return [];
     const rows = await queryWithParameters(
@@ -149,6 +189,23 @@ export class MediaReviewDao {
         ORDER BY v.created_at DESC, v.id ASC
         LIMIT ?`,
       [ownerId, brandId, approvedFactListLimit],
+    );
+    return z.array(factRow).parse(rows);
+  }
+
+  async approvedFactsForScopes(scopes: readonly { ownerId: string; brandId: string }[]) {
+    if (scopes.length === 0) return [];
+    const predicate = brandOwnerPredicate(scopes, "b");
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT v.id, v.brand_id AS "brandId", v.version, v.content
+        FROM brand_fact_version v
+        INNER JOIN brand b ON b.id = v.brand_id
+        WHERE (${predicate.sql}) AND b.status = 'active' AND b.frozen_at IS NULL
+          AND v.state = 'approved'
+        ORDER BY v.created_at DESC, v.id ASC
+        LIMIT ?`,
+      [...predicate.values, approvedFactListLimit],
     );
     return z.array(factRow).parse(rows);
   }

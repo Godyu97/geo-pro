@@ -143,11 +143,12 @@ const brandActionClass = "h-auto max-w-full whitespace-normal text-left";
 const brandRelatedClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 break-words outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 const brandEmptyClass = "min-w-0 rounded-2xl border border-dashed bg-card px-4 py-8 text-center text-sm leading-7 break-words text-muted-foreground";
 
-function brandResourceLinks(t: Translate) {
+function brandResourceLinks(t: Translate, brandId?: string) {
+  const query = brandId ? `?brandId=${encodeURIComponent(brandId)}` : "";
   return [
-    { href: "/dashboard/brands/local-observations", label: t("openLocalObservations") },
-    { href: "/dashboard/brands/stores", label: t("openBrandStores") },
-    { href: "/dashboard/brands/industry-packs", label: t("openIndustryPacks") },
+    { href: `/dashboard/brands/local-observations${query}`, label: t("openLocalObservations") },
+    { href: `/dashboard/brands/stores${query}`, label: t("openBrandStores") },
+    { href: `/dashboard/brands/industry-packs${query}`, label: t("openIndustryPacks") },
   ] as const;
 }
 
@@ -573,8 +574,9 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
     ...(!snapshot ? [
       { href: href + "/facts", label: factsTitle },
       { href: href + "/questions", label: questionsTitle },
+      { href: `/dashboard/content/media-reviews?brandId=${encodeURIComponent(id)}`, label: getMessages(locale).content.mediaReviewsLink },
     ] : []),
-    ...brandResourceLinks(t),
+    ...brandResourceLinks(t, snapshot ? undefined : id),
   ];
   return (
     <BrandCanvas

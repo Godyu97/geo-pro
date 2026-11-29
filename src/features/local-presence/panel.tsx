@@ -108,7 +108,7 @@ export function LocalObservationsPanel({ brands, observations, labels, locale, m
         const payload = await response.json().catch(() => null);
         if (!response.ok) {
           if (response.status === 401) {
-            window.location.replace(loginPath(returnPath, "session-required"));
+            window.location.replace(loginPath(window.location.pathname + window.location.search || returnPath, "session-required"));
             return;
           }
           setNotice({ kind: "alert", text: noticeFrom(payload) });

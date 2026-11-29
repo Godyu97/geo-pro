@@ -1,11 +1,13 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { WorkspaceJump } from "@/components/layout/workspace-jump";
 import { Button } from "@/components/ui/button";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { loadOwnedLabels } from "../team-access/commands.ts";
-import { brandStoresUnavailable, listBrandStores } from "./store-commands.ts";
+import { brandStoresUnavailable, listBrandStores, readBrandStoresForBrand } from "./store-commands.ts";
 import { BrandStoresPanel } from "./stores-panel";
 
 const retryHref = "/dashboard/brands/stores";
@@ -43,13 +45,27 @@ function Unavailable({ title, message, reload, back, trace }: {
   );
 }
 
-export default async function BrandStoresPage() {
+export default async function BrandStoresPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+} = {}) {
   const { user } = await requireSession();
+  const params = searchParams ? await searchParams : {};
+  if (Array.isArray(params.brandId)) notFound();
+  const requestedBrandId = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
+  if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
+
   const locale = await getLocale();
   const t = await getTranslator("brandStores");
   const messages = getMessages(locale).brandStores;
-  const listed = await listBrandStores(getConnection(), user.id).catch(brandStoresUnavailable);
-  if ("error" in listed) {
+  const listed = await (
+    requestedBrandId
+      ? readBrandStoresForBrand(getConnection(), user.id, requestedBrandId)
+      : listBrandStores(getConnection(), user.id)
+  ).catch(brandStoresUnavailable);
+  if ("error" in listed && listed.error) {
+    if (listed.error === "NOT_FOUND") notFound();
     return (
       <Unavailable
         title={messages.title}
@@ -63,7 +79,7 @@ export default async function BrandStoresPage() {
 
   let labels: { brandId: string; name: string }[] = [];
   try {
-    labels = await loadOwnedLabels(getConnection(), listed.brands.map((brand) => brand.id));
+    labels = await loadOwnedLabels(getConnection(), listed.readableBrandIds);
   } catch (error) {
     const failed = brandStoresUnavailable(error);
     return (
@@ -77,15 +93,18 @@ export default async function BrandStoresPage() {
     );
   }
 
+  const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
+  const brandsHref = requestedBrandId ? `/dashboard/brands/${encodeURIComponent(requestedBrandId)}` : "/dashboard/brands";
+  const observationsHref = `/dashboard/brands/local-observations${brandQuery}`;
   const nameFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
   const related = (
     <nav aria-label={messages.relatedEntries} className="flex min-w-0 flex-wrap gap-2">
-      <Link href="/dashboard/brands" prefetch={false} className={relatedLinkClass}>{messages.backBrands}</Link>
-      <Link href="/dashboard/brands/local-observations" prefetch={false} className={relatedLinkClass}>{messages.openObservations}</Link>
+      <Link href={brandsHref} prefetch={false} className={relatedLinkClass}>{messages.backBrands}</Link>
+      <Link href={observationsHref} prefetch={false} className={relatedLinkClass}>{messages.openObservations}</Link>
       <Link href="/dashboard" prefetch={false} className={relatedLinkClass}>{messages.backOverview}</Link>
     </nav>
   );
-  if (listed.brands.length === 0 && listed.stores.length === 0) {
+  if (listed.readableBrandIds.length === 0 && listed.stores.length === 0) {
     return (
       <div className="min-w-0 space-y-6">
         <header className="min-w-0 space-y-3">
@@ -105,6 +124,7 @@ export default async function BrandStoresPage() {
   }
 
   const hasStores = listed.stores.length > 0;
+  const canWrite = listed.brands.length > 0;
   return (
     <div className="min-w-0 space-y-6">
       <header className="min-w-0 space-y-3">
@@ -112,11 +132,11 @@ export default async function BrandStoresPage() {
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{messages.description}</p>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{messages.fixtureNote}</p>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{hasStores ? messages.savedTask : messages.emptyTask}</p>
-        {listed.brands.length > 0 ? (
+        {listed.readableBrandIds.length > 0 ? (
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <span className="font-medium text-foreground">{messages.activeBrand}</span>
-            {listed.brands.map((brand) => (
-              <span key={brand.id} className="min-w-0 [overflow-wrap:anywhere]">{nameFor(brand.id)}</span>
+            {listed.readableBrandIds.map((brandId) => (
+              <span key={brandId} className="min-w-0 [overflow-wrap:anywhere]">{nameFor(brandId)}</span>
             ))}
           </div>
         ) : null}
@@ -125,19 +145,20 @@ export default async function BrandStoresPage() {
             <Button asChild className={actionClass}>
               <WorkspaceJump href="#brand-store-list">{messages.viewStores}</WorkspaceJump>
             </Button>
-          ) : (
+          ) : canWrite ? (
             <Button asChild className={actionClass}>
               <WorkspaceJump href="#brand-store-name">{messages.fillStore}</WorkspaceJump>
             </Button>
-          )}
-          <Button asChild variant="outline" className={actionClass}>
-            <Link href="/dashboard/brands" prefetch={false}>{messages.backBrands}</Link>
+          ) : null}
+          <Button asChild variant={hasStores || canWrite ? "outline" : "default"} className={actionClass}>
+            <Link href={brandsHref} prefetch={false}>{messages.backBrands}</Link>
           </Button>
         </div>
         {related}
       </header>
       <BrandStoresPanel
         brands={listed.brands}
+        writableBrandIds={listed.brands.map((brand) => brand.id)}
         stores={listed.stores}
         uses={listed.uses}
         labels={labels}

@@ -353,7 +353,51 @@ test("local observations keep the next action, unknown place, isolation, and rea
     await expect(stranger.getByText(longCity)).toHaveCount(0);
     await expect(stranger.getByText(askedCity)).toHaveCount(0);
     await expectNoOverflow(stranger);
+    expect((await stranger.goto(`${entryPath}?brandId=${brandId}`))?.status()).toBe(404);
     await stranger.close();
+
+    for (const role of ["read_only", "member"] as const) {
+      const collaborator = await browser.newContext({ baseURL: origin, viewport: { width: 375, height: 800 } });
+      try {
+        const email = `local-observations-${role}-${randomUUID()}@example.invalid`;
+        const userId = await register(collaborator, email);
+        accounts.push({ userId, email });
+        const granted = await context.request.post("/api/settings/team/grants", {
+          headers,
+          data: { userId, brandId, role },
+        });
+        expect(granted.ok()).toBe(true);
+        const collabPage = await collaborator.newPage();
+        await collaborator.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+        await collabPage.goto(`/dashboard/brands/${brandId}`);
+        await activateFromKeyboard(collabPage, collabPage.getByRole("main").getByRole("link", { name: copy["zh-CN"].brandsEntry, exact: true }));
+        await expect(collabPage).toHaveURL(`${entryPath}?brandId=${brandId}`);
+        await expect(collabPage.getByRole("main").getByText(targetLine("zh-CN", askedCity), { exact: true })).toBeVisible();
+        if (role === "read_only") {
+          await expect(collabPage.locator("#local-observation-form")).toHaveCount(0);
+          const denied = await collaborator.request.post("/api/brands/local-observations", {
+            headers,
+            data: { brandId, targetCity: "上海", sampledCity: null },
+          });
+          expect(denied.status()).toBe(403);
+          expect((await denied.json()).error.code).toBe("FORBIDDEN");
+        } else {
+          const memberCity = "苏州";
+          const form = collabPage.locator("#local-observation-form");
+          await form.getByLabel(copy["zh-CN"].target, { exact: true }).fill(memberCity);
+          await form.getByLabel(copy["zh-CN"].sampled, { exact: true }).fill("");
+          const created = collabPage.waitForResponse((response) => (
+            new URL(response.url()).pathname === "/api/brands/local-observations" && response.request().method() === "POST"
+          ));
+          await form.getByRole("button", { name: copy["zh-CN"].save, exact: true }).click();
+          expect((await created).ok()).toBe(true);
+          await collabPage.reload();
+          await expect(collabPage.getByRole("main").getByText(targetLine("zh-CN", memberCity), { exact: true })).toBeVisible();
+        }
+      } finally {
+        await collaborator.close();
+      }
+    }
 
     for (const locale of locales) {
       const t = copy[locale];

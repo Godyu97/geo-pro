@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { brandOwnerPredicate } from "./brand-access.ts";
 import { brandStoreListLimit, serviceAreaSchema, storeFactUseListLimit, storeNameSchema } from "./store-contracts.ts";
 
 const timestampSchema = z.iso.datetime({ precision: 3 });
@@ -15,6 +16,10 @@ const storeRow = z.object({
   createdAt: timestampSchema,
 });
 
+const scopedStoreRow = storeRow.extend({
+  ownerId: z.string().min(1).max(128),
+});
+
 const useRow = z.object({
   id: brandIdSchema,
   storeId: brandIdSchema,
@@ -24,6 +29,7 @@ const useRow = z.object({
 });
 
 export type BrandStoreRecord = z.infer<typeof storeRow>;
+export type ScopedBrandStoreRecord = z.infer<typeof scopedStoreRow>;
 export type StoreFactUseRecord = z.infer<typeof useRow>;
 
 export type BrandStoreInsert = {
@@ -45,6 +51,7 @@ export type StoreFactUseInsert = {
 };
 
 const storeColumns = `id, brand_id AS "brandId", name, service_area AS "serviceArea", created_at AS "createdAt"`;
+const scopedStoreColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", name, service_area AS "serviceArea", created_at AS "createdAt"`;
 const useColumns = `id, store_id AS "storeId", service_area AS "serviceArea",
   used_other_store AS "usedOtherStore", recorded_at AS "recordedAt"`;
 
@@ -124,6 +131,51 @@ export class BrandStoreDao {
     return z.array(storeRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
+  async storesForScopes(scopes: readonly { ownerId: string; brandId: string }[]): Promise<ScopedBrandStoreRecord[]> {
+    if (scopes.length === 0) return [];
+    const predicate = brandOwnerPredicate(scopes);
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${scopedStoreColumns} FROM brand_store
+        WHERE ${predicate.sql}
+        ORDER BY brand_id ASC, created_at ASC, id ASC
+        LIMIT ?`,
+      [...predicate.values, brandStoreListLimit],
+    );
+    return z.array(scopedStoreRow).parse(rows);
+  }
+
+  async storesForAnyStoreBrand(storeId: string): Promise<ScopedBrandStoreRecord[]> {
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${scopedStoreColumns} FROM brand_store
+        WHERE brand_id = (
+          SELECT brand_id FROM brand_store WHERE id = ?
+        )
+        ORDER BY created_at ASC, id ASC
+        LIMIT ?`,
+      [storeId, brandStoreListLimit],
+    );
+    return z.array(scopedStoreRow).parse(rows);
+  }
+
+  async storesByAnyIds(storeIds: readonly string[]): Promise<ScopedBrandStoreRecord[]> {
+    if (storeIds.length === 0) return [];
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${scopedStoreColumns} FROM brand_store
+        WHERE id IN (${storeIds.map(() => "?").join(", ")})
+        LIMIT ?`,
+      [...storeIds, storeIds.length],
+    );
+    const parsed = z.array(scopedStoreRow).parse(rows);
+    const byId = new Map(parsed.map((row) => [row.id, row]));
+    return storeIds.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
+  }
+
   async storesByIds(ownerId: string, storeIds: readonly string[]) {
     if (storeIds.length === 0) return [];
     const rows = await queryWithParameters(
@@ -166,6 +218,28 @@ export class BrandStoreDao {
         ORDER BY recorded_at DESC, id ASC
         LIMIT ?`,
       [ownerId, ...storeIds, storeFactUseListLimit],
+    );
+    return z.array(useRow).parse(rows);
+  }
+
+  async usesForScopedStores(stores: readonly { id: string; ownerId: string }[]) {
+    if (stores.length === 0) return [];
+    const idsByOwner = new Map<string, string[]>();
+    for (const store of stores) {
+      const list = idsByOwner.get(store.ownerId) ?? [];
+      list.push(store.id);
+      idsByOwner.set(store.ownerId, list);
+    }
+    const groups = [...idsByOwner];
+    const whereSql = groups.map(([, ids]) => `(owner_id = ? AND store_id IN (${ids.map(() => "?").join(", ")}))`).join(" OR ");
+    const values: QueryValue[] = groups.flatMap(([ownerId, ids]) => [ownerId, ...ids]);
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${useColumns} FROM store_fact_use
+        WHERE ${whereSql}
+        ORDER BY recorded_at DESC, id ASC
+        LIMIT ?`,
+      [...values, storeFactUseListLimit],
     );
     return z.array(useRow).parse(rows);
   }

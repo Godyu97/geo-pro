@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { loadOwnedLabels } from "../team-access/commands.ts";
-import { listMediaReviews } from "./media-commands.ts";
+import { listMediaReviews, readMediaReviewsForBrand } from "./media-commands.ts";
 import { MediaReviewsPanel } from "./media-panel";
 
 const entry = "/dashboard/content/media-reviews";
@@ -20,28 +21,39 @@ export async function generateMetadata() {
 export default async function MediaReviewsPage({
   searchParams,
 }: {
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+} = {}) {
   const { user } = await requireSession();
-  const params = await searchParams;
-  const requested = brandIdSchema.safeParse(params.brandId);
+  const params = searchParams ? await searchParams : {};
+  if (Array.isArray(params.brandId)) notFound();
+  const requestedBrandId = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
+  if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
+
   const locale = await getLocale();
   const t = await getTranslator("mediaReviews");
   const messages = getMessages(locale).mediaReviews;
-  const requestedBrandId = requested.success ? requested.data : null;
-  const retryHref = requestedBrandId ? `${entry}?brandId=${requestedBrandId}` : entry;
+  const retryHref = requestedBrandId ? `${entry}?brandId=${encodeURIComponent(requestedBrandId)}` : entry;
+  const contentHref = requestedBrandId ? `/dashboard/content?brandId=${encodeURIComponent(requestedBrandId)}` : "/dashboard/content";
   const back = (
     <Button asChild variant="outline" className={actionClass}>
-      <Link href="/dashboard/content" prefetch={false}>{messages.backContent}</Link>
+      <Link href={contentHref} prefetch={false}>{messages.backContent}</Link>
     </Button>
   );
 
-  let loaded;
+  let loaded:
+    | { kind: "not-found" }
+    | { kind: "ready"; workspace: Awaited<ReturnType<typeof listMediaReviews>>; labels: { brandId: string; name: string }[] };
   try {
     const db = getConnection();
-    const workspace = await listMediaReviews(db, user.id);
-    const labels = await loadOwnedLabels(db, workspace.brands.map((brand) => brand.id));
-    loaded = { workspace, labels };
+    const workspace = requestedBrandId
+      ? await readMediaReviewsForBrand(db, user.id, requestedBrandId)
+      : await listMediaReviews(db, user.id);
+    if ("error" in workspace) {
+      loaded = { kind: "not-found" };
+    } else {
+      const labels = await loadOwnedLabels(db, workspace.readableBrandIds);
+      loaded = { kind: "ready", workspace, labels };
+    }
   } catch {
     const traceId = randomUUID();
     console.error("media-reviews-page-unavailable", { traceId });
@@ -59,20 +71,25 @@ export default async function MediaReviewsPage({
       </header>
     );
   }
+  if (loaded.kind === "not-found") notFound();
 
   const { workspace, labels } = loaded;
-  const selected = workspace.brands.find((brand) => brand.id === requestedBrandId)
-    ?? workspace.brands[0];
-  const hasFacts = workspace.facts.length > 0;
+  const hasReadableBrands = workspace.readableBrandIds.length > 0;
+  const canWrite = workspace.brands.length > 0;
+  const selectedId = requestedBrandId
+    ?? workspace.brands[0]?.id
+    ?? workspace.readableBrandIds[0]
+    ?? null;
+  const hasFacts = selectedId ? workspace.facts.some((fact) => fact.brandId === selectedId) : false;
   const hasReviews = workspace.reviews.length > 0;
   const fillCheck = <a href="#media-check-brand">{messages.fillCheck}</a>;
   const viewChecks = <a href="#media-check-history">{messages.viewChecks}</a>;
 
-  let primary = hasReviews ? viewChecks : fillCheck;
-  if (!selected) {
+  let primary = hasReviews ? viewChecks : canWrite ? fillCheck : null;
+  if (!hasReadableBrands) {
     primary = <Link href="/dashboard/brands" prefetch={false}>{messages.openBrands}</Link>;
-  } else if (!hasFacts) {
-    primary = <Link href={`/dashboard/brands/${selected.id}/facts`} prefetch={false}>{messages.openFacts}</Link>;
+  } else if (canWrite && !hasFacts && selectedId) {
+    primary = <Link href={`/dashboard/brands/${selectedId}/facts`} prefetch={false}>{messages.openFacts}</Link>;
   }
 
   return (
@@ -81,25 +98,26 @@ export default async function MediaReviewsPage({
         <h1 className="text-2xl font-semibold tracking-tight">{t("title")}</h1>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{t("description")}</p>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{t("fixtureNote")}</p>
-        {!selected && <p className="max-w-3xl rounded-xl border border-dashed bg-card p-4 text-sm text-muted-foreground">{messages.noBrands}</p>}
+        {!hasReadableBrands && <p className="max-w-3xl rounded-xl border border-dashed bg-card p-4 text-sm text-muted-foreground">{messages.noBrands}</p>}
         <div className="flex min-w-0 flex-wrap gap-2">
-          <Button asChild className={actionClass}>{primary}</Button>
-          {hasReviews && (
+          {primary ? <Button asChild className={actionClass}>{primary}</Button> : null}
+          {hasReviews && canWrite && (
             <Button asChild variant="outline" className={actionClass}>
-              {selected && hasFacts ? fillCheck : viewChecks}
+              {hasFacts ? fillCheck : viewChecks}
             </Button>
           )}
           {back}
         </div>
       </header>
       <MediaReviewsPanel
-        key={selected?.id}
+        key={selectedId}
         brands={workspace.brands}
+        hasReadableBrands={hasReadableBrands}
         facts={workspace.facts}
         reviews={workspace.reviews}
         labels={labels}
         messages={messages}
-        initialBrandId={selected?.id ?? null}
+        initialBrandId={workspace.brands[0]?.id ?? null}
       />
     </div>
   );
