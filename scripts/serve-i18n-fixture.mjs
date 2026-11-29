@@ -309,7 +309,7 @@ await writeFile(leadSuggestionCommands, leadSuggestionSource
 
 const crawlerPage = path.join(fixture, "src/features/data-connections/crawler-page.tsx");
 const crawlerSource = await readFile(crawlerPage, "utf8");
-const crawlerLabels = "    const labels = await loadOwnedLabels(connection, workspace.brands.map((brand) => brand.id));";
+const crawlerLabels = "    const labels = await loadOwnedLabels(connection, workspace.readableBrandIds);";
 assert.ok(crawlerSource.includes(crawlerLabels));
 await writeFile(crawlerPage, crawlerSource.replace(crawlerLabels, `    const probe = (await (await import("next/headers")).cookies()).get("geo-crawler-visits-read")?.value;
     if (probe === "slow") await new Promise(resolve => setTimeout(resolve, 1800));
@@ -318,7 +318,7 @@ ${crawlerLabels}`));
 
 const connectorEventsPage = path.join(fixture, "src/features/data-connections/event-page.tsx");
 const connectorEventsSource = await readFile(connectorEventsPage, "utf8");
-const connectorEventLabels = "    const labels = await loadOwnedLabels(connection, workspace.brands.map((brand) => brand.id));";
+const connectorEventLabels = "    const labels = await loadOwnedLabels(connection, workspace.readableBrandIds);";
 assert.ok(connectorEventsSource.includes(connectorEventLabels));
 await writeFile(connectorEventsPage, connectorEventsSource.replace(connectorEventLabels, `    const probe = (await (await import("next/headers")).cookies()).get("geo-connector-events-read")?.value;
     if (probe === "slow") await new Promise(resolve => setTimeout(resolve, 1800));
@@ -327,7 +327,7 @@ ${connectorEventLabels}`));
 
 const dataConnectionsPage = path.join(fixture, "src/features/data-connections/preview-page.tsx");
 const dataConnectionsSource = await readFile(dataConnectionsPage, "utf8");
-const dataConnectionLabels = "    const labels = await loadOwnedLabels(connection, workspace.brands.map((brand) => brand.id));";
+const dataConnectionLabels = "    const labels = await loadOwnedLabels(connection, workspace.readableBrandIds);";
 assert.ok(dataConnectionsSource.includes(dataConnectionLabels));
 await writeFile(dataConnectionsPage, dataConnectionsSource.replace(dataConnectionLabels, `    const probe = (await (await import("next/headers")).cookies()).get("geo-data-connections-read")?.value;
     if (probe === "slow") await new Promise(resolve => setTimeout(resolve, 1800));
@@ -336,7 +336,7 @@ ${dataConnectionLabels}`));
 
 const syncAuthorizationsPage = path.join(fixture, "src/features/data-connections/revocation-page.tsx");
 const syncAuthorizationsSource = await readFile(syncAuthorizationsPage, "utf8");
-const syncAuthorizationLabels = "    const labels = await loadOwnedLabels(connection, workspace.brands.map((brand) => brand.id));";
+const syncAuthorizationLabels = "    const labels = await loadOwnedLabels(connection, workspace.readableBrandIds);";
 assert.ok(syncAuthorizationsSource.includes(syncAuthorizationLabels));
 await writeFile(syncAuthorizationsPage, syncAuthorizationsSource.replace(syncAuthorizationLabels, `    const probe = (await (await import("next/headers")).cookies()).get("geo-sync-authorizations-read")?.value;
     if (probe === "slow") await new Promise(resolve => setTimeout(resolve, 1800));

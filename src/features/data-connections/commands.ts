@@ -1,10 +1,11 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { DatabaseConnection } from "../../lib/db/connection.ts";
+import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { prepareLeadRow } from "../business-feedback/contracts.ts";
 import { writeBusinessLeads } from "../business-feedback/commands.ts";
+import { authorizeConnectionWrite, resolveConnectionScopes } from "./brand-access.ts";
 import { ConnectorEventDao } from "./event-dao.ts";
 import { writeConnectorEvents } from "./event-commands.ts";
 import { SyncAuthorizationDao } from "./revocation-dao.ts";
@@ -19,9 +20,9 @@ import {
 import { DataConnectionDao, isMissingHistoricalReceipts, type DataConnectionRecord } from "./dao.ts";
 
 type Clock = () => string;
-type CommandResult = { connection: DataConnectionView } | { error: "NOT_FOUND" | "PULL_BLOCKED" | "CONFLICT" };
-type SyncError = "NOT_FOUND" | "INVALID_INPUT" | "PULL_BLOCKED" | "SYNC_BLOCKED" | "SYNC_STOPPED" | "CONFLICT";
-type RegisterResult = { connection: DataConnectionView } | { error: "NOT_FOUND" };
+type CommandResult = { connection: DataConnectionView } | { error: "NOT_FOUND" | "FORBIDDEN" | "PULL_BLOCKED" | "CONFLICT" };
+type SyncError = "NOT_FOUND" | "FORBIDDEN" | "INVALID_INPUT" | "PULL_BLOCKED" | "SYNC_BLOCKED" | "SYNC_STOPPED" | "CONFLICT";
+type RegisterResult = { connection: DataConnectionView } | { error: "NOT_FOUND" | "FORBIDDEN" };
 
 const systemClock: Clock = () => new Date().toISOString();
 
@@ -70,13 +71,24 @@ async function lockedConnection(dao: DataConnectionDao, brands: BrandDao, ownerI
   return { ...connection, fieldNames };
 }
 
-export async function listDataConnections(db: DatabaseConnection, ownerId: string): Promise<DataConnectionList> {
+export async function listDataConnectionsWorkspace(
+  db: DatabaseConnection,
+  actorId: string,
+  requestedBrandId?: string,
+): Promise<
+  | { brands: { id: string }[]; readableBrandIds: string[]; connections: DataConnectionView[] }
+  | { error: "NOT_FOUND" }
+> {
   return db.transaction(async (tx) => {
+    const scopes = await resolveConnectionScopes(tx, actorId, requestedBrandId);
+    if (!scopes) return { error: "NOT_FOUND" as const };
+    const brands = scopes.filter((scope) => scope.canWrite).map((scope) => ({ id: scope.brandId }));
+    const readableBrandIds = scopes.map((scope) => scope.brandId);
+    if (scopes.length === 0) return { brands, readableBrandIds, connections: [] };
     const dao = new DataConnectionDao(tx);
-    const brands = await dao.activeBrandIds(ownerId);
-    const connections = await dao.connectionsForOwner(ownerId);
-    const receiptStates = await dao.receiptStatesForConnections(ownerId, connections);
-    const sourceRows = await new ConnectorEventDao(tx).sourcesByBrand(ownerId, [...new Set(connections.map((row) => row.brandId))]);
+    const connections = await dao.connectionsForScopes(scopes);
+    const receiptStates = await dao.receiptStatesForScopedConnections(connections);
+    const sourceRows = await new ConnectorEventDao(tx).sourcesByBrandScopes(scopes);
     const sourcesByBrand = new Map<string, { source: DataConnectionSourceName }[]>();
     for (const row of sourceRows) {
       const list = sourcesByBrand.get(row.brandId) ?? [];
@@ -85,6 +97,7 @@ export async function listDataConnections(db: DatabaseConnection, ownerId: strin
     }
     return {
       brands,
+      readableBrandIds,
       connections: connections.map((row) => toView(
         row,
         sourcesByBrand.get(row.brandId) ?? [],
@@ -94,17 +107,24 @@ export async function listDataConnections(db: DatabaseConnection, ownerId: strin
   });
 }
 
+export async function listDataConnections(db: DatabaseConnection, actorId: string): Promise<DataConnectionList> {
+  const result = await listDataConnectionsWorkspace(db, actorId);
+  if ("error" in result) return { brands: [], connections: [] };
+  return { brands: result.brands, connections: result.connections };
+}
+
 export async function registerDataConnection(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: RegisterDataConnectionInput,
   clock: Clock = systemClock,
 ): Promise<RegisterResult> {
   const preview = previewSync({ approved: false, fieldNames: input.fieldNames });
   if (preview.pull || !sameFields(preview.fields, input.fieldNames)) return { error: "NOT_FOUND" };
   return db.transaction(async (tx) => {
-    const owned = await ownedActive(new BrandDao(tx), ownerId, input.brandId);
-    if (!owned) return { error: "NOT_FOUND" as const };
+    const access = await authorizeConnectionWrite(tx, actorId, input.brandId);
+    if ("error" in access) return access;
+    const { ownerId } = access;
     const now = clock();
     const id = randomUUID();
     const row: DataConnectionRecord = {
@@ -136,14 +156,31 @@ export async function registerDataConnection(
   });
 }
 
+async function authorizeExistingConnection(
+  tx: QueryConnection,
+  dao: DataConnectionDao,
+  actorId: string,
+  connectionId: string,
+) {
+  const identity = await dao.connectionIdentity(connectionId);
+  if (!identity) return { error: "NOT_FOUND" as const };
+  const access = await authorizeConnectionWrite(tx, actorId, identity.brandId);
+  if ("error" in access) return access;
+  if (identity.ownerId !== access.ownerId) return { error: "NOT_FOUND" as const };
+  return access;
+}
+
 export async function approveDataConnection(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   connectionId: string,
   clock: Clock = systemClock,
 ): Promise<CommandResult> {
   return db.transaction(async (tx) => {
     const dao = new DataConnectionDao(tx);
+    const access = await authorizeExistingConnection(tx, dao, actorId, connectionId);
+    if ("error" in access) return access;
+    const { ownerId } = access;
     const current = await lockedConnection(dao, new BrandDao(tx), ownerId, connectionId);
     if (!current) return { error: "NOT_FOUND" as const };
     const preview = previewSync({ approved: true, fieldNames: current.fieldNames });
@@ -158,12 +195,15 @@ export async function approveDataConnection(
 
 export async function pullDataConnection(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   connectionId: string,
   clock: Clock = systemClock,
 ): Promise<CommandResult> {
   return db.transaction(async (tx) => {
     const dao = new DataConnectionDao(tx);
+    const access = await authorizeExistingConnection(tx, dao, actorId, connectionId);
+    if ("error" in access) return access;
+    const { ownerId } = access;
     const current = await lockedConnection(dao, new BrandDao(tx), ownerId, connectionId);
     if (!current) return { error: "NOT_FOUND" as const };
     const preview = previewSync({ approved: current.status === "approved", fieldNames: current.fieldNames });
@@ -226,13 +266,19 @@ export async function readBrandSyncSurface(
 
 export async function syncDataConnection(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   connectionId: string,
   body: unknown,
   clock: Clock = systemClock,
 ): Promise<{ connection: DataConnectionView; replayed: boolean } | { error: SyncError }> {
   return db.transaction(async (tx) => {
     const dao = new DataConnectionDao(tx);
+    const pre = await authorizeExistingConnection(tx, dao, actorId, connectionId);
+    if ("error" in pre) return pre;
+    if (!await new BrandDao(tx).lockOwner(pre.ownerId)) return { error: "NOT_FOUND" as const };
+    const access = await authorizeExistingConnection(tx, dao, actorId, connectionId);
+    if ("error" in access) return access;
+    const { ownerId } = access;
     const current = await lockedConnection(dao, new BrandDao(tx), ownerId, connectionId);
     if (!current) return { error: "NOT_FOUND" as const };
     const parsed = syncDataConnectionSchema.safeParse(body);

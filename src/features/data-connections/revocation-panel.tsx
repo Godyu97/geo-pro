@@ -26,7 +26,6 @@ type Notice = SyncAuthorizationError | "saved" | "revocationSaved" | "pullSaved"
 
 const selectClass = "min-h-10 w-full min-w-0 scroll-mt-20 rounded-lg border border-input bg-transparent px-2.5 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm";
 const actionClass = "h-auto min-h-10 max-w-full py-2 whitespace-normal aria-disabled:opacity-50";
-const returnPath = "/dashboard/settings/sync-authorizations";
 
 function isSyncError(code: string): code is SyncAuthorizationError {
   return Object.hasOwn(syncAuthorizationErrors, code);
@@ -47,9 +46,11 @@ function OperationNotice({ notice, t }: { notice: Notice | null; t: Translator }
   );
 }
 
-export function SyncAuthorizationsPanel({ brands, authorizations, labels, brandFieldId, messages }: {
+export function SyncAuthorizationsPanel({ brands, authorizations, writableBrandIds, defaultSourceName, labels, brandFieldId, messages }: {
   brands: { id: string }[];
   authorizations: SyncAuthorizationView[];
+  writableBrandIds?: string[];
+  defaultSourceName?: string;
   labels: { brandId: string; name: string }[];
   brandFieldId: string;
   messages: Copy;
@@ -57,6 +58,7 @@ export function SyncAuthorizationsPanel({ brands, authorizations, labels, brandF
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
   const labelFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
+  const writable = new Set(writableBrandIds ?? brands.map((brand) => brand.id));
 
   return (
     <>
@@ -65,17 +67,33 @@ export function SyncAuthorizationsPanel({ brands, authorizations, labels, brandF
         {authorizations.length === 0 ? (
           <p className="rounded-xl border border-dashed bg-card p-4 text-sm leading-6 text-muted-foreground">{t("empty")}</p>
         ) : authorizations.map((authorization) => (
-          <AuthorizationCard key={authorization.id} authorization={authorization} label={labelFor(authorization.brandId)} locale={locale} t={t} />
+          <AuthorizationCard
+            key={authorization.id}
+            authorization={authorization}
+            canWrite={writable.has(authorization.brandId)}
+            label={labelFor(authorization.brandId)}
+            locale={locale}
+            t={t}
+          />
         ))}
       </section>
-      {brands.length > 0 ? <RegisterForm brands={brands} brandFieldId={brandFieldId} labelFor={labelFor} t={t} /> : null}
+      {brands.length > 0 ? (
+        <RegisterForm
+          brands={brands}
+          brandFieldId={brandFieldId}
+          defaultSourceName={defaultSourceName}
+          labelFor={labelFor}
+          t={t}
+        />
+      ) : null}
     </>
   );
 }
 
-function RegisterForm({ brands, brandFieldId, labelFor, t }: {
+function RegisterForm({ brands, brandFieldId, defaultSourceName, labelFor, t }: {
   brands: { id: string }[];
   brandFieldId: string;
+  defaultSourceName?: string;
   labelFor: (brandId: string) => string;
   t: Translator;
 }) {
@@ -102,7 +120,7 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath(returnPath, "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));
@@ -134,7 +152,7 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
       <div className="min-w-0 space-y-1 text-sm">
         <label htmlFor="sync-authorization-source">{t("sourceName")}</label>
         <Input id="sync-authorization-source" name="sourceName" className="min-h-10" required maxLength={80} autoComplete="off"
-          aria-describedby="sync-authorization-source-hint" onKeyDown={keepComposition} />
+          defaultValue={defaultSourceName} aria-describedby="sync-authorization-source-hint" onKeyDown={keepComposition} />
         <p id="sync-authorization-source-hint" className="text-muted-foreground">{t("sourceNameHint")}</p>
       </div>
       <div className="min-w-0 space-y-1 text-sm">
@@ -150,8 +168,9 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
   );
 }
 
-function AuthorizationCard({ authorization, label, locale, t }: {
+function AuthorizationCard({ authorization, canWrite, label, locale, t }: {
   authorization: SyncAuthorizationView;
+  canWrite: boolean;
   label: string;
   locale: string;
   t: Translator;
@@ -182,7 +201,7 @@ function AuthorizationCard({ authorization, label, locale, t }: {
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath(returnPath, "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));
@@ -222,44 +241,50 @@ function AuthorizationCard({ authorization, label, locale, t }: {
       </dl>
       <p id={`${titleId}-pull`} className="text-sm leading-6 text-muted-foreground">{authorization.pull ? t("pullAllowed") : t("pullStopped")}</p>
       <p className="text-sm leading-6 text-muted-foreground">{t("historyKept")}</p>
-      <div aria-busy={pending !== null} className="flex flex-wrap gap-2">
-        <Button type="button" className={actionClass} aria-disabled={pending !== null}
-          aria-describedby={`${titleId}-pull`} onClick={() => void post("pull")}>
-          {pending === "pull" ? t("registering") : t("pull")}
-        </Button>
-        <Dialog open={confirming} onOpenChange={(open) => {
-          if (pending) return;
-          setNotice(null);
-          setConfirming(open);
-        }}>
-          {!authorization.revoked ? (
-            <DialogTrigger asChild>
-              <Button type="button" variant="outline" aria-disabled={pending !== null} className={actionClass}>{t("revoke")}</Button>
-            </DialogTrigger>
-          ) : null}
-          <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto" onCloseAutoFocus={(event) => {
-            if (!revokedOnClose.current) return;
-            event.preventDefault();
-            revokedOnClose.current = false;
-            heading.current?.focus();
-          }}>
-            <DialogHeader>
-              <DialogTitle>{t("revoke")}</DialogTitle>
-              <DialogDescription className="[overflow-wrap:anywhere]">{t("confirmDescription", { source: authorization.sourceName })}</DialogDescription>
-            </DialogHeader>
-            <OperationNotice notice={confirming ? notice : null} t={t} />
-            <DialogFooter className="flex-col">
-              <DialogClose asChild>
-                <Button type="button" variant="outline" aria-disabled={pending !== null} className={actionClass}>{t("cancel")}</Button>
-              </DialogClose>
-              <Button type="button" variant="destructive" aria-disabled={pending !== null} className={actionClass} onClick={() => void post("revoke")}>
-                {pending === "revoke" ? t("registering") : t("confirmRevoke")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      </div>
-      <OperationNotice notice={confirming ? null : notice} t={t} />
+      {canWrite ? (
+        <>
+          <div aria-busy={pending !== null} className="flex flex-wrap gap-2">
+            <Button type="button" className={actionClass} aria-disabled={pending !== null}
+              aria-describedby={`${titleId}-pull`} onClick={() => void post("pull")}>
+              {pending === "pull" ? t("registering") : t("pull")}
+            </Button>
+            <Dialog open={confirming} onOpenChange={(open) => {
+              if (pending) return;
+              setNotice(null);
+              setConfirming(open);
+            }}>
+              {!authorization.revoked ? (
+                <DialogTrigger asChild>
+                  <Button type="button" variant="outline" aria-disabled={pending !== null} className={actionClass}>{t("revoke")}</Button>
+                </DialogTrigger>
+              ) : null}
+              <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto" onCloseAutoFocus={(event) => {
+                if (!revokedOnClose.current) return;
+                event.preventDefault();
+                revokedOnClose.current = false;
+                heading.current?.focus();
+              }}>
+                <DialogHeader>
+                  <DialogTitle>{t("revoke")}</DialogTitle>
+                  <DialogDescription className="[overflow-wrap:anywhere]">{t("confirmDescription", { source: authorization.sourceName })}</DialogDescription>
+                </DialogHeader>
+                <OperationNotice notice={confirming ? notice : null} t={t} />
+                <DialogFooter className="flex-col">
+                  <DialogClose asChild>
+                    <Button type="button" variant="outline" aria-disabled={pending !== null} className={actionClass}>{t("cancel")}</Button>
+                  </DialogClose>
+                  <Button type="button" variant="destructive" aria-disabled={pending !== null} className={actionClass} onClick={() => void post("revoke")}>
+                    {pending === "revoke" ? t("registering") : t("confirmRevoke")}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          </div>
+          <OperationNotice notice={confirming ? null : notice} t={t} />
+        </>
+      ) : (
+        <p className="text-sm leading-6 text-muted-foreground">{t("cardReadOnly")}</p>
+      )}
       <div className="min-w-0">
         <h4 className="text-sm font-medium">{t("attempts")}</h4>
         {authorization.attempts.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">{t("emptyAttempts")}</p> : (

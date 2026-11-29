@@ -22,6 +22,7 @@ import { assistantBrandUnavailable } from "@/features/assistant/brand-access";
 import { brandIntakeDecision, type BrandIntakeMode } from "@/features/brands/intake";
 import { feedbackBrandUnavailable } from "@/features/business-feedback/workspace";
 import { calendarBrandUnavailable } from "@/features/content/calendar-workspace";
+import { dataConnectionsBrandUnavailable } from "@/features/data-connections/brand-access";
 import { entityBrandUnavailable } from "@/features/entity-accuracy/access";
 import { retestBrandUnavailable } from "@/features/formal-retest/workspace";
 
@@ -40,7 +41,9 @@ export default async function DashboardLayout({
   const requestHeaders = await headers();
   // Reject inaccessible brands before the dashboard loading boundary can stream.
   const requestPath = requestHeaders.get("x-geo-path");
-  if (await assistantBrandUnavailable(getConnection(), user.id, requestPath)
+  const connection = getConnection();
+  if (await assistantBrandUnavailable(connection, user.id, requestPath)
+    || await dataConnectionsBrandUnavailable(connection, user.id, requestPath)
     || await entityBrandUnavailable(user.id, requestPath)
     || await retestBrandUnavailable(user.id, requestPath)
     || await feedbackBrandUnavailable(user.id, requestPath)

@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { brandOwnerPredicate } from "./scope-query.ts";
 import {
   connectorEventKeySchema,
   connectorEventListLimit,
@@ -24,6 +25,7 @@ const eventRow = z.object({
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
 });
+const scopedEventRow = eventRow.extend({ ownerId: z.string().min(1).max(128) });
 
 const sourceRow = z.object({
   eventId: brandIdSchema,
@@ -172,14 +174,62 @@ export class ConnectorEventDao {
     return z.array(z.object({ id: brandIdSchema })).parse(rows);
   }
 
+  async eventIdentity(eventId: string) {
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT id, brand_id AS "brandId", owner_id AS "ownerId"
+       FROM connector_event
+       WHERE id = ?
+       LIMIT 1`,
+      [eventId],
+    );
+    return row
+      ? z.object({ id: brandIdSchema, brandId: brandIdSchema, ownerId: z.string().min(1).max(128) }).parse(row)
+      : null;
+  }
+
   async eventsForOwner(ownerId: string) {
     const query = connectorEventsForOwnerQuery(ownerId);
     return z.array(eventRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
+  async eventsForScopes(scopes: readonly { ownerId: string; brandId: string }[]) {
+    if (scopes.length === 0) return [];
+    const scope = brandOwnerPredicate(scopes);
+    return z.array(scopedEventRow).parse(await queryWithParameters(
+      this.db,
+      `SELECT ${eventColumns}, owner_id AS "ownerId" FROM connector_event
+       WHERE ${scope.sql}
+       ORDER BY created_at DESC, id ASC
+       LIMIT ?`,
+      [...scope.values, connectorEventListLimit],
+    ));
+  }
+
   async sourcesFor(ownerId: string, eventIds: readonly string[]) {
     const query = connectorEventSourcesQuery(ownerId, eventIds);
     return z.array(sourceRow).parse(await queryWithParameters(this.db, query.sql, query.values));
+  }
+
+  async withScopedSources(events: readonly z.infer<typeof scopedEventRow>[]) {
+    if (events.length === 0) return [];
+    const ownerIds = [...new Set(events.map((event) => event.ownerId))];
+    const eventIds = events.map((event) => event.id);
+    if (ownerIds.length === 1) {
+      return this.withSources(ownerIds[0], events);
+    }
+    const sources = z.array(sourceRow).parse(await queryWithParameters(
+      this.db,
+      `SELECT s.event_id AS "eventId", s.source, s.payload_digest AS "payloadDigest"
+       FROM connector_event_source s
+       JOIN connector_event e ON e.id = s.event_id AND e.owner_id = s.owner_id
+       WHERE s.owner_id IN (${ownerIds.map(() => "?").join(", ")})
+         AND s.event_id IN (${eventIds.map(() => "?").join(", ")})
+       ORDER BY s.event_id ASC, s.source ASC
+       LIMIT ?`,
+      [...ownerIds, ...eventIds, connectorEventListLimit * connectorEventSources.length],
+    ));
+    return attachSources(events, sources);
   }
 
   async eventsByIds(ownerId: string, eventIds: readonly string[]) {
@@ -249,6 +299,22 @@ export class ConnectorEventDao {
        ORDER BY e.brand_id ASC, s.source ASC
        LIMIT ?`,
       [ownerId, ...brandIds, brandIds.length * connectorEventSources.length],
+    );
+    return z.array(z.object({ brandId: brandIdSchema, source: sourceSchema })).parse(rows);
+  }
+
+  async sourcesByBrandScopes(scopes: readonly { ownerId: string; brandId: string }[]) {
+    if (scopes.length === 0) return [];
+    const scope = brandOwnerPredicate(scopes, "e");
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT DISTINCT e.brand_id AS "brandId", s.source AS "source"
+       FROM connector_event e
+       INNER JOIN connector_event_source s ON s.event_id = e.id AND s.owner_id = e.owner_id
+       WHERE ${scope.sql}
+       ORDER BY e.brand_id ASC, s.source ASC
+       LIMIT ?`,
+      [...scope.values, scopes.length * connectorEventSources.length],
     );
     return z.array(z.object({ brandId: brandIdSchema, source: sourceSchema })).parse(rows);
   }

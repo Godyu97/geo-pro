@@ -21,7 +21,6 @@ type Copy = Messages["crawlerVisits"];
 type Translator = (key: keyof Copy, params?: Record<string, string | number>) => string;
 
 const selectClass = "min-h-10 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm";
-const returnPath = "/dashboard/reports/crawler-visits";
 
 function isCrawlerVisitError(code: string): code is CrawlerVisitError {
   return Object.hasOwn(crawlerVisitErrors, code);
@@ -40,8 +39,9 @@ function booleanField(value: FormDataEntryValue | null) {
   return value;
 }
 
-export function CrawlerVisitsPanel({ brands, observations, labels, brandFieldId, messages }: {
+export function CrawlerVisitsPanel({ brands, readableCount, observations, labels, brandFieldId, messages }: {
   brands: { id: string }[];
+  readableCount?: number;
   observations: CrawlerObservationView[];
   labels: { brandId: string; name: string }[];
   brandFieldId: string;
@@ -51,17 +51,14 @@ export function CrawlerVisitsPanel({ brands, observations, labels, brandFieldId,
   const t = createTranslator(locale, messages);
   const labelFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
   const when = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+  const canRead = (readableCount ?? brands.length) > 0;
 
   return (
     <>
-      {brands.length > 0 ? (
-        <>
-          {observations.length === 0 ? (
-            <p className="rounded-xl border border-dashed bg-card px-4 py-5 text-sm text-muted-foreground">{t("empty")}</p>
-          ) : null}
-          <RegisterForm brands={brands} labelFor={labelFor} brandFieldId={brandFieldId} t={t} />
-        </>
+      {canRead && observations.length === 0 ? (
+        <p className="rounded-xl border border-dashed bg-card px-4 py-5 text-sm text-muted-foreground">{t("empty")}</p>
       ) : null}
+      {brands.length > 0 ? <RegisterForm brands={brands} labelFor={labelFor} brandFieldId={brandFieldId} t={t} /> : null}
       {observations.length > 0 ? (
         <section aria-labelledby="crawler-visit-observations" className="min-w-0 space-y-3">
           <h2 id="crawler-visit-observations" className="text-lg font-semibold">{t("observationsTitle")}</h2>
@@ -125,7 +122,7 @@ function RegisterForm({ brands, labelFor, brandFieldId, t }: {
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath(returnPath, "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));

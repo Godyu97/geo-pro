@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { brandOwnerPredicate } from "./scope-query.ts";
 import {
   retainedRowLimit,
   syncAttemptPageLimit,
@@ -133,6 +134,20 @@ export class SyncAuthorizationDao {
     return z.array(z.object({ id: brandIdSchema })).parse(rows);
   }
 
+  async authorizationIdentity(authorizationId: string) {
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT id, brand_id AS "brandId", owner_id AS "ownerId"
+       FROM sync_authorization
+       WHERE id = ?
+       LIMIT 1`,
+      [authorizationId],
+    );
+    return row
+      ? z.object({ id: brandIdSchema, brandId: brandIdSchema, ownerId: z.string().min(1).max(128) }).parse(row)
+      : null;
+  }
+
   async insertAuthorization(row: SyncAuthorizationInsert) {
     await queryWithParameters(
       this.db,
@@ -174,9 +189,55 @@ export class SyncAuthorizationDao {
     return z.array(authorizationRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
+  async authorizationsForScopes(scopes: readonly { ownerId: string; brandId: string }[]) {
+    if (scopes.length === 0) return [];
+    const scope = brandOwnerPredicate(scopes);
+    return z.array(authorizationRow).parse(await queryWithParameters(
+      this.db,
+      `SELECT ${authorizationColumns} FROM sync_authorization
+       WHERE ${scope.sql}
+       ORDER BY created_at DESC, id ASC
+       LIMIT ?`,
+      [...scope.values, syncAuthorizationListLimit],
+    ));
+  }
+
   async attemptsForOwner(ownerId: string, authorizationIds: readonly string[]) {
     const query = syncAttemptsForOwnerQuery(ownerId, authorizationIds);
     return z.array(attemptRow).parse(await queryWithParameters(this.db, query.sql, query.values));
+  }
+
+  async attemptsForScopedAuthorizations(authorizations: readonly { id: string; ownerId: string }[]) {
+    if (authorizations.length === 0) return [];
+    const ownerIds = [...new Set(authorizations.map((row) => row.ownerId))];
+    const authorizationIds = authorizations.map((row) => row.id);
+    if (ownerIds.length === 1) {
+      return this.attemptsForOwner(ownerIds[0], authorizationIds);
+    }
+    const limit = Math.max(authorizationIds.length, 1) * syncAttemptPageLimit;
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT id, "authorizationId", result, "attemptedAt"
+       FROM (
+         SELECT a.id,
+           a.authorization_id AS "authorizationId",
+           a.result,
+           a.attempted_at AS "attemptedAt",
+           row_number() OVER (
+             PARTITION BY a.authorization_id
+             ORDER BY a.attempted_at DESC, a.id ASC
+           ) AS attempt_rank
+         FROM sync_attempt a
+         JOIN sync_authorization s ON s.id = a.authorization_id AND s.owner_id = a.owner_id
+         WHERE a.owner_id IN (${ownerIds.map(() => "?").join(", ")})
+           AND a.authorization_id IN (${authorizationIds.map(() => "?").join(", ")})
+       ) ranked
+       WHERE attempt_rank <= ?
+       ORDER BY "attemptedAt" DESC, id ASC
+       LIMIT ?`,
+      [...ownerIds, ...authorizationIds, syncAttemptPageLimit, limit],
+    );
+    return z.array(attemptRow).parse(rows);
   }
 
   async authorizationForSource(ownerId: string, brandId: string, sourceName: string, lock: boolean) {

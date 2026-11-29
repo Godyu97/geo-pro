@@ -4,6 +4,7 @@ import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { dataConnectionListLimit } from "./contracts.ts";
+import { brandOwnerPredicate } from "./scope-query.ts";
 
 const timestampSchema = z.iso.datetime({ precision: 3 });
 
@@ -204,6 +205,20 @@ export class DataConnectionDao {
     return z.array(z.object({ id: brandIdSchema })).parse(rows);
   }
 
+  async connectionIdentity(connectionId: string) {
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT id, brand_id AS "brandId", owner_id AS "ownerId"
+       FROM data_connection
+       WHERE id = ?
+       LIMIT 1`,
+      [connectionId],
+    );
+    return row
+      ? z.object({ id: brandIdSchema, brandId: brandIdSchema, ownerId: z.string().min(1).max(128) }).parse(row)
+      : null;
+  }
+
   async insertConnection(row: Omit<DataConnectionRecord, "fieldNames">) {
     await queryWithParameters(
       this.db,
@@ -257,6 +272,34 @@ export class DataConnectionDao {
     if (connections.length === 0) return [];
     const fieldsQuery = dataConnectionFieldsQuery(ownerId, connections.map((row) => row.id));
     const fields = z.array(fieldRow).parse(await queryWithParameters(this.db, fieldsQuery.sql, fieldsQuery.values));
+    return attachFields(connections, fields);
+  }
+
+  async connectionsForScopes(scopes: readonly { ownerId: string; brandId: string }[]) {
+    if (scopes.length === 0) return [];
+    const scope = brandOwnerPredicate(scopes);
+    const connections = z.array(connectionRow).parse(await queryWithParameters(
+      this.db,
+      `SELECT ${connectionColumns} FROM data_connection
+       WHERE ${scope.sql}
+       ORDER BY created_at DESC, id ASC
+       LIMIT ?`,
+      [...scope.values, dataConnectionListLimit],
+    ));
+    if (connections.length === 0) return [];
+    const ownerIds = [...new Set(connections.map((row) => row.ownerId))];
+    const connectionIds = connections.map((row) => row.id);
+    const query = ownerIds.length === 1 ? dataConnectionFieldsQuery(ownerIds[0], connectionIds) : {
+      sql: `SELECT f.connection_id AS "connectionId", f.position, f.field_name AS "fieldName"
+       FROM data_connection_field f
+       JOIN data_connection c ON c.id = f.connection_id AND c.owner_id = f.owner_id
+       WHERE f.owner_id IN (${ownerIds.map(() => "?").join(", ")})
+         AND f.connection_id IN (${connectionIds.map(() => "?").join(", ")})
+       ORDER BY f.connection_id ASC, f.position ASC
+       LIMIT ?`,
+      values: [...ownerIds, ...connectionIds, dataConnectionListLimit * 40],
+    };
+    const fields = z.array(fieldRow).parse(await queryWithParameters(this.db, query.sql, query.values));
     return attachFields(connections, fields);
   }
 
@@ -353,6 +396,37 @@ export class DataConnectionDao {
     if (!connections.some((row) => row.syncCursor !== null)) return new Map<string, SyncBatchReceiptState>();
     const query = syncBatchReceiptStatesQuery(ownerId, connections);
     const rows = z.array(receiptStateRow).parse(await queryWithParameters(this.db, query.sql, query.values));
+    return new Map(rows.map((row) => [row.connectionId, row]));
+  }
+
+  async receiptStatesForScopedConnections(
+    connections: readonly { id: string; ownerId: string; syncCursor: string | null }[],
+  ) {
+    const active = connections.filter((row): row is { id: string; ownerId: string; syncCursor: string } => row.syncCursor !== null);
+    if (active.length === 0) return new Map<string, SyncBatchReceiptState>();
+    const ownerIds = [...new Set(active.map((row) => row.ownerId))];
+    if (ownerIds.length === 1) {
+      return this.receiptStatesForConnections(ownerIds[0], active);
+    }
+    const currentMatches = active.map(() => "(b.connection_id = ? AND b.cursor = ?)").join(" OR ");
+    const rows = z.array(receiptStateRow).parse(await queryWithParameters(
+      this.db,
+      `SELECT b.connection_id AS "connectionId",
+          MAX(CASE WHEN b.previous_cursor IS NULL THEN 1 ELSE 0 END) AS "hasOrigin",
+          MAX(CASE WHEN (${currentMatches}) THEN 1 ELSE 0 END) AS "hasCurrent"
+        FROM data_connection_sync_batch b
+        JOIN data_connection c ON c.id = b.connection_id AND c.owner_id = b.owner_id
+        WHERE b.owner_id IN (${ownerIds.map(() => "?").join(", ")})
+          AND b.connection_id IN (${active.map(() => "?").join(", ")})
+        GROUP BY b.connection_id
+        LIMIT ?`,
+      [
+        ...active.flatMap((row) => [row.id, row.syncCursor]),
+        ...ownerIds,
+        ...active.map((row) => row.id),
+        dataConnectionListLimit,
+      ],
+    ));
     return new Map(rows.map((row) => [row.connectionId, row]));
   }
 

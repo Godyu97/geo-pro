@@ -1,8 +1,9 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { DatabaseConnection } from "../../lib/db/connection.ts";
+import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { authorizeConnectionWrite, resolveConnectionScopes } from "./brand-access.ts";
 import { revokeSync } from "./crawler-identity.ts";
 import type {
   RegisterSyncAuthorizationInput,
@@ -17,8 +18,8 @@ import {
 } from "./revocation-dao.ts";
 
 type Clock = () => string;
-type CommandResult = { authorization: SyncAuthorizationView } | { error: "NOT_FOUND" | "CONFLICT" };
-type RegisterResult = { authorization: SyncAuthorizationView } | { error: "NOT_FOUND" };
+type CommandResult = { authorization: SyncAuthorizationView } | { error: "NOT_FOUND" | "FORBIDDEN" | "CONFLICT" };
+type RegisterResult = { authorization: SyncAuthorizationView } | { error: "NOT_FOUND" | "FORBIDDEN" };
 
 const systemClock: Clock = () => new Date().toISOString();
 
@@ -66,12 +67,37 @@ async function lockedAuthorization(dao: SyncAuthorizationDao, brands: BrandDao, 
   return row;
 }
 
-export async function listSyncAuthorizations(db: DatabaseConnection, ownerId: string): Promise<SyncAuthorizationList> {
+async function authorizeExistingAuthorization(
+  tx: QueryConnection,
+  dao: SyncAuthorizationDao,
+  actorId: string,
+  authorizationId: string,
+) {
+  const identity = await dao.authorizationIdentity(authorizationId);
+  if (!identity) return { error: "NOT_FOUND" as const };
+  const access = await authorizeConnectionWrite(tx, actorId, identity.brandId);
+  if ("error" in access) return access;
+  if (identity.ownerId !== access.ownerId) return { error: "NOT_FOUND" as const };
+  return access;
+}
+
+export async function listSyncAuthorizationsWorkspace(
+  db: DatabaseConnection,
+  actorId: string,
+  requestedBrandId?: string,
+): Promise<
+  | { brands: { id: string }[]; readableBrandIds: string[]; authorizations: SyncAuthorizationView[] }
+  | { error: "NOT_FOUND" }
+> {
   return db.transaction(async (tx) => {
+    const scopes = await resolveConnectionScopes(tx, actorId, requestedBrandId);
+    if (!scopes) return { error: "NOT_FOUND" as const };
+    const brands = scopes.filter((scope) => scope.canWrite).map((scope) => ({ id: scope.brandId }));
+    const readableBrandIds = scopes.map((scope) => scope.brandId);
+    if (scopes.length === 0) return { brands, readableBrandIds, authorizations: [] };
     const dao = new SyncAuthorizationDao(tx);
-    const brands = await dao.activeBrandIds(ownerId);
-    const authorizations = await dao.authorizationsForOwner(ownerId);
-    const attempts = await dao.attemptsForOwner(ownerId, authorizations.map((row) => row.id));
+    const authorizations = await dao.authorizationsForScopes(scopes);
+    const attempts = await dao.attemptsForScopedAuthorizations(authorizations);
     const grouped = new Map<string, SyncAttemptRecord[]>();
     for (const attempt of attempts) {
       const list = grouped.get(attempt.authorizationId) ?? [];
@@ -80,21 +106,29 @@ export async function listSyncAuthorizations(db: DatabaseConnection, ownerId: st
     }
     return {
       brands,
+      readableBrandIds,
       authorizations: authorizations.map((row) => toView(row, grouped.get(row.id) ?? [])),
     };
   });
 }
 
+export async function listSyncAuthorizations(db: DatabaseConnection, actorId: string): Promise<SyncAuthorizationList> {
+  const result = await listSyncAuthorizationsWorkspace(db, actorId);
+  if ("error" in result) return { brands: [], authorizations: [] };
+  return { brands: result.brands, authorizations: result.authorizations };
+}
+
 export async function registerSyncAuthorization(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: RegisterSyncAuthorizationInput,
   clock: Clock = systemClock,
 ): Promise<RegisterResult> {
   decisionFor(false, input.retainedRows);
   return db.transaction(async (tx) => {
-    const owned = await ownedActive(new BrandDao(tx), ownerId, input.brandId);
-    if (!owned) return { error: "NOT_FOUND" as const };
+    const access = await authorizeConnectionWrite(tx, actorId, input.brandId);
+    if ("error" in access) return access;
+    const { ownerId } = access;
     const now = clock();
     const row: SyncAuthorizationRecord = {
       id: randomUUID(),
@@ -114,12 +148,15 @@ export async function registerSyncAuthorization(
 
 export async function revokeSyncAuthorization(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   authorizationId: string,
   clock: Clock = systemClock,
 ): Promise<CommandResult> {
   return db.transaction(async (tx) => {
     const dao = new SyncAuthorizationDao(tx);
+    const access = await authorizeExistingAuthorization(tx, dao, actorId, authorizationId);
+    if ("error" in access) return access;
+    const { ownerId } = access;
     const current = await lockedAuthorization(dao, new BrandDao(tx), ownerId, authorizationId);
     if (!current) return { error: "NOT_FOUND" as const };
     const decision = decisionFor(true, current.retainedRows);
@@ -134,12 +171,15 @@ export async function revokeSyncAuthorization(
 
 export async function pullSyncAuthorization(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   authorizationId: string,
   clock: Clock = systemClock,
 ): Promise<CommandResult> {
   return db.transaction(async (tx) => {
     const dao = new SyncAuthorizationDao(tx);
+    const access = await authorizeExistingAuthorization(tx, dao, actorId, authorizationId);
+    if ("error" in access) return access;
+    const { ownerId } = access;
     const current = await lockedAuthorization(dao, new BrandDao(tx), ownerId, authorizationId);
     if (!current) return { error: "NOT_FOUND" as const };
     const decision = decisionFor(current.revoked === 1, current.retainedRows);

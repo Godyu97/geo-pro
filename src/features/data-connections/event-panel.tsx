@@ -20,7 +20,6 @@ type Copy = Messages["connectorEvents"];
 type Translator = (key: keyof Copy, params?: Record<string, string | number>) => string;
 
 const fieldClass = "w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm";
-const returnPath = "/dashboard/reports/connector-events";
 
 function isConnectorEventError(code: string): code is ConnectorEventError {
   return Object.hasOwn(connectorEventErrors, code);
@@ -136,7 +135,7 @@ function ImportForm({ brands, labelFor, rowsFieldId, t }: {
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath(returnPath, "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));

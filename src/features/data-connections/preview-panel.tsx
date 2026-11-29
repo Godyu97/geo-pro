@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
@@ -17,7 +18,7 @@ type Notice = DataConnectionError | "saved" | "approvalSaved" | "pullSaved" | "s
 
 const fieldClass = "w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm";
 const actionClass = "h-auto min-h-10 max-w-full py-2 whitespace-normal aria-disabled:opacity-50";
-const returnPath = "/dashboard/settings/data-connections";
+const linkClass = "inline-flex min-h-10 items-center underline underline-offset-4";
 
 function isDataConnectionError(code: string): code is DataConnectionError {
   return Object.hasOwn(dataConnectionErrors, code);
@@ -42,9 +43,10 @@ function OperationNotice({ notice, t }: { notice: Notice | null; t: Translator }
   );
 }
 
-export function DataConnectionsPanel({ brands, connections, labels, brandFieldId, messages }: {
+export function DataConnectionsPanel({ brands, connections, writableBrandIds, labels, brandFieldId, messages }: {
   brands: { id: string }[];
   connections: DataConnectionView[];
+  writableBrandIds?: string[];
   labels: { brandId: string; name: string }[];
   brandFieldId: string;
   messages: Copy;
@@ -52,6 +54,7 @@ export function DataConnectionsPanel({ brands, connections, labels, brandFieldId
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
   const labelFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
+  const writable = new Set(writableBrandIds ?? brands.map((brand) => brand.id));
 
   return (
     <>
@@ -60,7 +63,14 @@ export function DataConnectionsPanel({ brands, connections, labels, brandFieldId
         {connections.length === 0 ? (
           <p className="rounded-xl border border-dashed bg-card p-4 text-sm leading-6 text-muted-foreground">{t("emptyConnections")}</p>
         ) : connections.map((connection) => (
-          <ConnectionCard key={connection.id} connection={connection} label={labelFor(connection.brandId)} locale={locale} t={t} />
+          <ConnectionCard
+            key={connection.id}
+            connection={connection}
+            canWrite={writable.has(connection.brandId)}
+            label={labelFor(connection.brandId)}
+            locale={locale}
+            t={t}
+          />
         ))}
       </section>
       {brands.length > 0 ? <RegisterForm brands={brands} brandFieldId={brandFieldId} labelFor={labelFor} t={t} /> : null}
@@ -97,7 +107,7 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath(returnPath, "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));
@@ -152,8 +162,9 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
   );
 }
 
-function ConnectionCard({ connection, label, locale, t }: {
+function ConnectionCard({ connection, canWrite, label, locale, t }: {
   connection: DataConnectionView;
+  canWrite: boolean;
   label: string;
   locale: string;
   t: Translator;
@@ -168,6 +179,9 @@ function ConnectionCard({ connection, label, locale, t }: {
   const attempted = connection.pullAttemptedAt
     ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(connection.pullAttemptedAt))
     : t("pullNotRecorded");
+  const syncAuthHref = `/dashboard/settings/sync-authorizations?brandId=${encodeURIComponent(connection.brandId)}&sourceName=${encodeURIComponent(connection.displayName)}`;
+  const eventsHref = `/dashboard/reports/connector-events?brandId=${encodeURIComponent(connection.brandId)}`;
+  const leadsHref = `/dashboard/reports/leads?brandId=${encodeURIComponent(connection.brandId)}`;
 
   async function post(action: "approve" | "pull", trigger: HTMLButtonElement) {
     if (pending) return;
@@ -181,7 +195,7 @@ function ConnectionCard({ connection, label, locale, t }: {
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath(returnPath, "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));
@@ -244,28 +258,39 @@ function ConnectionCard({ connection, label, locale, t }: {
       <p id={`${titleId}-pull`} className="text-sm leading-6 text-muted-foreground">
         {t(connection.preview.pull ? "pullAllowed" : "pullStopped")}
       </p>
-      <div aria-busy={pending} className="flex flex-wrap gap-2">
-        {needsApproval && (
-          <Button type="button" className={actionClass} aria-disabled={pending} onClick={(event) => void post("approve", event.currentTarget)}>
-            {t("approve")}
-          </Button>
-        )}
-        <Button type="button" variant={needsApproval ? "outline" : "default"} className={actionClass} aria-disabled={pending}
-          aria-describedby={`${titleId}-pull`} onClick={(event) => void post("pull", event.currentTarget)}>
-          {t("pull")}
-        </Button>
+      {canWrite ? (
+        <>
+          <div aria-busy={pending} className="flex flex-wrap gap-2">
+            {needsApproval && (
+              <Button type="button" className={actionClass} aria-disabled={pending} onClick={(event) => void post("approve", event.currentTarget)}>
+                {t("approve")}
+              </Button>
+            )}
+            <Button type="button" variant={needsApproval ? "outline" : "default"} className={actionClass} aria-disabled={pending}
+              aria-describedby={`${titleId}-pull`} onClick={(event) => void post("pull", event.currentTarget)}>
+              {t("pull")}
+            </Button>
+          </div>
+          <OperationNotice notice={notice} t={t} />
+          {!needsApproval && !connection.syncStopped ? (
+            <SyncForm
+              connectionId={connection.id}
+              expectedCursor={connection.syncCursor}
+              pending={pending}
+              setPending={setPending}
+              setNotice={setNotice}
+              t={t}
+            />
+          ) : null}
+        </>
+      ) : (
+        <p className="text-sm leading-6 text-muted-foreground">{t("cardReadOnly")}</p>
+      )}
+      <div className="flex flex-wrap gap-4 border-t pt-3 text-sm">
+        {canWrite ? <Link href={syncAuthHref} prefetch={false} className={linkClass}>{t("configureSyncAuth")}</Link> : null}
+        <Link href={eventsHref} prefetch={false} className={linkClass}>{t("viewConnectorEvents")}</Link>
+        <Link href={leadsHref} prefetch={false} className={linkClass}>{t("viewLeads")}</Link>
       </div>
-      <OperationNotice notice={notice} t={t} />
-      {!needsApproval && !connection.syncStopped ? (
-        <SyncForm
-          connectionId={connection.id}
-          expectedCursor={connection.syncCursor}
-          pending={pending}
-          setPending={setPending}
-          setNotice={setNotice}
-          t={t}
-        />
-      ) : null}
     </article>
   );
 }
@@ -305,7 +330,7 @@ function SyncForm({ connectionId, expectedCursor, pending, setPending, setNotice
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath(returnPath, "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search, "session-required"));
           return;
         }
         const code = errorFrom(await response.json());

@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { brandOwnerPredicate } from "./scope-query.ts";
 import {
   citationCountSchema,
   crawlerIdentities,
@@ -86,6 +87,20 @@ export class CrawlerObservationDao {
     return z.array(z.object({ id: brandIdSchema })).parse(rows);
   }
 
+  async observationIdentity(observationId: string) {
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT id, brand_id AS "brandId", owner_id AS "ownerId"
+       FROM crawler_observation
+       WHERE id = ?
+       LIMIT 1`,
+      [observationId],
+    );
+    return row
+      ? z.object({ id: brandIdSchema, brandId: brandIdSchema, ownerId: z.string().min(1).max(128) }).parse(row)
+      : null;
+  }
+
   async brandRollup(ownerId: string, brandId: string) {
     const query = crawlerBrandRollupQuery(ownerId, brandId);
     const [row] = await queryWithParameters(this.db, query.sql, query.values);
@@ -95,6 +110,19 @@ export class CrawlerObservationDao {
   async observationsForOwner(ownerId: string) {
     const query = crawlerObservationsForOwnerQuery(ownerId);
     return z.array(observationRow).parse(await queryWithParameters(this.db, query.sql, query.values));
+  }
+
+  async observationsForScopes(scopes: readonly { ownerId: string; brandId: string }[]) {
+    if (scopes.length === 0) return [];
+    const scope = brandOwnerPredicate(scopes);
+    return z.array(observationRow).parse(await queryWithParameters(
+      this.db,
+      `SELECT ${observationColumns} FROM crawler_observation
+       WHERE ${scope.sql}
+       ORDER BY observed_at DESC, id ASC
+       LIMIT ?`,
+      [...scope.values, crawlerObservationListLimit],
+    ));
   }
 
   async observationsByIds(ownerId: string, observationIds: readonly string[]) {

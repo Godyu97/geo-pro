@@ -382,14 +382,7 @@ test("incremental sync preserves current cursor on historical replay, enforces c
     const brandId: string = (await brandRes.json()).id;
     brandIds.push(brandId);
 
-    // Authorize both connections, create & approve them.
-    const authRes = await context.request.post("/api/settings/sync-authorizations", {
-      headers,
-      data: { brandId, sourceName, retainedRows: 3 },
-    });
-    expect(authRes.status()).toBe(200);
-    const authorizationId: string = (await authRes.json()).authorization.id;
-
+    // Authorize the historical connection, then create and approve both previews.
     const legacyAuthRes = await context.request.post("/api/settings/sync-authorizations", {
       headers,
       data: { brandId, sourceName: legacyName, retainedRows: 1 },
@@ -411,6 +404,27 @@ test("incremental sync preserves current cursor on historical replay, enforces c
     expect(legacyConnRes.status()).toBe(200);
     const legacyConnectionId: string = (await legacyConnRes.json()).connection.id;
     expect((await context.request.post(`${api}/${legacyConnectionId}/approve`, { headers, data: {} })).status()).toBe(200);
+
+    const preview = await visit(page, "zh-CN", 375);
+    const previewCard = preview.getByRole("article", { name: sourceName });
+    await expect(previewCard.getByRole("link", { name: "查看跨源事件", exact: true }))
+      .toHaveAttribute("href", `/dashboard/reports/connector-events?brandId=${brandId}`);
+    await expect(previewCard.getByRole("link", { name: "查看线索台账", exact: true }))
+      .toHaveAttribute("href", `/dashboard/reports/leads?brandId=${brandId}`);
+    await activate(page, previewCard.getByRole("link", { name: "去配置同步授权", exact: true }));
+    const authorizationPath = "/dashboard/settings/sync-authorizations";
+    await expect(page).toHaveURL((url) => url.pathname === authorizationPath
+      && url.searchParams.get("brandId") === brandId && url.searchParams.get("sourceName") === sourceName);
+    await expect(page.getByLabel("来源名称", { exact: true })).toHaveValue(sourceName);
+    const authorizationForm = page.getByRole("form", { name: "登记授权", exact: true });
+    await authorizationForm.getByRole("spinbutton", { name: "保留行数", exact: true }).fill("3");
+    await activate(page, authorizationForm.getByRole("button", { name: "登记授权", exact: true }));
+    await expect(authorizationForm.getByRole("status")).toHaveText("已登记授权。");
+    const [{ id: authorizationId }] = await sql<{ id: string }[]>`
+      SELECT id FROM sync_authorization WHERE brand_id = ${brandId} AND source_name = ${sourceName}
+    `;
+    await expect(page.getByRole("link", { name: "返回数据连接", exact: true }))
+      .toHaveAttribute("href", `${path}?brandId=${brandId}`);
 
     // Simulate a pre-existing connection that already had a cursor before batch receipts existed.
     await sql`update data_connection set sync_cursor = 'legacy-cur-1', coverage_complete = 1 where id = ${legacyConnectionId}`;

@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { authorizeConnectionWrite, readConnectionBrandAccess, resolveConnectionScopes } from "./brand-access.ts";
 import type { ConnectorEventList, ConnectorEventView, ImportConnectorEventsInput } from "./event-contracts.ts";
 import { ConnectorEventDao, type ConnectorEventInsert, type ConnectorEventRecord, type ConnectorEventSourceInsert } from "./event-dao.ts";
 import { planConnectorEvents } from "./event-plan.ts";
@@ -29,22 +30,43 @@ async function viewsFor(dao: ConnectorEventDao, ownerId: string, eventIds: reado
   return (await dao.withSources(ownerId, events)).map(toView);
 }
 
-export async function listConnectorEvents(db: DatabaseConnection, ownerId: string): Promise<ConnectorEventList> {
+export async function listConnectorEventsWorkspace(
+  db: DatabaseConnection,
+  actorId: string,
+  requestedBrandId?: string,
+): Promise<
+  | { brands: { id: string }[]; readableBrandIds: string[]; events: ConnectorEventView[] }
+  | { error: "NOT_FOUND" }
+> {
   return db.transaction(async (tx) => {
+    const scopes = await resolveConnectionScopes(tx, actorId, requestedBrandId);
+    if (!scopes) return { error: "NOT_FOUND" as const };
+    const brands = scopes.filter((scope) => scope.canWrite).map((scope) => ({ id: scope.brandId }));
+    const readableBrandIds = scopes.map((scope) => scope.brandId);
+    if (scopes.length === 0) return { brands, readableBrandIds, events: [] };
     const dao = new ConnectorEventDao(tx);
-    const brands = await dao.activeBrandIds(ownerId);
-    const events = await dao.eventsForOwner(ownerId);
-    const stored = await dao.withSources(ownerId, events);
-    return { brands, events: stored.map(toView) };
+    const events = await dao.eventsForScopes(scopes);
+    const stored = await dao.withScopedSources(events);
+    return { brands, readableBrandIds, events: stored.map(toView) };
   });
 }
 
-export async function readConnectorEvent(db: DatabaseConnection, ownerId: string, eventId: string) {
+export async function listConnectorEvents(db: DatabaseConnection, actorId: string): Promise<ConnectorEventList> {
+  const result = await listConnectorEventsWorkspace(db, actorId);
+  if ("error" in result) return { brands: [], events: [] };
+  return { brands: result.brands, events: result.events };
+}
+
+export async function readConnectorEvent(db: DatabaseConnection, actorId: string, eventId: string) {
   return db.transaction(async (tx) => {
     const dao = new ConnectorEventDao(tx);
-    const [event] = await dao.eventsByIds(ownerId, [eventId]);
+    const identity = await dao.eventIdentity(eventId);
+    if (!identity) return { error: "NOT_FOUND" as const };
+    const access = await readConnectionBrandAccess(tx, actorId, identity.brandId);
+    if (!access || access.ownerId !== identity.ownerId) return { error: "NOT_FOUND" as const };
+    const [event] = await dao.eventsByIds(access.ownerId, [eventId]);
     if (!event) return { error: "NOT_FOUND" as const };
-    const [stored] = await dao.withSources(ownerId, [event]);
+    const [stored] = await dao.withSources(access.ownerId, [event]);
     if (!stored) return { error: "NOT_FOUND" as const };
     return { event: toView(stored) };
   });
@@ -124,13 +146,16 @@ export async function writeConnectorEvents(
 
 export async function importConnectorEvents(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: ImportConnectorEventsInput,
   clock: Clock = systemClock,
-): Promise<{ events: ConnectorEventView[] } | { error: "NOT_FOUND" }> {
+): Promise<{ events: ConnectorEventView[] } | { error: "NOT_FOUND" | "FORBIDDEN" }> {
   return db.transaction(async (tx) => {
-    const owned = await new BrandDao(tx).owned(ownerId, input.brandId);
-    if (!owned || owned.status !== "active") return { error: "NOT_FOUND" as const };
-    return writeConnectorEvents(tx, ownerId, input, clock);
+    const access = await authorizeConnectionWrite(tx, actorId, input.brandId);
+    if ("error" in access) return access;
+    if (!await new BrandDao(tx).lockOwner(access.ownerId)) return { error: "NOT_FOUND" as const };
+    const rechecked = await authorizeConnectionWrite(tx, actorId, input.brandId);
+    if ("error" in rechecked) return rechecked;
+    return writeConnectorEvents(tx, rechecked.ownerId, input, clock);
   });
 }
