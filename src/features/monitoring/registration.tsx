@@ -29,6 +29,7 @@ export async function MonitoringRegistration({
   const messages = getMessages(locale).monitoring;
   const intake = brandIntakeOrigin(await headers());
   const result = initialResult ?? await readRegistration(session.user.id, brandId);
+  const canWrite = result.kind === "ready" ? result.role !== "read_only" : false;
   if (result.kind === "unavailable") {
     return (
       <section aria-labelledby="monitoring-registration" className="min-w-0">
@@ -58,7 +59,7 @@ export async function MonitoringRegistration({
             </div>
             <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{t("description")}</p>
           </div>
-          {intake?.mode === "mock" && result.kind === "ready" && (
+          {intake?.mode === "mock" && result.kind === "ready" && canWrite && (
             <div className="space-y-2 rounded-xl border bg-muted/30 p-4">
               <p className="text-sm leading-6 text-muted-foreground">{t("mockQuotaNote")}</p>
               <ApplyMockQuotaButton
@@ -100,6 +101,7 @@ export async function MonitoringRegistration({
               grant={result.grant}
               recent={result.recent}
               emailVerified={hasVerifiedEmail(session.user)}
+              canWrite={canWrite}
             />
           )}
         </CardContent>

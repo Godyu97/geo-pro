@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { queryWithParameters, type DatabaseConnection, type TransactionConnection } from "../../lib/db/connection.ts";
+import { queryWithParameters, type DatabaseConnection, type QueryConnection, type TransactionConnection } from "../../lib/db/connection.ts";
 import { officialNetworkFacts, serializeOfficialReceipt, unknownOfficialSample } from "../../lib/ai/official-sampling.ts";
 import { CapabilityDao } from "../capabilities/dao.ts";
 import { formalRunEligibility } from "../capabilities/rules.ts";
@@ -172,23 +172,51 @@ async function applySample(
   await monitoring.setSlot(slot.id, "reconciliation_required", null, late);
 }
 
-async function ownedRun<T>(connection: DatabaseConnection, ownerId: string, runId: string, work: (
-  transaction: TransactionConnection,
-  monitoring: MonitoringDao,
-  quota: QuotaDao,
-  run: MonitoringRunRow,
-) => Promise<T | Denied>): Promise<T | Denied> {
+async function authorizeRunWrite(
+  connection: QueryConnection,
+  actorId: string,
+  runId: string,
+  time: string,
+): Promise<{ ownerId: string; brandId: string } | Denied> {
+  const identity = await new MonitoringDao(connection).runIdentity(runId);
+  if (!identity) return denied("NOT_FOUND");
+  const write = await authorizeBrandActor(connection, actorId, identity.brandId, "write", time);
+  if (write) {
+    return write.ownerId === identity.ownerId ? { ownerId: write.ownerId, brandId: write.brandId } : denied("NOT_FOUND");
+  }
+  const read = await authorizeBrandActor(connection, actorId, identity.brandId, "read", time);
+  if (!read || read.ownerId !== identity.ownerId) return denied("NOT_FOUND");
+  if (read.role === "read_only") return denied("FORBIDDEN");
+  return denied("NOT_ENTITLED");
+}
+
+async function ownedRun<T>(
+  connection: DatabaseConnection,
+  actorId: string,
+  runId: string,
+  time: string,
+  work: (
+    transaction: TransactionConnection,
+    monitoring: MonitoringDao,
+    quota: QuotaDao,
+    run: MonitoringRunRow,
+    ownerId: string,
+  ) => Promise<T | Denied>,
+): Promise<T | Denied> {
   try {
     return await connection.transaction(async (transaction) => {
       const monitoring = new MonitoringDao(transaction);
       const quota = new QuotaDao(transaction);
+      const access = await authorizeRunWrite(transaction, actorId, runId, time);
+      if ("error" in access) return access;
+      const ownerId = access.ownerId;
       const run = await monitoring.runForOwner(ownerId, runId);
       if (!run) return denied("NOT_FOUND");
       const brand = await quota.lockBrand(run.brandId, ownerId);
       if (!brand) return denied("NOT_FOUND");
       if (brand !== "active") return denied("NOT_ENTITLED");
       const current = await monitoring.runForOwner(ownerId, runId);
-      return current ? work(transaction, monitoring, quota, current) : denied("NOT_FOUND");
+      return current ? work(transaction, monitoring, quota, current, ownerId) : denied("NOT_FOUND");
     });
   } catch (error) {
     if (error instanceof Error && error.message === "forced-rollback") throw error;
@@ -211,22 +239,19 @@ function attemptAge(createdAt: string, time: string) {
 
 export async function executeMonitoringRun(
   connection: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   runId: string,
   transport: IsolatedTransport | OfficialSamplingPort,
   now = () => new Date().toISOString(),
   options: { failBeforeCommit?: boolean; crashAfterClaim?: boolean } = {},
 ) {
-  const identity = await new MonitoringDao(connection).runIdentity(runId);
-  if (!identity) return denied("NOT_FOUND");
-  const adopted = await authorizeBrandActor(connection, ownerId, identity.brandId, "write", now());
-  if (!adopted || adopted.ownerId !== identity.ownerId) return denied("NOT_FOUND");
-  ownerId = adopted.ownerId;
-  if (transport.label === "official_api") {
-    return executeOfficialMonitoringRun(connection, ownerId, runId, transport, now, options);
-  }
   const time = now();
-  return ownedRun(connection, ownerId, runId, async (transaction, monitoring, quota, run) => {
+  const access = await authorizeRunWrite(connection, actorId, runId, time);
+  if ("error" in access) return access;
+  if (transport.label === "official_api") {
+    return executeOfficialMonitoringRun(connection, actorId, runId, transport, now, options);
+  }
+  return ownedRun(connection, actorId, runId, time, async (transaction, monitoring, quota, run, ownerId) => {
     if (run.status === "cancelled") return persist(monitoring, ownerId, run.id, true);
     const slots = await monitoring.slots([run.id]);
     const grouped = new Map<string, MonitoringAttemptRow[]>();
@@ -238,7 +263,7 @@ export async function executeMonitoringRun(
     const capabilityDao = new CapabilityDao(transaction);
     const channels = await capabilityDao.latestByIds([...new Set(slots.map((slot) => slot.channelId))]);
     const channelById = new Map(channels.map((channel) => [channel.channelId, channel]));
-    if (run.track === "model_api" && !(await monitoring.emailVerified(ownerId))) {
+    if (run.track === "model_api" && !(await monitoring.emailVerified(actorId))) {
       await monitoring.pauseQueued(run.id);
       await persist(monitoring, ownerId, run.id, false);
       return denied("EMAIL_UNVERIFIED", "verify-email");
@@ -342,16 +367,16 @@ type OfficialClaim = {
 
 async function claimOfficialSlot(
   connection: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   runId: string,
   transport: OfficialSamplingPort,
   now: () => string,
   touched: ReadonlySet<string>,
   changed: boolean,
 ) {
-  return ownedRun<OfficialClaim | ExecutedRun>(connection, ownerId, runId, async (transaction, monitoring, quota, run) => {
+  const time = now();
+  return ownedRun<OfficialClaim | ExecutedRun>(connection, actorId, runId, time, async (transaction, monitoring, quota, run, ownerId) => {
     if (run.track !== "model_api") return denied("REAL_CHANNEL_CLOSED", "await-channel");
-    const time = now();
     const [slots, attempts] = await Promise.all([monitoring.slots([run.id]), monitoring.attempts([run.id])]);
     if (attempts.some((attempt) => attempt.kind === "sampling" && attempt.synthetic === 1)) {
       return denied("REAL_CHANNEL_CLOSED", "await-channel");
@@ -404,7 +429,7 @@ async function claimOfficialSlot(
         ? pause("CHANNEL_UNVERIFIED", "verify-channel") : denied("REAL_CHANNEL_CLOSED", "await-channel");
       if (!transport.priced(channel.modelVersion, run.currency)) return pause("NO_TRUSTED_CEILING", "confirm-ceiling");
     }
-    if (!(await monitoring.emailVerified(ownerId))) return pause("EMAIL_UNVERIFIED", "verify-email");
+    if (!(await monitoring.emailVerified(actorId))) return pause("EMAIL_UNVERIFIED", "verify-email");
     const { currency, upperMinor } = run;
     if (currency === null || upperMinor === null || upperMinor === 0) return pause("NO_TRUSTED_CEILING", "confirm-ceiling");
     const grant = await quota.grant(run.brandId, "sampling");
@@ -481,20 +506,20 @@ function progressFields(slots: MonitoringSlotRow[]) {
 
 async function writeOfficialResult(
   connection: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   runId: string,
   claim: OfficialClaim,
   sample: OfficialSample,
   now: () => string,
 ) {
-  return ownedRun(connection, ownerId, runId, async (transaction, monitoring, quota, run) => {
+  const time = now();
+  return ownedRun(connection, actorId, runId, time, async (transaction, monitoring, quota, run, ownerId) => {
     const [current, slots] = await Promise.all([monitoring.attemptForOwner(ownerId, claim.attemptId), monitoring.slots([runId])]);
     const slot = slots.find((item) => item.id === claim.slotId);
     if (!current || !slot || !slot.reservationId || !current.quotaAttemptId) return denied("NOT_FOUND");
     // A manually reconciled or already recorded receipt wins over a later reply.
     if (current.costState === "known" || current.receipt) return null;
 
-    const time = now();
     const late = current.disposition !== "pending" || slot.status !== "running"
       || attemptAge(current.createdAt, time) >= claimLeaseMs ? 1 : 0;
     if (slot.status === "cancelled" || (late && current.disposition !== "pending" && sample.disposition === "safe_failure")) {
@@ -516,7 +541,7 @@ async function writeOfficialResult(
       await new CapabilityDao(transaction).insertAnswerNetwork({
         id: randomUUID(), brandId: run.brandId, channelId: slot.channelId, channelVersion: slot.channelVersion,
         requestedNetworkMode: run.requestedNetworkMode, ...officialNetworkFacts(sample.networkTrigger, claim.searchRequired), createdAt: time,
-      }, ownerId);
+      }, actorId);
     }
     await monitoring.setRun(run.id, ...progressFields(await monitoring.slots([run.id])));
     return null;
@@ -525,7 +550,7 @@ async function writeOfficialResult(
 
 async function executeOfficialMonitoringRun(
   connection: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   runId: string,
   transport: OfficialSamplingPort,
   now: () => string,
@@ -533,7 +558,7 @@ async function executeOfficialMonitoringRun(
 ) {
   const touched = new Set<string>();
   for (;;) {
-    const claim = await claimOfficialSlot(connection, ownerId, runId, transport, now, touched, touched.size > 0);
+    const claim = await claimOfficialSlot(connection, actorId, runId, transport, now, touched, touched.size > 0);
     if ("error" in claim || "status" in claim) return claim;
     touched.add(claim.slotId);
     if (options.crashAfterClaim) throw new Error("official-claim-crash");
@@ -544,13 +569,13 @@ async function executeOfficialMonitoringRun(
     } catch {
       sample = unknownOfficialSample();
     }
-    const failure = await writeOfficialResult(connection, ownerId, runId, claim, sample, now);
+    const failure = await writeOfficialResult(connection, actorId, runId, claim, sample, now);
     if (failure) return failure;
   }
 }
 
-export async function pauseMonitoringRun(connection: DatabaseConnection, ownerId: string, runId: string) {
-  return ownedRun(connection, ownerId, runId, async (_transaction, monitoring, _quota, run) => {
+export async function pauseMonitoringRun(connection: DatabaseConnection, actorId: string, runId: string) {
+  return ownedRun(connection, actorId, runId, new Date().toISOString(), async (_transaction, monitoring, _quota, run, ownerId) => {
     if (run.status === "cancelled" || run.status === "succeeded" || run.status === "failed") return persist(monitoring, ownerId, run.id, true);
     const before = await monitoring.slots([run.id]);
     await monitoring.pauseWaiting(run.id);
@@ -559,15 +584,16 @@ export async function pauseMonitoringRun(connection: DatabaseConnection, ownerId
   });
 }
 
-export async function continueMonitoringRun(connection: DatabaseConnection, ownerId: string, runId: string) {
-  return ownedRun(connection, ownerId, runId, async (_transaction, monitoring, _quota, run) => {
+export async function continueMonitoringRun(connection: DatabaseConnection, actorId: string, runId: string) {
+  return ownedRun(connection, actorId, runId, new Date().toISOString(), async (_transaction, monitoring, _quota, run, ownerId) => {
     if (run.status === "cancelled" || run.status === "succeeded" || run.status === "failed") return persist(monitoring, ownerId, run.id, true);
     return persist(monitoring, ownerId, run.id, !(await monitoring.resumeWaiting(run.id)));
   });
 }
 
-export async function cancelMonitoringRun(connection: DatabaseConnection, ownerId: string, runId: string, now = () => new Date().toISOString()) {
-  return ownedRun(connection, ownerId, runId, async (transaction, monitoring, _quota, run) => {
+export async function cancelMonitoringRun(connection: DatabaseConnection, actorId: string, runId: string, now = () => new Date().toISOString()) {
+  const time = now();
+  return ownedRun(connection, actorId, runId, time, async (transaction, monitoring, _quota, run, ownerId) => {
     if (run.status === "cancelled") return persist(monitoring, ownerId, run.id, true);
     await monitoring.cancelWaiting(run.id);
     const releasable = await queryWithParameters(transaction, `SELECT r.id FROM quota_reservation r
@@ -580,14 +606,15 @@ export async function cancelMonitoringRun(connection: DatabaseConnection, ownerI
     if (releasable.length) {
       await queryWithParameters(transaction, `UPDATE quota_reservation SET state = 'released', finalized_at = ?
         WHERE brand_id = ? AND kind = 'sampling' AND id IN (${releasable.map(() => "?").join(", ")})`,
-      [now(), run.brandId, ...releasable.map((row) => String(row.id))]);
+      [time, run.brandId, ...releasable.map((row) => String(row.id))]);
     }
     return persist(monitoring, ownerId, run.id, false);
   });
 }
 
-export async function redoMonitoringAnalysis(connection: DatabaseConnection, ownerId: string, runId: string, slotId: string, now = () => new Date().toISOString()) {
-  return ownedRun(connection, ownerId, runId, async (_transaction, monitoring, _quota, run) => {
+export async function redoMonitoringAnalysis(connection: DatabaseConnection, actorId: string, runId: string, slotId: string, now = () => new Date().toISOString()) {
+  const time = now();
+  return ownedRun(connection, actorId, runId, time, async (_transaction, monitoring, _quota, run, ownerId) => {
     const slots = await monitoring.slots([run.id]);
     const slot = slots.find((item) => item.id === slotId);
     const adopted = (await monitoring.attempts([run.id])).find((attempt) => attempt.id === slot?.adoptedAttemptId && attempt.rawText);
@@ -597,16 +624,17 @@ export async function redoMonitoringAnalysis(connection: DatabaseConnection, own
     await monitoring.insertAttempt({
       id: randomUUID(), slotId: slot.id, runId: run.id, brandId: run.brandId, kind: "analysis", ordinal: analyses.length + 1,
       transport: adopted.transport, synthetic: adopted.synthetic, disposition: "analysis_reuse", rawText: adopted.rawText,
-      currency: null, upperMinor: null, actualMinor: null, costState: "none", quotaAttemptId: null, late: 0, receipt: null, createdAt: now(),
+      currency: null, upperMinor: null, actualMinor: null, costState: "none", quotaAttemptId: null, late: 0, receipt: null, createdAt: time,
     });
     return persist(monitoring, ownerId, run.id, false);
   });
 }
 
 export async function reconcileMonitoringCost(
-  connection: DatabaseConnection, ownerId: string, runId: string, attemptId: string, actualMinor: number | null, now = () => new Date().toISOString(),
+  connection: DatabaseConnection, actorId: string, runId: string, attemptId: string, actualMinor: number | null, now = () => new Date().toISOString(),
 ) {
-  return ownedRun(connection, ownerId, runId, async (_transaction, monitoring, quota, run) => {
+  const time = now();
+  return ownedRun(connection, actorId, runId, time, async (_transaction, monitoring, quota, run, ownerId) => {
     const attempt = await monitoring.attemptForOwner(ownerId, attemptId);
     if (!attempt || attempt.runId !== run.id || attempt.kind !== "sampling") return denied("NOT_FOUND");
     if (attempt.transport === "official_api" && attempt.costState === "pending") return denied("OPERATION_CONFLICT");
@@ -626,11 +654,11 @@ export async function reconcileMonitoringCost(
       rawText: attempt.rawText, actualMinor, costState: "known", late,
     });
     if (slot.reservationId && attempt.quotaAttemptId) {
-      await quota.updateAttempt(attemptScope(run.brandId, slot.reservationId, attempt.quotaAttemptId), actualMinor, now());
+      await quota.updateAttempt(attemptScope(run.brandId, slot.reservationId, attempt.quotaAttemptId), actualMinor, time);
       const reservation = await quota.reservation(reservationScope(run.brandId, slot.reservationId));
       if (reservation?.state === "reserved") {
-        if (canAdopt || actualMinor > 0) await quota.finalize(reservationScope(run.brandId, slot.reservationId), "settled", now());
-        else await quota.finalize(reservationScope(run.brandId, slot.reservationId), "released", now());
+        if (canAdopt || actualMinor > 0) await quota.finalize(reservationScope(run.brandId, slot.reservationId), "settled", time);
+        else await quota.finalize(reservationScope(run.brandId, slot.reservationId), "released", time);
       }
     }
     if (canAdopt) await monitoring.setSlot(slot.id, "succeeded", attempt.id, late);
@@ -640,11 +668,11 @@ export async function reconcileMonitoringCost(
 }
 
 export async function recordLateMonitoringResult(
-  connection: DatabaseConnection, ownerId: string, runId: string, attemptId: string, rawText: string, actualMinor: number | null,
+  connection: DatabaseConnection, actorId: string, runId: string, attemptId: string, rawText: string, actualMinor: number | null,
   now = () => new Date().toISOString(),
 ) {
   if (!rawText || rawText.length > 8000) return denied("INVALID_INPUT");
-  const saved = await ownedRun(connection, ownerId, runId, async (_transaction, monitoring, _quota, run) => {
+  const saved = await ownedRun(connection, actorId, runId, now(), async (_transaction, monitoring, _quota, run, ownerId) => {
     const attempt = await monitoring.attemptForOwner(ownerId, attemptId);
     if (!attempt || attempt.runId !== run.id) return denied("NOT_FOUND");
     await monitoring.updateAttempt({ id: attempt.id, disposition: attempt.disposition === "pending" ? "late" : attempt.disposition, rawText, actualMinor: attempt.actualMinor, costState: attempt.costState, late: 1 });
@@ -654,7 +682,7 @@ export async function recordLateMonitoringResult(
     return persist(monitoring, ownerId, run.id, false);
   });
   if (isDenied(saved) || actualMinor === null) return saved;
-  return reconcileMonitoringCost(connection, ownerId, runId, attemptId, actualMinor, now);
+  return reconcileMonitoringCost(connection, actorId, runId, attemptId, actualMinor, now);
 }
 
 export function executionPausedForBudget(result: ExecutedRun | Denied) {

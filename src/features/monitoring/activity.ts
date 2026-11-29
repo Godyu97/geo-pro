@@ -6,6 +6,8 @@ import { queryWithParameters, type DatabaseConnection, type QueryValue } from ".
 import { brandIdSchema } from "../brands/contracts.ts";
 import { minorAmountSchema, quotaCurrencySchema, quotaKindSchema } from "../quotas/contracts.ts";
 import { QuotaDao } from "../quotas/dao.ts";
+import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import { slotStatuses } from "./contracts.ts";
 
 const pageSize = 20;
@@ -40,6 +42,7 @@ const summarySchema = z.object({
 });
 
 export const usageFilterSchema = z.strictObject({
+  brandId: brandIdSchema.optional(),
   kind: quotaKindSchema.optional(),
   state: z.enum(["reserved", "settled", "released"]).optional(),
   currency: quotaCurrencySchema.optional(),
@@ -51,12 +54,51 @@ export type UsageFilter = z.infer<typeof usageFilterSchema>;
 
 export async function readOwnerUsage(connection: DatabaseConnection, ownerId: string, filter: UsageFilter) {
   try {
+    const actorId = ownerId;
     const parsed = usageFilterSchema.parse(filter);
-    const brands = await queryWithParameters(connection, "SELECT id FROM brand WHERE owner_id = ?", [ownerId]);
-    const brandIds = brands.map((row) => brandIdSchema.parse(row.id));
-    const grants = await new QuotaDao(connection).ownerSummary(ownerId);
+    const now = new Date().toISOString();
+    const accessDao = new TeamAccessDao(connection);
+    const accessible = await accessDao.accessibleBrands(actorId, now);
+    const labels = accessible.length ? await accessDao.brandLabels(accessible.map((row) => row.brandId)) : [];
+    const nameByBrand = new Map(labels.map((row) => [row.brandId, row.name]));
+    const brands = accessible.map((row) => ({
+      id: row.brandId,
+      name: nameByBrand.get(row.brandId) ?? row.brandId,
+      role: row.role,
+    }));
+
+    let brandIds: string[];
+    let grants: Awaited<ReturnType<QuotaDao["brandSummary"]>>;
+    let activeBrandId: string | null = null;
+    let role: "owner" | "member" | "read_only" | null = null;
+    const quotas = new QuotaDao(connection);
+
+    if (parsed.brandId) {
+      const scope = await authorizeBrandActor(connection, actorId, parsed.brandId, "read", now);
+      if (!scope) return { notFound: true as const };
+      brandIds = [scope.brandId];
+      grants = await quotas.brandSummary(scope.brandId);
+      activeBrandId = scope.brandId;
+      role = scope.role;
+    } else {
+      const scope = await workspaceBrand(connection, actorId, undefined, "read", now);
+      if (scope) {
+        brandIds = [scope.brandId];
+        grants = await quotas.brandSummary(scope.brandId);
+        activeBrandId = scope.brandId;
+        role = scope.role;
+      } else {
+        const owned = await queryWithParameters(connection, "SELECT id FROM brand WHERE owner_id = ? AND frozen_at IS NULL", [actorId]);
+        brandIds = owned.map((row) => brandIdSchema.parse(row.id));
+        grants = [];
+      }
+    }
+
     if (!brandIds.length) {
-      return { items: [], attempts: [], summaries: [], grants, next: null, customerPayableMinor: 0 as const };
+      return {
+        items: [], attempts: [], summaries: [], grants, next: null,
+        customerPayableMinor: 0 as const, brandId: activeBrandId, role, brands,
+      };
     }
     const values: QueryValue[] = [...brandIds];
     let where = `WHERE r.brand_id IN (${brandIds.map(() => "?").join(", ")})`;
@@ -104,6 +146,7 @@ export async function readOwnerUsage(connection: DatabaseConnection, ownerId: st
       GROUP BY g.currency ORDER BY g.currency`, brandIds));
     return {
       items, attempts, summaries, grants, customerPayableMinor: 0 as const,
+      brandId: activeBrandId, role, brands,
       next: last ? { beforeCreatedAt: last.createdAt, beforeId: last.id } : null,
     };
   } catch (error) {

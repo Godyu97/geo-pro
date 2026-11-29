@@ -16,6 +16,7 @@ export function RunControls({
   official,
   executePrimary,
   mockRun,
+  canWrite = true,
 }: {
   runId: string;
   messages: Copy;
@@ -24,6 +25,7 @@ export function RunControls({
   official: boolean;
   executePrimary: boolean;
   mockRun: boolean;
+  canWrite?: boolean;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
@@ -58,10 +60,20 @@ export function RunControls({
   }
 
   const receipts = (
-    <Button asChild variant={executePrimary || mockRun ? "outline" : "default"}>
+    <Button asChild variant={canWrite && (executePrimary || mockRun) ? "outline" : "default"}>
       <a href="#run-receipts">{messages.openRunReceipts}</a>
     </Button>
   );
+  if (!canWrite) {
+    return (
+      <div className="space-y-3">
+        <div className="flex flex-wrap gap-2">{receipts}</div>
+        <p className="rounded-xl border border-dashed bg-muted/20 px-3.5 py-2.5 text-sm leading-6 text-muted-foreground">
+          {messages.readOnlyNotice}
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2">

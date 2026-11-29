@@ -62,17 +62,18 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
   }
   const mockRun = brandIntakeOrigin(await headers())?.mode === "mock";
   const official = result.track === "model_api" && !mockRun;
+  const canWrite = result.role !== "read_only";
   let brand = null;
   const evidenceBySlot = new Map<string, string>();
   try {
     const connection = getConnection();
     if (result.entityVersion !== null) {
-      brand = await new BrandDao(connection).version(session.user.id, result.brandId, result.entityVersion);
+      brand = await new BrandDao(connection).version(result.ownerId, result.brandId, result.entityVersion);
     }
     const evidenceDao = new EvidenceDao(connection);
     for (const slot of result.slots) {
       if (slot.status !== "succeeded") continue;
-      const observation = await evidenceDao.observationBySlot(session.user.id, result.brandId, slot.id);
+      const observation = await evidenceDao.observationBySlot(result.ownerId, result.brandId, slot.id);
       if (observation) evidenceBySlot.set(slot.id, observation.id);
     }
   } catch {
@@ -119,7 +120,7 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
         {(hasUnknownCost || hasPendingCost) && (
           <p id="run-cost-notice" role="status" className="max-w-2xl text-sm leading-6">{t("nextStepReconcileCost")}</p>
         )}
-        {mockRun && (
+        {mockRun && canWrite && (
           <div className="space-y-2">
             <p className="text-sm text-muted-foreground">{t("executeMockNote")}</p>
             <ExecuteMockRunButton
@@ -149,6 +150,7 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
           official={official}
           executePrimary={executePrimary}
           mockRun={mockRun}
+          canWrite={canWrite}
         />
       </section>
       <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
@@ -271,8 +273,10 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
                       })}
                       {slot.status === "succeeded" && (
                         evidenceBySlot.get(slot.id)
-                          ? <Link className="text-sm underline underline-offset-4" href={`/dashboard/monitoring/evidence/${evidenceBySlot.get(slot.id)}`} prefetch={false}>{te("openEvidence")}</Link>
-                          : brand && (
+                          ? canWrite
+                            ? <Link className="text-sm underline underline-offset-4" href={`/dashboard/monitoring/evidence/${evidenceBySlot.get(slot.id)}`} prefetch={false}>{te("openEvidence")}</Link>
+                            : <Badge variant="secondary">{t("evidenceIngested")}</Badge>
+                          : canWrite && brand && (
                             <IngestEvidenceButton
                               brandId={result.brandId}
                               slotId={slot.id}

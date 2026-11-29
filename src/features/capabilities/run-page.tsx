@@ -23,10 +23,11 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
   const query = await searchParams;
   const requested = Array.isArray(query.brandId) ? query.brandId[0] : query.brandId;
   const locale = await getLocale();
-  const [t, tm, tb] = await Promise.all([
+  const [t, tm, tb, tq] = await Promise.all([
     getTranslator("capabilities"),
     getTranslator("monitoring"),
     getTranslator("brands"),
+    getTranslator("quotas"),
   ]);
   const [result, registration] = await Promise.all([
     readUserCapabilities(),
@@ -59,6 +60,7 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
     );
   }
 
+  const canWrite = registration.kind === "ready" ? registration.role !== "read_only" : true;
   const primaryAction = registration.kind === "no-brand" ? (
     <Button asChild className={actionClass}>
       <Link href="/dashboard/brands/new" prefetch={false}>{tm("openBrand")}</Link>
@@ -66,6 +68,10 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
   ) : registration.kind === "not-found" || registration.kind === "archived" ? (
     <Button asChild className={actionClass}>
       <Link href="/dashboard/brands" prefetch={false}>{tb("allBrands")}</Link>
+    </Button>
+  ) : !canWrite ? (
+    <Button asChild className={actionClass}>
+      <Link href={`/dashboard/brands/${registration.brand.id}`} prefetch={false}>{t("openBrand")}</Link>
     </Button>
   ) : registration.sets.length === 0 ? (
     <Button asChild className={actionClass}>
@@ -87,7 +93,7 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
           <Button asChild variant="outline" className={actionClass}>
             <Link href={overviewPath} prefetch={false}>{t("backMonitoring")}</Link>
           </Button>
-          {registration.kind === "ready" && (
+          {registration.kind === "ready" && canWrite && (
             <Button asChild variant="outline" className={actionClass}>
               <Link href={`/dashboard/brands/${registration.brand.id}`} prefetch={false}>{t("openBrand")}</Link>
             </Button>
@@ -100,11 +106,22 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
           <Link href="/dashboard/settings#monitoring-capabilities" prefetch={false} className={relatedLinkClass}>
             {t("openSettings")}
           </Link>
+          {registration.kind === "ready" && (
+            <Link
+              href={`/dashboard/settings/usage?brandId=${encodeURIComponent(registration.brand.id)}`}
+              prefetch={false}
+              className={relatedLinkClass}
+            >
+              {tq("openUsage")}
+            </Link>
+          )}
         </nav>
       </header>
-      <Card id="channel-eligibility" className="min-w-0 py-0 shadow-none">
-        <RunConfirmForm locale={locale} messages={getMessages(locale).capabilities} channels={result.items} />
-      </Card>
+      {canWrite && (
+        <Card id="channel-eligibility" className="min-w-0 py-0 shadow-none">
+          <RunConfirmForm locale={locale} messages={getMessages(locale).capabilities} channels={result.items} />
+        </Card>
+      )}
       <MonitoringRegistration brandId={requested} initialResult={registration} />
     </div>
   );

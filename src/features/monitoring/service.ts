@@ -10,7 +10,7 @@ import { PromptDao } from "../prompts/dao";
 import { QuotaDao } from "../quotas/dao";
 import { grantState } from "../quotas/ledger";
 import { MonitoringDao } from "./dao";
-import { authorizeBrandActor } from "../team-access/brand-scope";
+import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope";
 import { SamplingProtocolDao } from "./protocol-dao";
 import {
   classifyMonitoringReadiness,
@@ -19,20 +19,20 @@ import {
   summarizeSamplingGrant,
 } from "./readiness.ts";
 
-export async function readRegistration(ownerId: string, brandId?: string) {
+export async function readRegistration(actorId: string, brandId?: string) {
   try {
     const connection = getConnection();
     const brands = new BrandDao(connection);
     const requested = brandId === undefined ? null : brandIdSchema.safeParse(brandId);
     if (requested && !requested.success) return { kind: "not-found" as const };
-    const selected = requested?.success ? await brands.version(ownerId, requested.data) : null;
-    if (requested?.success && !selected) return { kind: "not-found" as const };
-    if (selected?.status === "archived") return { kind: "archived" as const };
-    const active = selected ? null : await brands.active(ownerId);
-    const brand = selected
-      ? { id: selected.id, name: selected.fields.name }
-      : active ? { id: active.id, name: active.name } : null;
-    if (!brand) return { kind: "no-brand" as const };
+    const scope = requested?.success
+      ? await authorizeBrandActor(connection, actorId, requested.data, "read")
+      : await workspaceBrand(connection, actorId, undefined, "read");
+    if (!scope) return requested?.success ? { kind: "not-found" as const } : { kind: "no-brand" as const };
+    const selected = await brands.version(scope.ownerId, scope.brandId);
+    if (!selected) return requested?.success ? { kind: "not-found" as const } : { kind: "no-brand" as const };
+    if (selected.status === "archived") return { kind: "archived" as const };
+    const brand = { id: selected.id, name: selected.fields.name };
     const quotas = new QuotaDao(connection);
     const [versions, capabilities, grant, ledger, recent] = await Promise.all([
       new PromptDao(connection, brand.id).versions(),
@@ -46,6 +46,7 @@ export async function readRegistration(ownerId: string, brandId?: string) {
     return {
       kind: "ready" as const,
       brand,
+      role: scope.role,
       sets: versions.map((item) => ({
         id: item.id,
         version: item.version,
@@ -178,6 +179,7 @@ export async function readOwnedRun(ownerId: string, runId: string) {
     const text = new Map((prompt?.content.questions ?? []).map((question) => [question.id, question.text]));
     return {
       ...run,
+      role: adopted.role,
       entityVersion: prompt?.entityVersion ?? null,
       protocol,
       attempts,

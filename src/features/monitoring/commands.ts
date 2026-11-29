@@ -5,7 +5,7 @@ import type { DatabaseConnection, QueryConnection } from "../../lib/db/connectio
 import { CapabilityDao } from "../capabilities/dao.ts";
 import { formalRunEligibility } from "../capabilities/rules.ts";
 import { PromptDao } from "../prompts/dao.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
 import { QuotaDao } from "../quotas/dao.ts";
 import { grantState } from "../quotas/ledger.ts";
 import {
@@ -37,6 +37,20 @@ export type StoredRun = MonitoringRunRow & {
 
 function denied(error: MonitoringError, next: MonitoringNextStep | null = null): Denied {
   return { error, next };
+}
+
+async function authorizeMonitoringBrandWrite(
+  connection: QueryConnection,
+  actorId: string,
+  brandId: string,
+  now: string,
+): Promise<BrandScope | Denied> {
+  const write = await authorizeBrandActor(connection, actorId, brandId, "write", now);
+  if (write) return write;
+  const read = await authorizeBrandActor(connection, actorId, brandId, "read", now);
+  if (!read) return denied("NOT_FOUND");
+  if (read.role === "read_only") return denied("FORBIDDEN");
+  return denied("NOT_ENTITLED");
 }
 
 function isDenied(value: Prepared | Denied | StoredRun): value is Denied {
@@ -134,18 +148,21 @@ async function loadScope(
 
 export async function previewMonitoringRun(
   connection: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: PreviewRequest,
   secret: string,
   now = () => new Date().toISOString(),
 ) {
   const parsed = previewRequestSchema.parse(input);
   try {
+    const time = now();
     const result = await connection.transaction(async (transaction) => {
-      const brand = await new QuotaDao(transaction).lockBrand(parsed.brandId, ownerId);
+      const access = await authorizeMonitoringBrandWrite(transaction, actorId, parsed.brandId, time);
+      if ("error" in access) return access;
+      const brand = await new QuotaDao(transaction).lockBrand(parsed.brandId, access.ownerId);
       if (!brand) return denied("NOT_FOUND");
       if (brand !== "active") return denied("NOT_ENTITLED");
-      return loadScope(transaction, ownerId, parsed, now(), false);
+      return loadScope(transaction, actorId, parsed, time, false);
     });
     if (isDenied(result)) return result;
     return { snapshot: result.snapshot, token: previewToken(result.snapshot, secret) };
@@ -161,7 +178,7 @@ async function withSlots(dao: MonitoringDao, run: MonitoringRunRow, replayed = f
 
 export async function acceptMonitoringRun(
   connection: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: AcceptRequest,
   secret: string,
   now = () => new Date().toISOString(),
@@ -174,8 +191,10 @@ export async function acceptMonitoringRun(
   }
   try {
     return await connection.transaction(async (transaction) => {
+      const access = await authorizeMonitoringBrandWrite(transaction, actorId, parsed.brandId, time);
+      if ("error" in access) return access;
       const quota = new QuotaDao(transaction);
-      const brand = await quota.lockBrand(parsed.brandId, ownerId);
+      const brand = await quota.lockBrand(parsed.brandId, access.ownerId);
       if (!brand) return denied("NOT_FOUND");
       const monitoring = new MonitoringDao(transaction);
       const existing = await monitoring.runByOperation(parsed.brandId, parsed.operationId);
@@ -185,7 +204,7 @@ export async function acceptMonitoringRun(
       }
       if (Date.parse(parsed.expiresAt) <= Date.parse(time)) return denied("PREVIEW_EXPIRED", "refresh-preview");
       if (brand !== "active") return denied("NOT_ENTITLED");
-      const current = await loadScope(transaction, ownerId, {
+      const current = await loadScope(transaction, actorId, {
         action: "preview",
         brandId: parsed.brandId,
         track: parsed.track,
@@ -219,7 +238,7 @@ export async function acceptMonitoringRun(
           slots.map((slot) => ({ id: slot.id, upperMinor: current.upperMinor ?? 0 })), time);
       }
       const run: MonitoringRunRow = {
-        id: runId, brandId: parsed.brandId, ownerId, operationId: parsed.operationId,
+        id: runId, brandId: parsed.brandId, ownerId: access.ownerId, operationId: parsed.operationId,
         fingerprint: runFingerprint(parsed), track: parsed.track, promptSetId: parsed.promptSetId,
         promptSetVersion: parsed.promptSetVersion, repeatCount: parsed.repeats,
         questionCount: parsed.questionCount, naturalCount: parsed.naturalCount,

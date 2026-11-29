@@ -370,7 +370,8 @@
     "backSettings": "Back to account settings",
     "attemptState": "Cost state",
     "viewLedger": "View usage ledger",
-    "ledgerHeading": "Quota movement ledger"
+    "ledgerHeading": "Quota movement ledger",
+    "brandsNav": "Switch authorized brand"
   },
   "settings": {
     "profile": "Personal profile",
@@ -995,7 +996,7 @@
     "OPERATION_CONFLICT": "This operation id was already used for a different scope. Preview again.",
     "VERSION_CONFLICT": "The question set, channel or quota version changed. Preview again.",
     "CHANNEL_UNVERIFIED": "A selected channel is unverified, expired or on the wrong track.",
-    "FORBIDDEN": "This request failed the origin check.",
+    "FORBIDDEN": "This account cannot perform this monitoring action, or the request failed the origin check.",
     "SESSION_REQUIRED": "Sign in to continue.",
     "SERVICE_UNAVAILABLE": "The run could not be registered or read. Try again shortly.",
     "nextStepAdjustScope": "Reduce the question count or repeats, then preview again. This request has no sampling attempt and did not create a supplier cost.",
@@ -1007,7 +1008,7 @@
     "nextStepAddPrimary": "Add at least 3 qualifying non-brand questions first. This request has no sampling attempt and did not create a supplier cost.",
     "nextStepAwaitChannel": "Wait until the live sampling channel is connected. This request has no sampling attempt and did not create a supplier cost.",
     "nextStepSignIn": "Sign in, then try again.",
-    "nextStepForbidden": "Submit the request again from this site. This request did not create a supplier cost.",
+    "nextStepForbidden": "Confirm write access for this brand and submit from this site. This request did not create a supplier cost.",
     "nextStepNotFound": "Continue from a monitoring run on this account. This response does not include a cost amount or answer text.",
     "nextStepReview": "Check the input, then try again. This request has no sampling attempt and did not create a supplier cost.",
     "nextStepRetryLater": "Try again shortly. This interruption happened before a sampling attempt started and did not create a supplier cost.",
@@ -1077,7 +1078,9 @@
     "REAL_CHANNEL_CLOSED": "The live sampling channel is not connected, so no result was created.",
     "PAUSED_FOR_BUDGET": "The quota covers only the units already started. The others are paused.",
     "openEvidence": "View evidence",
-    "ingestEvidence": "Save as evidence"
+    "ingestEvidence": "Save as evidence",
+    "evidenceIngested": "Ingested as evidence",
+    "readOnlyNotice": "This account has read-only access to this brand. You can inspect scope, frozen contracts, slots, and evidence status, but cannot preview, register, or modify runs."
   },
   "promptSets": {
     "openIndustryPacks": "Industry question packs",

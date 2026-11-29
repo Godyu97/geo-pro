@@ -370,7 +370,8 @@
     "backSettings": "返回账户设置",
     "attemptState": "费用状态",
     "viewLedger": "查看额度流水",
-    "ledgerHeading": "额度流水明细"
+    "ledgerHeading": "额度流水明细",
+    "brandsNav": "切换授权品牌"
   },
   "settings": {
     "profile": "个人资料",
@@ -995,7 +996,7 @@
     "OPERATION_CONFLICT": "这个操作编号已经用于另一份范围。请重新预览。",
     "VERSION_CONFLICT": "题集、通道或额度版本已变化。请重新预览。",
     "CHANNEL_UNVERIFIED": "所选通道未验证、已过期或与轨道不符。",
-    "FORBIDDEN": "此请求未通过来源检查。",
+    "FORBIDDEN": "当前账号无权执行该监测操作，或请求未通过来源检查。",
     "SESSION_REQUIRED": "请先登录。",
     "SERVICE_UNAVAILABLE": "暂时无法登记或读取运行，请稍后重试。",
     "nextStepAdjustScope": "减少题目或重复次数后再预览。这次请求没有采样尝试，没有产生供应商费用。",
@@ -1007,7 +1008,7 @@
     "nextStepAddPrimary": "先补齐至少 3 个合格非品牌题。这次请求没有采样尝试，没有产生供应商费用。",
     "nextStepAwaitChannel": "等待真实采样通道接通。这次请求没有采样尝试，没有产生供应商费用。",
     "nextStepSignIn": "请先登录后再试。",
-    "nextStepForbidden": "请从当前网站重新提交。这次请求没有产生供应商费用。",
+    "nextStepForbidden": "请确认当前品牌写权限并从当前网站提交。这次请求没有产生供应商费用。",
     "nextStepNotFound": "请从当前账号的监测运行继续。这个响应不含费用金额或回答原文。",
     "nextStepReview": "请核对输入后重试。这次请求没有采样尝试，没有产生供应商费用。",
     "nextStepRetryLater": "可以稍后重试。这次中断发生在采样尝试开始之前，没有产生供应商费用。",
@@ -1077,7 +1078,9 @@
     "REAL_CHANNEL_CLOSED": "真实采样通道尚未接通，没有创建结果。",
     "PAUSED_FOR_BUDGET": "额度只够已开始的单元，其余单元已暂停。",
     "openEvidence": "查看证据",
-    "ingestEvidence": "保存为证据"
+    "ingestEvidence": "保存为证据",
+    "evidenceIngested": "已入证",
+    "readOnlyNotice": "当前账号对该品牌仅具有只读权限，可查看范围、冻结合同、槽位与入证状态，不能预览、登记或变更运行。"
   },
   "promptSets": {
     "openIndustryPacks": "行业题包",

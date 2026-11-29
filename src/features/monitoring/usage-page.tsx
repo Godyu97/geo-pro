@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -7,6 +8,7 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { formatNumber } from "@/lib/i18n/format";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
+import { brandIdSchema } from "../brands/contracts";
 import { quotaKinds } from "../quotas/contracts";
 import { emptyLedger } from "../quotas/dao";
 import { grantState } from "../quotas/ledger";
@@ -58,16 +60,21 @@ export default async function MonitoringUsagePage({
   const kind = one("kind");
   const state = one("state");
   const currency = one("currency");
+  const brandId = one("brandId")?.trim() || undefined;
   const beforeCreatedAt = one("beforeCreatedAt");
   const beforeId = one("beforeId");
+  if (brandId !== undefined && !brandIdSchema.safeParse(brandId).success) notFound();
   const parsed = usageFilterSchema.safeParse({
+    ...(brandId ? { brandId } : {}),
     ...(kind ? { kind } : {}), ...(state ? { state } : {}), ...(currency ? { currency } : {}),
     ...(beforeCreatedAt ? { beforeCreatedAt } : {}), ...(beforeId ? { beforeId } : {}),
   });
   const result = parsed.success ? await readOwnerUsage(getConnection(), session.user.id, parsed.data) : { traceId: "invalid-filter" };
+  if ("notFound" in result) notFound();
   if (!("items" in result)) {
     const retryHref = parsed.success
       ? query({
+        brandId: parsed.data.brandId,
         kind: parsed.data.kind,
         state: parsed.data.state,
         currency: parsed.data.currency,
@@ -95,8 +102,14 @@ export default async function MonitoringUsagePage({
   }
 
   const filter = parsed.success ? parsed.data : {};
-  const current = { kind: filter.kind, state: filter.state, currency: filter.currency };
+  const current = { brandId: filter.brandId, kind: filter.kind, state: filter.state, currency: filter.currency };
+  const clearHref = query({ brandId: filter.brandId });
   const hasFilters = Boolean(filter.kind || filter.state || filter.currency);
+  const canWrite = result.role !== "read_only";
+  const activeBrand = result.brands.find((item) => item.id === result.brandId) ?? null;
+  const adjustHref = result.brandId
+    ? `/dashboard/monitoring/new?brandId=${encodeURIComponent(result.brandId)}`
+    : "/dashboard/monitoring/new";
   const sampling = result.grants.find((item) => item.kind === "sampling") ?? { grant: null, ledger: emptyLedger };
   const grantStatus = grantState(sampling.grant, new Date().toISOString());
   const remaining = sampling.grant && grantStatus === "active"
@@ -124,17 +137,38 @@ export default async function MonitoringUsagePage({
   return (
     <div className="min-w-0 space-y-6">
       <header className="min-w-0 space-y-3">
-        <h1 className="text-2xl font-semibold tracking-tight">{t("usageTitle")}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight">{t("usageTitle")}</h1>
+          {activeBrand && (
+            <Badge variant="secondary" className="max-w-full whitespace-normal [overflow-wrap:anywhere]">
+              {activeBrand.name}
+            </Badge>
+          )}
+        </div>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{t("usageDescription")}</p>
+        {result.brands.length > 1 && (
+          <nav aria-label={t("brandsNav")} className="flex flex-wrap gap-2">
+            {result.brands.map((item) => {
+              const active = item.id === result.brandId;
+              return (
+                <Button key={item.id} asChild size="sm" variant={active ? "default" : "outline"} className={filterActionClass}>
+                  <Link href={query({ ...current, brandId: item.id })} prefetch={false} aria-current={active ? "page" : undefined}>
+                    {item.name}
+                  </Link>
+                </Button>
+              );
+            })}
+          </nav>
+        )}
         <div className="flex flex-wrap gap-2">
           {!sampling.grant ? (
             <Button asChild className={actionClass}>
               <Link href={settingsQuotaPath} prefetch={false}>{t("backSettings")}</Link>
             </Button>
-          ) : grantStatus === "active" && remaining === 0 ? (
+          ) : grantStatus === "active" && remaining === 0 && canWrite ? (
             <>
               <Button asChild className={actionClass}>
-                <Link href="/dashboard/monitoring/new" prefetch={false}>{t("adjustScope")}</Link>
+                <Link href={adjustHref} prefetch={false}>{t("adjustScope")}</Link>
               </Button>
               <Button asChild variant="outline" className={actionClass}>
                 <Link href={settingsQuotaPath} prefetch={false}>{t("backSettings")}</Link>
@@ -294,7 +328,7 @@ export default async function MonitoringUsagePage({
             {hasFilters && (
               <div>
                 <Button asChild size="sm" variant="outline" className={filterActionClass}>
-                  <Link href={usagePath} prefetch={false}>{t("clearFilters")}</Link>
+                  <Link href={clearHref} prefetch={false}>{t("clearFilters")}</Link>
                 </Button>
               </div>
             )}
@@ -306,7 +340,7 @@ export default async function MonitoringUsagePage({
             <p>{hasFilters ? t("emptyFilter") : t("noUsage")}</p>
             {hasFilters && (
               <Button asChild size="sm" variant="outline" className={`mt-3 ${filterActionClass}`}>
-                <Link href={usagePath} prefetch={false}>{t("clearFilters")}</Link>
+                <Link href={clearHref} prefetch={false}>{t("clearFilters")}</Link>
               </Button>
             )}
           </div>

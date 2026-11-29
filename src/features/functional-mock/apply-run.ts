@@ -6,6 +6,7 @@ import { defaultExpiresAt } from "../capabilities/rules.ts";
 import { CapabilityDao } from "../capabilities/dao.ts";
 import { executeMonitoringRun } from "../monitoring/execution.ts";
 import { MonitoringDao } from "../monitoring/dao.ts";
+import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import { quotaChangeSchema, type GrantSnapshot } from "../quotas/contracts.ts";
 import { QuotaDao } from "../quotas/dao.ts";
 import { grantState } from "../quotas/ledger.ts";
@@ -54,16 +55,25 @@ export async function applyMockSamplingQuota(db: DatabaseConnection, actorId: st
 }
 
 /** Runs only when every slot channel is the functional-mock vendor. Results stay synthetic. */
-export async function executeFunctionalMockRun(db: DatabaseConnection, ownerId: string, runId: string) {
+export async function executeFunctionalMockRun(db: DatabaseConnection, actorId: string, runId: string) {
   const monitoring = new MonitoringDao(db);
-  const run = await monitoring.runForOwner(ownerId, runId);
+  const identity = await monitoring.runIdentity(runId);
+  if (!identity) return { error: "NOT_FOUND" as const, next: null };
+  const write = await authorizeBrandActor(db, actorId, identity.brandId, "write");
+  if (!write) {
+    const read = await authorizeBrandActor(db, actorId, identity.brandId, "read");
+    if (!read || read.ownerId !== identity.ownerId) return { error: "NOT_FOUND" as const, next: null };
+    return { error: read.role === "read_only" ? "FORBIDDEN" as const : "NOT_ENTITLED" as const, next: null };
+  }
+  if (write.ownerId !== identity.ownerId) return { error: "NOT_FOUND" as const, next: null };
+  const run = await monitoring.runForOwner(write.ownerId, runId);
   if (!run) return { error: "NOT_FOUND" as const, next: null };
   const slots = await monitoring.slots([run.id]);
   const channels = await new CapabilityDao(db).latestByIds([...new Set(slots.map((slot) => slot.channelId))]);
   if (channels.length === 0 || channels.some((channel) => channel.vendorId !== mockVendorId)) {
     return { error: "REAL_CHANNEL_CLOSED" as const, next: "await-channel" as const };
   }
-  return executeMonitoringRun(db, ownerId, runId, {
+  return executeMonitoringRun(db, actorId, runId, {
     label: "isolated",
     sample(input) {
       return Promise.resolve(mockSampleAnswer(input.questionId));

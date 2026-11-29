@@ -27,7 +27,7 @@ const inputClass = "h-10 bg-background";
 const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center aria-disabled:opacity-60";
 
 export function RegistrationForm({
-  locale, messages, brandId, brandName, sets, channels, grant, recent, emailVerified,
+  locale, messages, brandId, brandName, sets, channels, grant, recent, emailVerified, canWrite = true,
 }: {
   locale: Locale;
   messages: Copy;
@@ -38,6 +38,7 @@ export function RegistrationForm({
   grant: GrantOption;
   recent: RecentRun[];
   emailVerified: boolean;
+  canWrite?: boolean;
 }) {
   const t = createTranslator(locale, messages);
   const router = useRouter();
@@ -112,7 +113,7 @@ export function RegistrationForm({
     : formatNumber(locale, 0);
   return (
     <form className="min-w-0 space-y-5" onSubmit={(event) => event.preventDefault()}>
-      <fieldset disabled={pending} className="min-w-0 space-y-4">
+      <fieldset disabled={pending || !canWrite} className="min-w-0 space-y-4">
         {!emailVerified && (
           <p className="rounded-xl border border-dashed bg-muted/20 px-3.5 py-2.5 text-sm leading-6 text-muted-foreground">
             {t("verifyEmail")}
@@ -281,27 +282,33 @@ export function RegistrationForm({
           {status}
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          className={actionClass}
-          disabled={pending || !setId || selected.length === 0}
-          aria-disabled={pending || !setId || selected.length === 0}
-          onClick={() => void submit("preview")}
-        >
-          {t("preview")}
-        </Button>
-        <Button
-          type="button"
-          className={actionClass}
-          disabled={pending || !preview}
-          aria-disabled={pending || !preview}
-          onClick={() => void submit("accept")}
-        >
-          {t("accept")}
-        </Button>
-      </div>
+      {!canWrite ? (
+        <p className="rounded-xl border border-dashed bg-muted/20 px-3.5 py-2.5 text-sm leading-6 text-muted-foreground">
+          {t("readOnlyNotice")}
+        </p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className={actionClass}
+            disabled={pending || !setId || selected.length === 0}
+            aria-disabled={pending || !setId || selected.length === 0}
+            onClick={() => void submit("preview")}
+          >
+            {t("preview")}
+          </Button>
+          <Button
+            type="button"
+            className={actionClass}
+            disabled={pending || !preview}
+            aria-disabled={pending || !preview}
+            onClick={() => void submit("accept")}
+          >
+            {t("accept")}
+          </Button>
+        </div>
+      )}
       <section className="min-w-0 space-y-3 border-t pt-4" aria-labelledby="recent-runs">
         <h3 id="recent-runs" className="text-sm font-semibold">{t("recent")}</h3>
         {recent.length === 0 ? (

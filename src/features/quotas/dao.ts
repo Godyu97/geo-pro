@@ -111,6 +111,21 @@ export class QuotaDao {
     }));
   }
 
+  async brandSummary(brandId: string) {
+    const rows = await this.query(`WITH target AS (SELECT id FROM brand WHERE id = ? AND status = 'active' AND frozen_at IS NULL),
+      kinds(kind) AS (VALUES ('sampling'), ('generation')), ${ledgerQuery}
+      SELECT k.kind, ${grantColumns}, ${ledgerColumns} FROM target t CROSS JOIN kinds k
+      LEFT JOIN quota_grant g ON g.brand_id = t.id AND g.kind = k.kind AND g.version = (
+        SELECT q.version FROM quota_grant q WHERE q.brand_id = t.id AND q.kind = k.kind ORDER BY q.version DESC LIMIT 1
+      )
+      LEFT JOIN ledger l ON l.kind = k.kind`, [brandId]);
+    return rows.map((row) => ({
+      kind: quotaKindSchema.parse(row.kind),
+      grant: row.version === null ? null : grantSnapshotSchema.parse(row),
+      ledger: row.records === null ? emptyLedger : ledgerSchema.parse(row),
+    }));
+  }
+
   async reservation(scope: ReservationScope) {
     const [row] = await this.query(`SELECT r.grant_version AS "grantVersion", g.currency, r.upper_minor AS "upperMinor", r.state
       FROM quota_reservation r JOIN quota_grant g

@@ -103,8 +103,11 @@ export async function BrandMonitoringReadiness({
   promoted?: boolean;
 }) {
   const locale = await getLocale();
-  const t = await getTranslator("brands");
-  const monitoring = await getTranslator("monitoring");
+  const [t, monitoring, quotas] = await Promise.all([
+    getTranslator("brands"),
+    getTranslator("monitoring"),
+    getTranslator("quotas"),
+  ]);
   const action = readinessAction(historical, result);
   if (result.kind === "unavailable") {
     return (
@@ -186,6 +189,7 @@ export async function BrandMonitoringReadiness({
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href={`/dashboard/brands/${brand.id}/facts`} prefetch={false}>{t("readinessOpenFacts")}</Link>
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href="/dashboard/settings#monitoring-capabilities" prefetch={false}>{t("readinessOpenChannels")}</Link>
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href="/dashboard/settings#pilot-quotas" prefetch={false}>{t("readinessOpenQuota")}</Link>
+        <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href={`/dashboard/settings/usage?brandId=${brand.id}`} prefetch={false}>{quotas("openUsage")}</Link>
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href="/dashboard/monitoring/protocols" prefetch={false}>{t("readinessOpenProtocols")}</Link>
       </div>
       {(report.canConfirm && !(promoted && action.kind === "confirm")) ? (

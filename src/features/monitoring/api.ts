@@ -16,6 +16,7 @@ import { officialSamplingPortFromEnv } from "./official-port";
 import { brandIntakeOrigin } from "@/features/brands/intake";
 import { executeFunctionalMockRun } from "@/features/functional-mock/apply-run";
 import { functionalMockRequested } from "@/features/functional-mock/mode";
+import { authorizeBrandActor } from "../team-access/brand-scope";
 
 const privateHeaders = {
   "Cache-Control": "private, no-store",
@@ -34,10 +35,15 @@ function samplingFacts(attempts: readonly MonitoringAttemptRow[]): SamplingAttem
   }));
 }
 
-async function loadSamplingFacts(ownerId: string, runId: string): Promise<SamplingAttemptFact[] | "unreadable"> {
+async function loadSamplingFacts(actorId: string, runId: string): Promise<SamplingAttemptFact[] | "unreadable"> {
   try {
-    const dao = new MonitoringDao(getConnection());
-    const run = await dao.runForOwner(ownerId, runId);
+    const connection = getConnection();
+    const dao = new MonitoringDao(connection);
+    const identity = await dao.runIdentity(runId);
+    if (!identity) return [];
+    const readScope = await authorizeBrandActor(connection, actorId, identity.brandId, "read");
+    if (!readScope || readScope.ownerId !== identity.ownerId) return [];
+    const run = await dao.runForOwner(readScope.ownerId, runId);
     if (!run) return [];
     return samplingFacts(await dao.attempts([run.id]));
   } catch (error) {
