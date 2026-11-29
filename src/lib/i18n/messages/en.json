@@ -3589,7 +3589,7 @@
   },
   "syncAuthorizations": {
     "title": "Sync authorizations",
-    "description": "A brand owner registers one data-sync authorization and records the retained row count. Before revocation, the next pull is recorded as allowed. After revocation, the next pull is refused and the attempt is recorded as stopped. The retained row count stays the same. The authorization row and existing attempts are not deleted. This does not contact an external system and does not delete historical data.",
+    "description": "Register a data-sync authorization and record the retained row count for a brand you can manage. Before revocation, the next pull is recorded as allowed. After revocation, the next pull is refused and the attempt is recorded as stopped. The retained row count stays the same. The authorization row and existing attempts are not deleted. This does not contact an external system and does not delete historical data.",
     "backSettings": "Back to account settings",
     "fixtureNote": "Local acceptance uses a synthetic source name and a synthetic retained row count. A pull does not contact an external host.",
     "startRegistration": "Start registration",
