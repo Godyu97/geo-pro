@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { z } from "zod";
 import { loginPath } from "@/lib/auth/return-to";
+import { createOperationId } from "@/lib/operation-id";
 import { brandErrorCodeSchema, brandFieldNameSchema, brandMutationSchema, type BrandCommandInput, type BrandErrorCode, type BrandFieldName } from "./contracts";
 
 type WithoutIdentity<T> = T extends BrandCommandInput ? Omit<T, "actorId" | "operationId"> : never;
@@ -25,7 +26,7 @@ export function useBrandMutation(actorId: string) {
     setError(null);
     try {
       const serialized = JSON.stringify(input);
-      const operationId = previous.current?.input === serialized ? previous.current.operationId : crypto.randomUUID();
+      const operationId = previous.current?.input === serialized ? previous.current.operationId : createOperationId();
       previous.current = { input: serialized, operationId };
       const response = await fetch("/api/brands", {
         method: "POST",

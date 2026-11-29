@@ -7,7 +7,6 @@ import { registerTestAccount } from "./auth-helpers";
 import { publishedRetentionVersion } from "./retention-version";
 
 const origin = "http://localhost:3100";
-const headers = { Origin: origin };
 const locales = ["zh-CN", "en"] as const;
 const widths = [375, 768, 1440] as const;
 const brandName = `合成建档${"LongSegment".repeat(5)}`;
@@ -103,6 +102,9 @@ async function capture(page: Page, dir: string | undefined, name: string) {
 test("brand intake keeps the next action, draft resume, isolation, and read recovery", async ({ page, context, browser }) => {
   test.setTimeout(240_000);
   page.setDefaultTimeout(20_000);
+  const policyVersion = publishedRetentionVersion();
+  // Chrome exposes randomUUID on localhost but not at the development LAN HTTP address.
+  await page.addInitScript(() => Object.defineProperty(crypto, "randomUUID", { value: undefined }));
   const screenshotDir = process.env.GEO_BRAND_INTAKE_SCREENSHOTS || ".cache/issue-135/brand-intake";
   const ownerEmail = `brand-intake-${randomUUID()}@example.invalid`;
   const outsiderEmail = `brand-intake-other-${randomUUID()}@example.invalid`;
@@ -167,7 +169,7 @@ test("brand intake keeps the next action, draft resume, isolation, and read reco
     const saving = main.getByRole("button", { name: tZh.saving, exact: true });
     await expect(saving).toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Enter");
-    const draftBody = await (await posted).json() as { kind: string; version: string };
+    const draftBody = await (await posted).json() as { kind: string };
     await expect(main.getByRole("heading", { level: 2, name: tZh.scope, exact: true })).toBeVisible();
     await expect(main.getByText(tZh.saved, { exact: true })).toBeVisible();
     expect(draftBody.kind).toBe("draft");
@@ -200,29 +202,17 @@ test("brand intake keeps the next action, draft resume, isolation, and read reco
       }
     }
 
-    const created = await context.request.post("/api/brands", {
-      headers,
-      data: {
-        action: "submit",
-        actorId: ownerId,
-        operationId: randomUUID(),
-        target: null,
-        expectedDraft: draftBody.version,
-        acceptedPolicyVersion: publishedRetentionVersion(),
-        fields: {
-          name: brandName,
-          description,
-          website: "",
-          aliases: [],
-          region: "CN",
-          language: "zh-CN",
-          competitors: [],
-          questions: [],
-        },
-      },
-    });
+    await page.getByRole("button", { name: copy.en.next, exact: true }).click();
+    await expect(page.getByRole("heading", { level: 2, name: "Draft questions", exact: true })).toBeVisible();
+    await page.getByRole("checkbox", { name: "I accept retention policy version " + policyVersion, exact: true }).check();
+    const submitted = page.waitForResponse((response) => response.url().endsWith("/api/brands") && response.request().method() === "POST");
+    await page.getByRole("button", { name: "Save brand", exact: true }).click();
+    const created = await submitted;
     expect(created.status()).toBe(200);
     const { id: brandId } = await created.json() as { id: string };
+    await expect(page).toHaveURL(`/dashboard/brands/${brandId}`);
+    await expect(page.getByRole("heading", { level: 1, name: brandName, exact: true })).toBeVisible();
+    await expect(page.getByRole("main").getByText("No website registered. Website citations do not apply.", { exact: true })).toBeVisible();
 
     for (const locale of locales) {
       const t = copy[locale];

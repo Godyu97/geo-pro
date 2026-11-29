@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { headers } from "next/headers";
 import {
   ArrowRight,
   Building2,
@@ -20,6 +21,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { getSessionState } from "@/lib/auth/session";
+import { brandIntakeOrigin } from "@/features/brands/intake";
 import { readPublicCapabilities } from "@/features/capabilities/service";
 
 export async function MarketingHomePage() {
@@ -31,11 +33,20 @@ export async function MarketingHomePage() {
   const common = await getTranslator("common");
   const moduleLinks = getModuleLinks(getMessages(locale).modules);
   const publicCapabilities = await readPublicCapabilities();
-  const entryHref = authenticated ? "/dashboard" : "/login?mode=signup";
+  const devBrandSetup = !accountUnavailable && brandIntakeOrigin(await headers())?.mode === "dev";
+  const brandSetupHref = "/dashboard/brands/new";
+  const signup = new URLSearchParams({ mode: "signup" });
+  if (devBrandSetup) signup.set("returnTo", brandSetupHref);
+  const entryHref = authenticated ? (devBrandSetup ? brandSetupHref : "/dashboard") : `/login?${signup}`;
   const entryLabel = authenticated ? t("continue") : accountUnavailable ? t("accountEntry") : t("start");
   const availability = [
     { icon: UserRound, title: t("accountTitle"), description: t("accountDescription"), status: t("foundation") },
-    { icon: Building2, title: t("brandTitle"), description: t("brandDescription"), status: t("preparing") },
+    {
+      icon: Building2,
+      title: t("brandTitle"),
+      description: t(devBrandSetup ? "devBrandDescription" : "brandDescription"),
+      status: t(devBrandSetup ? "available" : "preparing"),
+    },
     {
       icon: Radar,
       title: t("monitoringTitle"),
@@ -118,7 +129,7 @@ export async function MarketingHomePage() {
               </Button>
             </div>
             <p className="mt-5 text-sm leading-6 text-muted-foreground" role={accountUnavailable ? "status" : undefined}>
-              {status === "not-configured" ? t("accountNotConfigured") : status === "unavailable" ? t("accountUnavailable") : t("availability")}
+              {status === "not-configured" ? t("accountNotConfigured") : status === "unavailable" ? t("accountUnavailable") : t(devBrandSetup ? "devAvailability" : "availability")}
             </p>
             <div className="mt-9 flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted-foreground">
               {[t("principleEvidence"), t("principleUnknown"), t("principleRanking")].map(
@@ -209,7 +220,7 @@ export async function MarketingHomePage() {
                 </h2>
               </div>
               <p className="text-sm text-muted-foreground">
-                {t("planned")}
+                {t(devBrandSetup ? "devCapabilities" : "planned")}
               </p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -223,7 +234,7 @@ export async function MarketingHomePage() {
                     <div className="mb-3 flex items-center justify-between gap-3">
                       <h3 className="font-medium">{title}</h3>
                       <span className="text-xs text-muted-foreground">
-                        {t("preparing")}
+                        {t(devBrandSetup && id === "brands" ? "available" : "preparing")}
                       </span>
                     </div>
                     <p className="text-sm leading-7 text-muted-foreground">
@@ -238,7 +249,7 @@ export async function MarketingHomePage() {
       </main>
       <footer className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-8 text-xs text-muted-foreground sm:px-8">
         <p>{t("footerEvidence")}</p>
-        <p>{t("footerAvailability")}</p>
+        <p>{t(devBrandSetup ? "pilotTitle" : "footerAvailability")}</p>
       </footer>
     </div>
   );
