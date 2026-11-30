@@ -1276,7 +1276,7 @@
     "noObservation": "此槽位尚未入证。",
     "reviseSuccess": "已追加新的分析版本，原文未改动。",
     "SESSION_REQUIRED": "请先登录后再查看或修订证据。",
-    "FORBIDDEN": "当前请求来源不被允许。",
+    "FORBIDDEN": "当前账号无权执行该证据操作，或请求未通过来源检查。",
     "NOT_FOUND": "找不到该证据，或不属于你的品牌。",
     "INVALID_INPUT": "提交内容无效，请检查后重试。",
     "NOT_ENTITLED": "品牌不可用或已冻结，暂时不能写入证据。",

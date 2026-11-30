@@ -6,6 +6,7 @@ import { BrandDao } from "../brands/dao.ts";
 import { EvidenceDao } from "../evidence/dao.ts";
 import { ingestAdoptedObservation, submitManualEvidence } from "../evidence/commands.ts";
 import { MonitoringDao } from "../monitoring/dao.ts";
+import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import { functionalMockMarker } from "./mode.ts";
 
 function mockUuid(seed: string) {
@@ -14,8 +15,13 @@ function mockUuid(seed: string) {
 }
 
 /** Copies labeled mock answers into the existing evidence contract. Nothing here is a live capture. */
-export async function applyMockEvidence(db: DatabaseConnection, ownerId: string, brandId: string) {
-  const brand = await new BrandDao(db).version(ownerId, brandId);
+export async function applyMockEvidence(db: DatabaseConnection, actorId: string, brandId: string) {
+  const scope = await authorizeBrandActor(db, actorId, brandId, "write");
+  if (!scope) {
+    const read = await authorizeBrandActor(db, actorId, brandId, "read");
+    return { ok: false as const, error: read?.role === "read_only" ? "FORBIDDEN" : "not-found" };
+  }
+  const brand = await new BrandDao(db).version(scope.ownerId, brandId);
   if (!brand || brand.status !== "active") return { ok: false as const, error: "not-found" };
   const monitoring = new MonitoringDao(db);
   const evidence = new EvidenceDao(db);
@@ -27,8 +33,8 @@ export async function applyMockEvidence(db: DatabaseConnection, ownerId: string,
     for (const slot of slots) {
       const adopted = slot.adoptedAttemptId ? attemptById.get(slot.adoptedAttemptId) : undefined;
       if (!adopted?.rawText?.includes(functionalMockMarker)) continue;
-      if (await evidence.observationBySlot(ownerId, brandId, slot.id)) continue;
-      const saved = await ingestAdoptedObservation(db, ownerId, {
+      if (await evidence.observationBySlot(scope.ownerId, brandId, slot.id)) continue;
+      const saved = await ingestAdoptedObservation(db, actorId, {
         action: "ingest-adopted",
         brandId,
         slotId: slot.id,
@@ -42,7 +48,7 @@ export async function applyMockEvidence(db: DatabaseConnection, ownerId: string,
     }
   }
 
-  const manual = await submitManualEvidence(db, ownerId, {
+  const manual = await submitManualEvidence(db, actorId, {
     action: "submit-manual",
     brandId,
     operationId: mockUuid(`functional-mock:manual:${brandId}`),

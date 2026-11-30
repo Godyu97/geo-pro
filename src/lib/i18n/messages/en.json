@@ -1276,7 +1276,7 @@
     "noObservation": "No observation for this slot yet.",
     "reviseSuccess": "A new analysis version was appended; the original text is unchanged.",
     "SESSION_REQUIRED": "Sign in to view or revise evidence.",
-    "FORBIDDEN": "This request origin is not allowed.",
+    "FORBIDDEN": "This account cannot perform this evidence action, or the request failed the origin check.",
     "NOT_FOUND": "Evidence was not found or does not belong to your brand.",
     "INVALID_INPUT": "The submission is invalid. Check the fields and try again.",
     "NOT_ENTITLED": "The brand is unavailable or frozen, so evidence cannot be written.",

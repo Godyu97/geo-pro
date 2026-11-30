@@ -198,7 +198,8 @@ export default async function EvidenceAnswersPage({
   );
   const overviewHref = overviewScopePath("/dashboard/monitoring/overview", parsed.data);
   const listFiltered = answerListFilterActive(filters.data);
-  const manualContext = await readManualEvidenceContext(connection, session.user.id, parsed.data.brandId);
+  const canWrite = scope.role !== "read_only";
+  const manualContext = canWrite ? await readManualEvidenceContext(connection, session.user.id, parsed.data.brandId) : null;
   const answerCount = formatCount(locale, visible.length, listFiltered
     ? { one: messages.listResultCountOne, other: messages.listResultCountOther }
     : { one: messages.answerCountOne, other: messages.answerCountOther });
@@ -250,7 +251,7 @@ export default async function EvidenceAnswersPage({
       {manualContext && (
         <ManualEvidenceForm mode="create" context={manualContext} messages={getMessages(locale).evidence} />
       )}
-      {mockLane && (
+      {mockLane && canWrite && (
         <div className="min-w-0 space-y-2">
           <p className="max-w-2xl break-words text-sm leading-7 text-muted-foreground">{te("mockEvidenceNote")}</p>
           <ApplyMockEvidenceButton
@@ -288,13 +289,15 @@ export default async function EvidenceAnswersPage({
                   <dd className="break-words">{te(answer.officialSiteCited)}</dd>
                 </div>
               </dl>
-              <div className="mt-4">
-                <Button asChild className={actionClass}>
-                  <Link href={answerListPath(`/dashboard/monitoring/evidence/${answer.observationId}`, parsed.data, filters.data)} prefetch={false}>
-                    {te("openEvidence")}
-                  </Link>
-                </Button>
-              </div>
+              {canWrite ? (
+                <div className="mt-4">
+                  <Button asChild className={actionClass}>
+                    <Link href={answerListPath(`/dashboard/monitoring/evidence/${answer.observationId}`, parsed.data, filters.data)} prefetch={false}>
+                      {te("openEvidence")}
+                    </Link>
+                  </Button>
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>

@@ -230,20 +230,22 @@ export default async function EvidenceDetailPage({
           </ul>
         )}
       </section>
-      {canAppendReferenceLink(observation.evidenceState) && (
+      {canWrite && canAppendReferenceLink(observation.evidenceState) && (
         <ReferenceLinkForm
           brandId={observation.brandId}
           observationId={observation.id}
           messages={getMessages(locale).evidence}
         />
       )}
-      <AnalysisDraftPanel
-        locale={locale}
-        observationId={observation.id}
-        expectedVersion={latestAnalysis?.version ?? null}
-        drafts={drafts}
-        messages={getMessages(locale).evidence}
-      />
+      {canWrite && (
+        <AnalysisDraftPanel
+          locale={locale}
+          observationId={observation.id}
+          expectedVersion={latestAnalysis?.version ?? null}
+          drafts={drafts}
+          messages={getMessages(locale).evidence}
+        />
+      )}
       {latestAnalysis && (
         <section className={panelClass}>
           <h2 className="font-semibold">{t("analysisHistory")}</h2>
@@ -258,17 +260,19 @@ export default async function EvidenceDetailPage({
               </li>
             ))}
           </ul>
-          <ReviseAnalysisForm
-            brandId={observation.brandId}
-            observationId={observation.id}
-            expectedVersion={latestAnalysis.version}
-            initial={{
-              mentioned: latestAnalysis.mentioned,
-              recommended: latestAnalysis.recommended,
-              officialSiteCited: latestAnalysis.officialSiteCited,
-            }}
-            messages={getMessages(locale).evidence}
-          />
+          {canWrite && (
+            <ReviseAnalysisForm
+              brandId={observation.brandId}
+              observationId={observation.id}
+              expectedVersion={latestAnalysis.version}
+              initial={{
+                mentioned: latestAnalysis.mentioned,
+                recommended: latestAnalysis.recommended,
+                officialSiteCited: latestAnalysis.officialSiteCited,
+              }}
+              messages={getMessages(locale).evidence}
+            />
+          )}
         </section>
       )}
       {"error" in actionDrafts ? (

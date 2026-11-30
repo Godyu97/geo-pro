@@ -7,7 +7,7 @@ import type { CacheStore } from "../../lib/cache/store.ts";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { appendAnalysisRevision, releaseOverview } from "./commands.ts";
+import { appendAnalysisRevision, authorizeEvidenceWrite, releaseOverview } from "./commands.ts";
 import {
   analysisDraftCommandSchema,
   triStateSchema,
@@ -61,15 +61,22 @@ function failed(error: EvidenceError, traceId?: string): DraftFailure {
 
 async function generate(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   observationId: string,
   options: DraftOptions,
 ) {
+  const now = (options.clock ?? (() => new Date().toISOString()))();
   const preview = new EvidenceDao(db);
-  const observation = await preview.observationForOwner(ownerId, observationId);
+  const identity = await preview.observationIdentity(observationId);
+  if (!identity) return failed("NOT_FOUND");
+  const access = await authorizeEvidenceWrite(db, actorId, identity.brandId, now);
+  if ("error" in access) return access;
+  if (access.ownerId !== identity.ownerId) return failed("NOT_FOUND");
+
+  const observation = await preview.observationForOwner(access.ownerId, observationId);
   if (!observation) return failed("NOT_FOUND");
   if (!observation.answerText.trim()) return failed("INVALID_INPUT");
-  const brand = await new BrandDao(db).version(ownerId, observation.brandId);
+  const brand = await new BrandDao(db).version(access.ownerId, observation.brandId);
   if (!brand) return failed("NOT_FOUND");
   if (brand.status !== "active") return failed("NOT_ENTITLED");
   const env = options.env ?? process.env;
@@ -82,7 +89,7 @@ async function generate(
       input: JSON.stringify({ answerText: observation.answerText, aliases }),
       store: false,
       text: { format: { type: "json_object" } },
-      maxOutputTokens: 200,
+      maxOutputTokens: 800,
     }, { env, fetchImpl: options.fetchImpl });
   } catch (error) {
     if (error instanceof AiResponseError && error.code === "AI_MODEL_MISSING") return failed("AI_UNAVAILABLE");
@@ -102,17 +109,21 @@ async function generate(
   } catch {
     parsedPayload = null;
   }
-  const now = (options.clock ?? (() => new Date().toISOString()))();
+  const savedAt = (options.clock ?? (() => new Date().toISOString()))();
   try {
     return await db.transaction(async (tx) => {
+      const currentAccess = await authorizeEvidenceWrite(tx, actorId, observation.brandId, savedAt);
+      if ("error" in currentAccess) return currentAccess;
+      if (currentAccess.ownerId !== access.ownerId) return failed("NOT_FOUND");
+
       const brands = new BrandDao(tx);
-      if (!await brands.lockOwner(ownerId)) return failed("NOT_FOUND");
-      const current = await brands.version(ownerId, observation.brandId);
+      if (!await brands.lockOwner(currentAccess.ownerId)) return failed("NOT_FOUND");
+      const current = await brands.version(currentAccess.ownerId, observation.brandId);
       if (!current) return failed("NOT_FOUND");
       if (current.status !== "active") return failed("NOT_ENTITLED");
       if (JSON.stringify(current.fields.aliases) !== JSON.stringify(aliases)) return failed("OPERATION_CONFLICT");
       const dao = new EvidenceDao(tx);
-      const fresh = await dao.observationForOwner(ownerId, observation.id);
+      const fresh = await dao.observationForOwner(currentAccess.ownerId, observation.id);
       if (!fresh || fresh.brandId !== observation.brandId) return failed("NOT_FOUND");
       if (fresh.answerText !== observation.answerText) return failed("OPERATION_CONFLICT");
       const judgment = modelJudgment.safeParse(parsedPayload);
@@ -121,16 +132,16 @@ async function generate(
         id: randomUUID(),
         observationId: fresh.id,
         brandId: fresh.brandId,
-        ownerId,
+        ownerId: currentAccess.ownerId,
         mentioned: judgment.data.mentioned,
         recommended: judgment.data.recommended,
         officialSiteCited: judgment.data.officialSiteCited,
         status: "draft",
         modelName,
-        createdAt: now,
+        createdAt: savedAt,
       };
       await dao.insertAnalysisDraft(row);
-      const stored = await dao.analysisDraftForOwner(ownerId, fresh.id, row.id);
+      const stored = await dao.analysisDraftForOwner(currentAccess.ownerId, fresh.id, row.id);
       if (!stored) throw new DraftAbort(failed("INVALID_MODEL_OUTPUT"));
       return { draft: stored };
     });
@@ -142,43 +153,57 @@ async function generate(
 
 async function dismiss(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   observationId: string,
   draftId: string,
+  options: DraftOptions,
 ) {
+  const now = (options.clock ?? (() => new Date().toISOString()))();
   return db.transaction(async (tx) => {
-    if (!await new BrandDao(tx).lockOwner(ownerId)) return failed("NOT_FOUND");
     const dao = new EvidenceDao(tx);
-    const observation = await dao.observationForOwner(ownerId, observationId);
+    const identity = await dao.observationIdentity(observationId);
+    if (!identity) return failed("NOT_FOUND");
+    const access = await authorizeEvidenceWrite(tx, actorId, identity.brandId, now);
+    if ("error" in access) return access;
+    if (access.ownerId !== identity.ownerId) return failed("NOT_FOUND");
+
+    if (!await new BrandDao(tx).lockOwner(access.ownerId)) return failed("NOT_FOUND");
+    const observation = await dao.observationForOwner(access.ownerId, observationId);
     if (!observation) return failed("NOT_FOUND");
-    const brand = await dao.lockBrand(observation.brandId, ownerId);
+    const brand = await dao.lockBrand(observation.brandId, access.ownerId);
     if (!brand) return failed("NOT_FOUND");
     if (brand.status !== "active" || brand.frozen === 1) return failed("NOT_ENTITLED");
-    const draft = await dao.analysisDraftForOwner(ownerId, observation.id, draftId);
+    const draft = await dao.analysisDraftForOwner(access.ownerId, observation.id, draftId);
     if (!draft) return failed("NOT_FOUND");
     if (draft.status !== "draft") return failed("DRAFT_CONFLICT");
-    if (!await dao.markAnalysisDraft(draft.id, ownerId, observation.id, "dismissed")) return failed("DRAFT_CONFLICT");
+    if (!await dao.markAnalysisDraft(draft.id, access.ownerId, observation.id, "dismissed")) return failed("DRAFT_CONFLICT");
     return { draft: { id: draft.id, status: "dismissed" as const } };
   });
 }
 
 async function apply(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   observationId: string,
   input: Extract<z.infer<typeof analysisDraftCommandSchema>, { action: "apply" }>,
   options: DraftOptions,
 ) {
   const now = (options.clock ?? (() => new Date().toISOString()))();
   const result = await db.transaction(async (tx) => {
-    if (!await new BrandDao(tx).lockOwner(ownerId)) return failed("NOT_FOUND");
     const dao = new EvidenceDao(tx);
-    const observation = await dao.observationForOwner(ownerId, observationId);
+    const identity = await dao.observationIdentity(observationId);
+    if (!identity) return failed("NOT_FOUND");
+    const access = await authorizeEvidenceWrite(tx, actorId, identity.brandId, now);
+    if ("error" in access) return access;
+    if (access.ownerId !== identity.ownerId) return failed("NOT_FOUND");
+
+    if (!await new BrandDao(tx).lockOwner(access.ownerId)) return failed("NOT_FOUND");
+    const observation = await dao.observationForOwner(access.ownerId, observationId);
     if (!observation) return failed("NOT_FOUND");
-    const draft = await dao.analysisDraftForOwner(ownerId, observation.id, input.draftId);
+    const draft = await dao.analysisDraftForOwner(access.ownerId, observation.id, input.draftId);
     if (!draft) return failed("NOT_FOUND");
     if (draft.status !== "draft") return failed("DRAFT_CONFLICT");
-    const revised = await appendAnalysisRevision(tx, ownerId, {
+    const revised = await appendAnalysisRevision(tx, actorId, {
       action: "revise-analysis",
       brandId: observation.brandId,
       observationId: observation.id,
@@ -190,25 +215,25 @@ async function apply(
       reason: input.reason,
     }, () => now);
     if (!("observation" in revised)) return revised;
-    if (!await dao.markAnalysisDraft(draft.id, ownerId, observation.id, "applied")) {
+    if (!await dao.markAnalysisDraft(draft.id, access.ownerId, observation.id, "applied")) {
       throw new Error("analysis draft status changed");
     }
     return { ...revised, draft: { id: draft.id, status: "applied" as const } };
   });
   if (!("observation" in result)) return result;
-  return releaseOverview(ownerId, result.observation.brandId, result, options.cache);
+  return releaseOverview(result.observation.ownerId, result.observation.brandId, result, options.cache);
 }
 
 export async function executeAnalysisDraft(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   observationId: string,
   input: unknown,
   options: DraftOptions = {},
 ) {
   const command = analysisDraftCommandSchema.safeParse(input);
   if (!brandIdSchema.safeParse(observationId).success || !command.success) return failed("INVALID_INPUT");
-  if (command.data.action === "generate") return generate(db, ownerId, observationId, options);
-  if (command.data.action === "dismiss") return dismiss(db, ownerId, observationId, command.data.draftId);
-  return apply(db, ownerId, observationId, command.data, options);
+  if (command.data.action === "generate") return generate(db, actorId, observationId, options);
+  if (command.data.action === "dismiss") return dismiss(db, actorId, observationId, command.data.draftId, options);
+  return apply(db, actorId, observationId, command.data, options);
 }

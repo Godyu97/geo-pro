@@ -3,9 +3,10 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
-import type { DatabaseConnection, TransactionConnection } from "../../lib/db/connection.ts";
+import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import {
   type AppendReferenceInput,
@@ -78,6 +79,31 @@ async function owned(dao: EvidenceDao, ownerId: string, brandId: string) {
   if (!brand) return denied("NOT_FOUND");
   if (brand.status !== "active" || brand.frozen === 1) return denied("NOT_ENTITLED");
   return brand;
+}
+
+export async function authorizeEvidenceWrite(
+  connection: QueryConnection,
+  actorId: string,
+  brandId: string,
+  now: string,
+): Promise<BrandScope | Failure> {
+  const write = await authorizeBrandActor(connection, actorId, brandId, "write", now);
+  if (write) return write;
+  const read = await authorizeBrandActor(connection, actorId, brandId, "read", now);
+  if (read) return denied(read.role === "read_only" ? "FORBIDDEN" : "NOT_ENTITLED");
+  const actor = await new TeamAccessDao(connection).brandActor(actorId, brandId);
+  if (actor && (actor.frozenAt || actor.status !== "active")) {
+    const groupOpen = actor.groupId === null || actor.groupActive !== 0;
+    const grantOpen = actor.role !== null && actor.active === 1 && (actor.expiresAt === null || actor.expiresAt > now);
+    const isImplicitOwner = actor.ownerId === actorId && actor.hasGrant !== 1;
+    if (groupOpen && (isImplicitOwner || (grantOpen && (actor.role === "owner" || actor.role === "member")))) {
+      return denied("NOT_ENTITLED");
+    }
+    if (groupOpen && grantOpen && actor.role === "read_only") {
+      return denied("FORBIDDEN");
+    }
+  }
+  return denied("NOT_FOUND");
 }
 
 const credentialPattern = /password|passwd|session[_-]?token|cookie|authorization/i;
@@ -194,7 +220,7 @@ function detailPayload(
 
 export async function ingestAdoptedObservation(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: IngestAdoptedInput,
   clock: Clock = () => new Date().toISOString(),
   cache?: CacheStore,
@@ -202,17 +228,21 @@ export async function ingestAdoptedObservation(
   let result: Awaited<ReturnType<typeof replayAdoptedSlot>> | Failure | (ReturnType<typeof detailPayload> & { replayed: boolean });
   try {
     result = await db.transaction(async (tx) => {
+    const now = clock();
+    const access = await authorizeEvidenceWrite(tx, actorId, input.brandId, now);
+    if ("error" in access) return access;
+
     const dao = new EvidenceDao(tx);
-    const existing = await dao.operation(ownerId, input.operationId);
+    const existing = await dao.operation(actorId, input.operationId);
     if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
 
-    const brand = await owned(dao, ownerId, input.brandId);
+    const brand = await owned(dao, access.ownerId, input.brandId);
     if ("error" in brand) return brand;
 
-    const adopted = await dao.adoptedAttempt(ownerId, input.brandId, input.slotId);
+    const adopted = await dao.adoptedAttempt(access.ownerId, input.brandId, input.slotId);
     if (!adopted?.rawText) return denied("NOT_FOUND");
 
-    const prior = await dao.observationBySlot(ownerId, input.brandId, input.slotId);
+    const prior = await dao.observationBySlot(access.ownerId, input.brandId, input.slotId);
     if (prior && prior.evidenceState !== "draft_evidence") {
       const [priorCitations, priorAnalyses] = await Promise.all([
         dao.citationsFor(prior.id),
@@ -242,7 +272,6 @@ export async function ingestAdoptedObservation(
     });
     if (!conditions) return denied("INVALID_INPUT");
 
-    const now = clock();
     const observationId = randomUUID();
     const citationSetState = captured?.citationSetState
       ?? input.citationSetState
@@ -262,7 +291,7 @@ export async function ingestAdoptedObservation(
     const observation: ObservationRow = {
       id: observationId,
       brandId: input.brandId,
-      ownerId,
+      ownerId: access.ownerId,
       slotId: input.slotId,
       attemptId: adopted.attemptId,
       sourceMode: adopted.track,
@@ -310,37 +339,42 @@ export async function ingestAdoptedObservation(
     await dao.insertCitations(citations);
     await dao.insertAnalysis(analysis);
     const payload = { ...detailPayload(observation, citations, [analysis]), replayed: false as const };
-    await dao.recordOperation(ownerId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
+    await dao.recordOperation(actorId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
     return payload;
     });
   } catch (error) {
     if (!isUniqueViolation(error)) throw error;
-    result = await replayAdoptedSlot(db, ownerId, input.brandId, input.slotId);
+    const access = await authorizeEvidenceWrite(db, actorId, input.brandId, clock());
+    if ("error" in access) return access;
+    result = await replayAdoptedSlot(db, access.ownerId, input.brandId, input.slotId);
     if (!result) throw error;
   }
-  return releaseOverview(ownerId, input.brandId, result, cache);
+  return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
 }
 
 export async function submitManualEvidence(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: SubmitManualInput,
   clock: Clock = () => new Date().toISOString(),
   cache?: CacheStore,
 ) {
   const result = await db.transaction(async (tx) => {
+    const now = clock();
+    const access = await authorizeEvidenceWrite(tx, actorId, input.brandId, now);
+    if ("error" in access) return access;
+
     const dao = new EvidenceDao(tx);
-    const existing = await dao.operation(ownerId, input.operationId);
+    const existing = await dao.operation(actorId, input.operationId);
     if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
 
-    const brand = await owned(dao, ownerId, input.brandId);
+    const brand = await owned(dao, access.ownerId, input.brandId);
     if ("error" in brand) return brand;
 
     const resolved = resolveManualWrite(input);
     if ("error" in resolved) return resolved;
     const { evidenceState, conditions, missingReason } = resolved;
 
-    const now = clock();
     const observationId = randomUUID();
     const citations = evidenceState === "draft_evidence" && input.citationSetState === "missing"
       ? []
@@ -359,7 +393,7 @@ export async function submitManualEvidence(
     const observation: ObservationRow = {
       id: observationId,
       brandId: input.brandId,
-      ownerId,
+      ownerId: access.ownerId,
       slotId: input.slotId ?? null,
       attemptId: null,
       sourceMode: "consumer_ui",
@@ -398,34 +432,38 @@ export async function submitManualEvidence(
       replayed: false as const,
       incomplete: evidenceState === "draft_evidence",
     };
-    await dao.recordOperation(ownerId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
+    await dao.recordOperation(actorId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
     if (evidenceState === "draft_evidence") {
       return { ...payload, error: "EVIDENCE_INCOMPLETE" as const };
     }
     return payload;
   });
-  return releaseOverview(ownerId, input.brandId, result, cache);
+  return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
 }
 
 export async function completeManualEvidence(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: CompleteManualInput,
   clock: Clock = () => new Date().toISOString(),
   cache?: CacheStore,
 ) {
   const result = await db.transaction(async (tx) => {
+    const now = clock();
+    const access = await authorizeEvidenceWrite(tx, actorId, input.brandId, now);
+    if ("error" in access) return access;
+
     const dao = new EvidenceDao(tx);
-    const existing = await dao.operation(ownerId, input.operationId);
+    const existing = await dao.operation(actorId, input.operationId);
     if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
 
-    const brand = await owned(dao, ownerId, input.brandId);
+    const brand = await owned(dao, access.ownerId, input.brandId);
     if ("error" in brand) return brand;
 
     const resolved = resolveManualWrite(input);
     if ("error" in resolved) return resolved;
 
-    const current = await dao.observationForOwner(ownerId, input.observationId);
+    const current = await dao.observationForOwner(access.ownerId, input.observationId);
     if (!current || current.brandId !== input.brandId) return denied("NOT_FOUND");
     if (
       current.evidenceState !== "draft_evidence"
@@ -436,7 +474,6 @@ export async function completeManualEvidence(
     }
 
     const { evidenceState, conditions, missingReason } = resolved;
-    const now = clock();
     const built = evidenceState === "draft_evidence" && input.citationSetState === "missing"
       ? []
       : buildCitations(current.id, input.brandId, now, input.citations);
@@ -490,16 +527,16 @@ export async function completeManualEvidence(
       replayed: false as const,
       incomplete: evidenceState === "draft_evidence",
     };
-    await dao.recordOperation(ownerId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
+    await dao.recordOperation(actorId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
     if (evidenceState === "draft_evidence") return { ...payload, error: "EVIDENCE_INCOMPLETE" as const };
     return payload;
   });
-  return releaseOverview(ownerId, input.brandId, result, cache);
+  return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
 }
 
 export async function appendReferenceLink(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: AppendReferenceInput,
   clock: Clock = () => new Date().toISOString(),
   cache?: CacheStore,
@@ -507,17 +544,21 @@ export async function appendReferenceLink(
   let result: Failure | (ReturnType<typeof detailPayload> & { replayed: boolean; deduped: boolean });
   try {
     result = await db.transaction(async (tx) => {
+      const now = clock();
+      const access = await authorizeEvidenceWrite(tx, actorId, input.brandId, now);
+      if ("error" in access) return access;
+
       const dao = new EvidenceDao(tx);
-      const existing = await dao.operation(ownerId, input.operationId);
+      const existing = await dao.operation(actorId, input.operationId);
       if (existing) {
         const stored = JSON.parse(existing) as ReturnType<typeof detailPayload> & { deduped: boolean };
         return { ...stored, replayed: true as const };
       }
 
-      const brand = await owned(dao, ownerId, input.brandId);
+      const brand = await owned(dao, access.ownerId, input.brandId);
       if ("error" in brand) return brand;
 
-      const observation = await dao.lockObservation(ownerId, input.observationId);
+      const observation = await dao.lockObservation(access.ownerId, input.observationId);
       if (!observation || observation.brandId !== input.brandId) return denied("NOT_FOUND");
       if (!canAppendReferenceLink(observation.evidenceState)) return denied("INVALID_INPUT");
 
@@ -531,7 +572,6 @@ export async function appendReferenceLink(
         return denied("INVALID_INPUT");
       }
 
-      const now = clock();
       const current = await dao.citationsFor(observation.id);
       const normalizedUrl = normalizeUrl(url.toString());
       const duplicate = current.some((item) => item.citationOrigin === input.citationOrigin && item.normalizedUrl === normalizedUrl);
@@ -555,17 +595,19 @@ export async function appendReferenceLink(
         replayed: false as const,
         deduped: duplicate,
       };
-      await dao.recordOperation(ownerId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
+      await dao.recordOperation(actorId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
       return payload;
     });
   } catch (error) {
     if (!isUniqueViolation(error)) throw error;
-    const existing = await new EvidenceDao(db).operation(ownerId, input.operationId);
+    const access = await authorizeEvidenceWrite(db, actorId, input.brandId, clock());
+    if ("error" in access) return access;
+    const existing = await new EvidenceDao(db).operation(actorId, input.operationId);
     if (!existing) throw error;
     const stored = JSON.parse(existing) as ReturnType<typeof detailPayload> & { deduped: boolean };
     result = { ...stored, replayed: true };
   }
-  return releaseOverview(ownerId, input.brandId, result, cache);
+  return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
 }
 
 function citationUpdateFingerprint(input: UpdateCitationInput) {
@@ -640,12 +682,12 @@ export async function updateCitationOwnership(
 
 export async function readManualEvidenceContext(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   brandId: string,
 ) {
-  const adopted = await authorizeBrandActor(db, ownerId, brandId, "read");
+  const adopted = await authorizeBrandActor(db, actorId, brandId, "write");
   if (!adopted) return null;
-  ownerId = adopted.ownerId;
+  const ownerId = adopted.ownerId;
   const brand = await new BrandDao(db).version(ownerId, brandId);
   if (!brand || brand.status !== "active") return null;
   const source = await new PromptDao(db, brandId).latestClusterSource();
@@ -666,25 +708,28 @@ export async function readManualEvidenceContext(
 
 export async function appendAnalysisRevision(
   tx: TransactionConnection,
-  ownerId: string,
+  actorId: string,
   input: ReviseAnalysisInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
+  const now = clock();
+  const access = await authorizeEvidenceWrite(tx, actorId, input.brandId, now);
+  if ("error" in access) return access;
+
   const dao = new EvidenceDao(tx);
-  const existing = await dao.operation(ownerId, input.operationId);
+  const existing = await dao.operation(actorId, input.operationId);
   if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
 
-  const brand = await owned(dao, ownerId, input.brandId);
+  const brand = await owned(dao, access.ownerId, input.brandId);
   if ("error" in brand) return brand;
 
-  const observation = await dao.observationForOwner(ownerId, input.observationId);
+  const observation = await dao.observationForOwner(access.ownerId, input.observationId);
   if (!observation || observation.brandId !== input.brandId) return denied("NOT_FOUND");
 
   const latest = await dao.latestAnalysis(observation.id);
   if (!latest) return denied("NOT_FOUND");
   if (latest.version !== input.expectedVersion) return denied("VERSION_CONFLICT");
 
-  const now = clock();
   await dao.markAnalysisRevised(latest.id, input.brandId);
   const analysis: AnalysisRow = {
     id: randomUUID(),
@@ -700,7 +745,7 @@ export async function appendAnalysisRevision(
     status: input.recommended === "true" && input.mentioned === "false" ? "needs_review" : "classified",
     revisedFrom: latest.id,
     reason: input.reason,
-    reviewerId: ownerId,
+    reviewerId: actorId,
     createdAt: now,
   };
   await dao.insertAnalysis(analysis);
@@ -711,19 +756,19 @@ export async function appendAnalysisRevision(
     replayed: false as const,
     previousAnalysisId: latest.id,
   };
-  await dao.recordOperation(ownerId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
+  await dao.recordOperation(actorId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
   return payload;
 }
 
 export async function reviseAnalysis(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: ReviseAnalysisInput,
   clock: Clock = () => new Date().toISOString(),
   cache?: CacheStore,
 ) {
-  const result = await db.transaction((tx) => appendAnalysisRevision(tx, ownerId, input, clock));
-  return releaseOverview(ownerId, input.brandId, result, cache);
+  const result = await db.transaction((tx) => appendAnalysisRevision(tx, actorId, input, clock));
+  return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
 }
 
 export async function readObservation(
