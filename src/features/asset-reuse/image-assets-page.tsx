@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { BrandDao } from "../brands/dao.ts";
+import { workspaceBrand } from "../team-access/brand-scope.ts";
 import {
   expireImageAssetAction,
   registerImageAssetAction,
@@ -44,7 +44,7 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-async function loadAssets(ownerId: string, requestedBrandId: string | string[] | undefined) {
+async function loadAssets(userId: string, requestedBrandId: string | string[] | undefined) {
   const requested = brandIdSchema.safeParse(requestedBrandId);
   if (requestedBrandId !== undefined && !requested.success) {
     return { state: "notFound" } as const;
@@ -52,11 +52,12 @@ async function loadAssets(ownerId: string, requestedBrandId: string | string[] |
   let brandId = requested.data;
   try {
     const connection = getConnection();
-    brandId ??= (await new BrandDao(connection).active(ownerId))?.id;
-    if (!brandId) return { state: "noBrand" } as const;
-    const listed = await listImageAssets(connection, ownerId, brandId);
+    const scope = await workspaceBrand(connection, userId, requested.data, "read");
+    if (!scope) return { state: requested.data ? "notFound" : "noBrand" } as const;
+    brandId = scope.brandId;
+    const listed = await listImageAssets(connection, userId, brandId);
     if ("error" in listed) return { state: "notFound" } as const;
-    return { state: "ready", brandId, assets: listed.assets } as const;
+    return { state: "ready", brandId, canManage: listed.canManage, assets: listed.assets } as const;
   } catch {
     console.error("image-asset-list-unavailable");
     return { state: "unavailable", brandId } as const;
@@ -95,16 +96,20 @@ export default async function ImageAssetsPage({
     );
   }
 
-  const { brandId, assets } = workspace;
+  const { brandId, canManage, assets } = workspace;
   return (
     <div className="min-w-0 space-y-6">
       <header className="space-y-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t("title")}</h1>
-        <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("description")}</p>
+        <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t(canManage ? "description" : "readOnlyDescription")}</p>
         <div className="flex flex-wrap gap-2">
-          <Button asChild className={actionClass}><a href="#image-asset-file-name">{t("startRegistration")}</a></Button>
+          {canManage && (
+            <Button asChild className={actionClass}><a href="#image-asset-file-name">{t("startRegistration")}</a></Button>
+          )}
           {assets.length > 0 && (
-            <Button asChild variant="outline" className={actionClass}><a href="#image-assets-list">{t("viewAssets")}</a></Button>
+            <Button asChild variant={canManage ? "outline" : "default"} className={actionClass}>
+              <a href="#image-assets-list">{t("viewAssets")}</a>
+            </Button>
           )}
           <Button asChild variant="outline" className={actionClass}>
             <Link href={`${contentPath}?brandId=${brandId}`} prefetch={false}>{t("back")}</Link>
@@ -115,27 +120,29 @@ export default async function ImageAssetsPage({
       {error ? <p role="alert" className="rounded-lg border border-destructive/30 bg-card p-3 text-sm text-destructive">{t(error)}</p> : null}
       {notice ? <p role="status" className="rounded-lg border bg-card p-3 text-sm">{t(notice)}</p> : null}
 
-      <Card className="max-w-xl">
-        <CardContent>
-          <h2 id="register-image-asset" className="mb-3 font-semibold">{t("register")}</h2>
-          <form aria-labelledby="register-image-asset" action={registerImageAssetAction} className="space-y-3 text-sm">
-            <input type="hidden" name="brandId" value={brandId} />
-            <label className="block">
-              <span className="mb-1 block">{t("fileName")}</span>
-              <Input id="image-asset-file-name" className="min-h-10 scroll-mt-24" name="fileName" required maxLength={120} />
-            </label>
-            <label className="block">
-              <span className="mb-1 block">{t("version")}</span>
-              <Input className="min-h-10" name="version" inputMode="numeric" defaultValue="1" />
-            </label>
-            <label className="block">
-              <span className="mb-1 block">{t("byteSize")}</span>
-              <Input className="min-h-10" name="byteSize" inputMode="numeric" />
-            </label>
-            <Button type="submit" className={actionClass}>{t("register")}</Button>
-          </form>
-        </CardContent>
-      </Card>
+      {canManage && (
+        <Card className="max-w-xl">
+          <CardContent>
+            <h2 id="register-image-asset" className="mb-3 font-semibold">{t("register")}</h2>
+            <form aria-labelledby="register-image-asset" action={registerImageAssetAction} className="space-y-3 text-sm">
+              <input type="hidden" name="brandId" value={brandId} />
+              <label className="block">
+                <span className="mb-1 block">{t("fileName")}</span>
+                <Input id="image-asset-file-name" className="min-h-10 scroll-mt-24" name="fileName" required maxLength={120} />
+              </label>
+              <label className="block">
+                <span className="mb-1 block">{t("version")}</span>
+                <Input className="min-h-10" name="version" inputMode="numeric" defaultValue="1" />
+              </label>
+              <label className="block">
+                <span className="mb-1 block">{t("byteSize")}</span>
+                <Input className="min-h-10" name="byteSize" inputMode="numeric" />
+              </label>
+              <Button type="submit" className={actionClass}>{t("register")}</Button>
+            </form>
+          </CardContent>
+        </Card>
+      )}
 
       <section aria-labelledby="image-assets-list" className="space-y-3">
         <h2 id="image-assets-list" tabIndex={-1} className="scroll-mt-24 rounded-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring">
@@ -146,7 +153,7 @@ export default async function ImageAssetsPage({
         ) : (
           <ul className="space-y-4">
             {assets.map((item) => (
-              <AssetCard key={item.asset.id} item={item} brandId={brandId} t={t} />
+              <AssetCard key={item.asset.id} item={item} brandId={brandId} canManage={canManage} t={t} />
             ))}
           </ul>
         )}
@@ -155,7 +162,7 @@ export default async function ImageAssetsPage({
   );
 }
 
-function AssetCard({ item, brandId, t }: { item: ImageAssetDetail; brandId: string; t: Translator }) {
+function AssetCard({ item, brandId, canManage, t }: { item: ImageAssetDetail; brandId: string; canManage: boolean; t: Translator }) {
   const closed = item.asset.rightsStatus !== "active";
   return (
     <li className="min-w-0 rounded-xl border bg-card p-4 text-sm text-card-foreground">
@@ -194,7 +201,7 @@ function AssetCard({ item, brandId, t }: { item: ImageAssetDetail; brandId: stri
         </ul>
       )}
 
-      {closed ? null : (
+      {!canManage || closed ? null : (
         <form action={registerImageAssetUseAction} className="mt-4 space-y-3">
           <input type="hidden" name="brandId" value={brandId} />
           <input type="hidden" name="id" value={item.asset.id} />
@@ -206,18 +213,20 @@ function AssetCard({ item, brandId, t }: { item: ImageAssetDetail; brandId: stri
         </form>
       )}
 
-      <div className="mt-3 flex flex-wrap gap-2">
-        {item.asset.rightsStatus === "revoked" ? null : (
-          <ImageRightsConfirmation action={revokeImageAssetAction} brandId={brandId} id={item.asset.id}
-            fileName={item.asset.fileName} title={t("revoke")} description={t("revokeDescription")}
-            confirm={t("confirmRevoke")} cancel={t("cancel")} pending={t("saving")} />
-        )}
-        {item.asset.rightsStatus === "active" ? (
-          <ImageRightsConfirmation action={expireImageAssetAction} brandId={brandId} id={item.asset.id}
-            fileName={item.asset.fileName} title={t("expire")} description={t("expireDescription")}
-            confirm={t("confirmExpire")} cancel={t("cancel")} pending={t("saving")} />
-        ) : null}
-      </div>
+      {canManage ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {item.asset.rightsStatus === "revoked" ? null : (
+            <ImageRightsConfirmation action={revokeImageAssetAction} brandId={brandId} id={item.asset.id}
+              fileName={item.asset.fileName} title={t("revoke")} description={t("revokeDescription")}
+              confirm={t("confirmRevoke")} cancel={t("cancel")} pending={t("saving")} />
+          )}
+          {item.asset.rightsStatus === "active" ? (
+            <ImageRightsConfirmation action={expireImageAssetAction} brandId={brandId} id={item.asset.id}
+              fileName={item.asset.fileName} title={t("expire")} description={t("expireDescription")}
+              confirm={t("confirmExpire")} cancel={t("cancel")} pending={t("saving")} />
+          ) : null}
+        </div>
+      ) : null}
     </li>
   );
 }

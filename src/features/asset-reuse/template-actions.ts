@@ -17,7 +17,7 @@ function checked(formData: FormData, name: string) {
   return formData.get(name) === "1";
 }
 
-export type TemplateCloneFeedback = "cloned" | "INVALID_INPUT" | "NOT_FOUND" | "GATE_REQUIRED" | "cloneUnconfirmed";
+export type TemplateCloneFeedback = "cloned" | "INVALID_INPUT" | "NOT_FOUND" | "FORBIDDEN" | "GATE_REQUIRED" | "cloneUnconfirmed";
 
 export async function cloneContentTemplateAction(
   _previous: TemplateCloneFeedback | null,

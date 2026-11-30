@@ -38,6 +38,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-11-30，复测页面 `/dashboard/reports` 的同品牌发布选项读取、同口径复测对比、D+7 提醒登记、报告快照生成与前版修订及下轮决策读写已接入品牌授权，写入保持品牌原 `ownerId` 归属并在 `report_decision.decided_by` 记录实际操作人。开发环境已实测 `member` 在品牌 `674a4755` 回读发布选项与既有快照、校验提醒/缺后窗对比并保存回读下轮决策；`read_only` 隐藏写表单与下载链接、写接口返回 `403` 且快照下载拒绝，`outsider` 返回 `404`。见 [#206 复测对比、报告快照与下轮决策品牌授权](M1-206-reports-authorization.md)。
 
+2026-11-30，图片素材台账 `/dashboard/content/assets` 与内容模板 `/dashboard/content/templates` 的读写与导出门禁校验已接入品牌授权与 `workspaceBrand` 上下文，写入保持品牌原 `ownerId` 归属以衔接交付包换图闭环，并补齐 `GET /api/content/assets` 列表读取端点。开发环境已实测 `member` 从 `/dashboard/content?brandId=674a4755` 进入两页分别登记图片素材、关联草稿版本并克隆系统只读模板后刷新回读，以及 `owner` 共享回读；`read_only` 隐藏所有写控件且写接口返回 `403`，`outsider` 返回 `404`。见 [#207 图片素材台账与内容模板品牌授权](M1-207-asset-reuse-authorization.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

@@ -2275,6 +2275,7 @@
   "contentTemplates": {
     "title": "Content templates",
     "description": "Choose a template to clone as a team draft. System templates are read-only, and the fact, public-license, and review gates apply to every clone.",
+    "readOnlyDescription": "Read-only brand access. You can view templates and gate settings, but cannot clone or edit templates.",
     "noBrand": "Create a brand before viewing templates.",
     "brandUnavailable": "Brand not found or not visible.",
     "goBrands": "Go to brands",
@@ -2315,6 +2316,7 @@
   "imageAssets": {
     "title": "Image assets",
     "description": "Register an image asset and the content versions that cite it. After the right is revoked, the citations and the asset row stay, and each citation gets one todo. This page does not upload an image or unpublish live content.",
+    "readOnlyDescription": "Read-only brand access. You can view image assets, citations, and todos, but cannot register assets or change rights.",
     "noBrand": "Create a brand before registering image assets.",
     "goBrands": "Go to brands",
     "back": "Back to content",

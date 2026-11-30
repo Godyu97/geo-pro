@@ -70,16 +70,16 @@ export type TemplateView = {
   readOnly: boolean;
 };
 
-export type TemplateList = { templates: TemplateView[] } | { error: "NOT_FOUND" };
+export type TemplateList = { templates: TemplateView[]; canManage: boolean } | { error: "NOT_FOUND" };
 
 export type TemplateClone =
   | { template: TemplateView; readOnlySource: boolean }
-  | { error: "NOT_FOUND" | "GATE_REQUIRED"; reason?: "gate_required" };
+  | { error: "NOT_FOUND" | "GATE_REQUIRED" | "FORBIDDEN"; reason?: "gate_required" };
 
 export type TemplateExport =
   | { allowed: false; reason: "fact_gate" | "approval_gate" }
-  | { error: "NOT_FOUND" };
+  | { error: "NOT_FOUND" | "FORBIDDEN" };
 
 export type TemplateUpdate =
   | { template: TemplateView }
-  | { error: "NOT_FOUND" | "GATE_REQUIRED" | "SYSTEM_READONLY"; reason?: "gate_required" };
+  | { error: "NOT_FOUND" | "GATE_REQUIRED" | "SYSTEM_READONLY" | "FORBIDDEN"; reason?: "gate_required" };

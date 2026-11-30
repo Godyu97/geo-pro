@@ -89,16 +89,16 @@ export type ImageAssetDetail = {
   todos: ImageAssetTodoView[];
 };
 
-export type ImageAssetList = { assets: ImageAssetDetail[] } | { error: "NOT_FOUND" };
+export type ImageAssetList = { assets: ImageAssetDetail[]; canManage: boolean } | { error: "NOT_FOUND" };
 
 export type ImageAssetRead = ImageAssetDetail | { error: "NOT_FOUND" };
 
-export type ImageAssetRegistration = { asset: ImageAssetView } | { error: "NOT_FOUND" | "INVALID_INPUT" };
+export type ImageAssetRegistration = { asset: ImageAssetView } | { error: "NOT_FOUND" | "INVALID_INPUT" | "FORBIDDEN" };
 
 export type ImageAssetUseRegistration =
   | { use: ImageAssetUseView }
-  | { error: "NOT_FOUND" | "RIGHTS_CLOSED" };
+  | { error: "NOT_FOUND" | "RIGHTS_CLOSED" | "FORBIDDEN" };
 
-export type ImageAssetRevocation = ImageAssetDetail | { error: "NOT_FOUND" };
+export type ImageAssetRevocation = ImageAssetDetail | { error: "NOT_FOUND" | "FORBIDDEN" };
 
-export type ImageAssetExpiry = ImageAssetDetail | { error: "NOT_FOUND" };
+export type ImageAssetExpiry = ImageAssetDetail | { error: "NOT_FOUND" | "FORBIDDEN" };

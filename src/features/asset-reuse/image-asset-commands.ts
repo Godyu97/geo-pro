@@ -2,8 +2,8 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
-import { BrandDao } from "../brands/dao.ts";
-import { brandOwnedBy } from "./dao.ts";
+import { brandDutyAllows } from "../team-access/rules.ts";
+import { authorizeAssetRead, withLockedAssetWrite } from "./brand-access.ts";
 import type {
   ImageAssetDetail,
   ImageAssetExpiry,
@@ -89,23 +89,27 @@ function groupLinks(links: readonly DaoLink[]) {
   return grouped;
 }
 
-async function ownedBrand(db: QueryConnection, actorId: string, brandId: string) {
-  const brand = await brandOwnedBy(db, actorId, brandId);
-  if (!brand || brand.status !== "active" || brand.frozenAt !== null) return null;
-  return brand;
-}
-
 export async function listImageAssets(db: QueryConnection, actorId: string, brandId: string): Promise<ImageAssetList> {
-  if (!await ownedBrand(db, actorId, brandId)) return { error: "NOT_FOUND" };
-  const assets = await listOwnedImageAssets(db, actorId, brandId);
+  const scope = await authorizeAssetRead(db, actorId, brandId, clock());
+  if (!scope) return { error: "NOT_FOUND" };
+  const assets = await listOwnedImageAssets(db, scope.ownerId, brandId);
   const links = await listImageAssetLinks(db, assets.map((asset) => asset.id));
   const grouped = groupLinks(links);
-  return { assets: assets.map((asset) => detail(asset, grouped.get(asset.id) ?? [])) };
+  return {
+    assets: assets.map((asset) => detail(asset, grouped.get(asset.id) ?? [])),
+    canManage: brandDutyAllows(scope.role, "write"),
+  };
 }
 
-export async function readImageAsset(db: QueryConnection, actorId: string, input: ReadImageAssetInput): Promise<ImageAssetRead> {
-  if (!await ownedBrand(db, actorId, input.brandId)) return { error: "NOT_FOUND" };
-  const asset = await loadOwnedImageAsset(db, actorId, input.brandId, input.id);
+export async function readImageAsset(
+  db: QueryConnection,
+  actorId: string,
+  input: ReadImageAssetInput,
+  now = clock(),
+): Promise<ImageAssetRead> {
+  const scope = await authorizeAssetRead(db, actorId, input.brandId, now);
+  if (!scope) return { error: "NOT_FOUND" };
+  const asset = await loadOwnedImageAsset(db, scope.ownerId, input.brandId, input.id);
   if (!asset) return { error: "NOT_FOUND" };
   const links = await listImageAssetLinksForAsset(db, asset.id);
   return detail(asset, links);
@@ -117,13 +121,11 @@ export async function registerImageAsset(
   input: RegisterImageAssetInput,
   now = clock(),
 ): Promise<ImageAssetRegistration> {
-  return db.transaction(async (tx) => {
-    if (!await new BrandDao(tx).lockOwner(actorId)) return { error: "NOT_FOUND" };
-    if (!await ownedBrand(tx, actorId, input.brandId)) return { error: "NOT_FOUND" };
+  return withLockedAssetWrite(db, actorId, input.brandId, now, async (tx, ownerId) => {
     const inserted = await insertImageAsset(tx, {
       id: randomUUID(),
       brandId: input.brandId,
-      ownerId: actorId,
+      ownerId,
       version: input.version ?? 1,
       fileName: input.fileName,
       byteSize: input.byteSize ?? null,
@@ -139,13 +141,11 @@ export async function registerImageAssetUse(
   input: RegisterImageAssetUseInput,
   now = clock(),
 ): Promise<ImageAssetUseRegistration> {
-  return db.transaction(async (tx) => {
-    if (!await new BrandDao(tx).lockOwner(actorId)) return { error: "NOT_FOUND" };
-    if (!await ownedBrand(tx, actorId, input.brandId)) return { error: "NOT_FOUND" };
-    const asset = await loadOwnedImageAsset(tx, actorId, input.brandId, input.id);
+  return withLockedAssetWrite(db, actorId, input.brandId, now, async (tx, ownerId) => {
+    const asset = await loadOwnedImageAsset(tx, ownerId, input.brandId, input.id);
     if (!asset) return { error: "NOT_FOUND" };
     if (asset.rightsStatus !== "active") return { error: "RIGHTS_CLOSED" };
-    if (!await contentVersionOwnedBy(tx, actorId, input.brandId, input.contentVersionId)) return { error: "NOT_FOUND" };
+    if (!await contentVersionOwnedBy(tx, ownerId, input.brandId, input.contentVersionId)) return { error: "NOT_FOUND" };
     const inserted = await insertImageAssetUse(tx, {
       id: randomUUID(),
       assetId: asset.id,
@@ -164,10 +164,8 @@ export async function revokeImageAsset(
   input: ReadImageAssetInput,
   now = clock(),
 ): Promise<ImageAssetRevocation> {
-  return db.transaction(async (tx) => {
-    if (!await new BrandDao(tx).lockOwner(actorId)) return { error: "NOT_FOUND" };
-    if (!await ownedBrand(tx, actorId, input.brandId)) return { error: "NOT_FOUND" };
-    const asset = await loadOwnedImageAsset(tx, actorId, input.brandId, input.id);
+  return withLockedAssetWrite<ImageAssetRevocation>(db, actorId, input.brandId, now, async (tx, ownerId) => {
+    const asset = await loadOwnedImageAsset(tx, ownerId, input.brandId, input.id);
     if (!asset) return { error: "NOT_FOUND" };
     const links = await listImageAssetLinksForAsset(tx, asset.id);
     const decision = revokeAsset({
@@ -176,13 +174,13 @@ export async function revokeImageAsset(
     });
     const updated = await setImageAssetRights(tx, {
       id: asset.id,
-      ownerId: actorId,
+      ownerId,
       brandId: input.brandId,
       rightsStatus: decision.status,
       updatedAt: now,
     });
     if (!updated) return { error: "NOT_FOUND" };
-    await markImagePackagesDoNotReuse(tx, actorId, input.brandId, asset.id);
+    await markImagePackagesDoNotReuse(tx, ownerId, input.brandId, asset.id);
     const pending = new Map(decision.todos.map((todo) => [`${todo.contentId}:${todo.assetVersion}`, todo]));
     await insertImageAssetTodos(tx, links.flatMap((link) => {
       if (link.todoId || !pending.has(`${link.contentVersionId}:${link.assetVersion}`)) return [];
@@ -207,20 +205,18 @@ export async function expireImageAsset(
   input: ReadImageAssetInput,
   now = clock(),
 ): Promise<ImageAssetExpiry> {
-  return db.transaction(async (tx) => {
-    if (!await new BrandDao(tx).lockOwner(actorId)) return { error: "NOT_FOUND" };
-    if (!await ownedBrand(tx, actorId, input.brandId)) return { error: "NOT_FOUND" };
-    const asset = await loadOwnedImageAsset(tx, actorId, input.brandId, input.id);
+  return withLockedAssetWrite<ImageAssetExpiry>(db, actorId, input.brandId, now, async (tx, ownerId) => {
+    const asset = await loadOwnedImageAsset(tx, ownerId, input.brandId, input.id);
     if (!asset) return { error: "NOT_FOUND" };
     const updated = await setImageAssetRights(tx, {
       id: asset.id,
-      ownerId: actorId,
+      ownerId,
       brandId: input.brandId,
       rightsStatus: "expired",
       updatedAt: now,
     });
     const current = updated ?? asset;
-    await markImagePackagesDoNotReuse(tx, actorId, input.brandId, asset.id);
+    await markImagePackagesDoNotReuse(tx, ownerId, input.brandId, asset.id);
     const links = await listImageAssetLinksForAsset(tx, current.id);
     return detail(current, links);
   });

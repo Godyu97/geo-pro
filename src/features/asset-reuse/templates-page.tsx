@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { BrandDao } from "../brands/dao.ts";
+import { workspaceBrand } from "../team-access/brand-scope.ts";
 import { exportContentTemplateAction } from "./template-actions.ts";
 import { TemplateCloneForm } from "./template-clone-form";
 import { listContentTemplates } from "./template-commands.ts";
@@ -38,18 +38,19 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-async function loadTemplates(ownerId: string, requestedBrandId: string | string[] | undefined) {
+async function loadTemplates(userId: string, requestedBrandId: string | string[] | undefined) {
   const requested = brandIdSchema.safeParse(requestedBrandId);
   if (requestedBrandId !== undefined && !requested.success) return { state: "notFound" } as const;
 
   let brandId = requested.data;
   try {
     const connection = getConnection();
-    brandId ??= (await new BrandDao(connection).active(ownerId))?.id;
-    if (!brandId) return { state: "noBrand" } as const;
-    const listed = await listContentTemplates(connection, ownerId, brandId);
+    const scope = await workspaceBrand(connection, userId, requested.data, "read");
+    if (!scope) return { state: requested.data ? "notFound" : "noBrand" } as const;
+    brandId = scope.brandId;
+    const listed = await listContentTemplates(connection, userId, brandId);
     if ("error" in listed) return { state: "notFound" } as const;
-    return { state: "ready", brandId, templates: listed.templates } as const;
+    return { state: "ready", brandId, canManage: listed.canManage, templates: listed.templates } as const;
   } catch {
     console.error("content-template-page-unavailable");
     return { state: "unavailable", brandId } as const;
@@ -87,14 +88,14 @@ export default async function ContentTemplatesPage({
     );
   }
 
-  const { brandId, templates } = workspace;
+  const { brandId, canManage, templates } = workspace;
   const feedback = error ?? notice;
   const success = feedback === "cloned";
   return (
     <div className="min-w-0 space-y-6">
       <header className="space-y-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t("title")}</h1>
-        <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("description")}</p>
+        <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t(canManage ? "description" : "readOnlyDescription")}</p>
         <div className="flex flex-wrap gap-2">
           {templates.length > 0 && (
             <Button asChild className={actionClass}><a href="#content-template-list">{t("browse")}</a></Button>
@@ -122,7 +123,7 @@ export default async function ContentTemplatesPage({
         ) : (
           <ul className="space-y-4">
             {templates.map((template) => (
-              <TemplateCard key={`${brandId}:${template.id}`} template={template} brandId={brandId} t={t} />
+              <TemplateCard key={`${brandId}:${template.id}`} template={template} brandId={brandId} canManage={canManage} t={t} />
             ))}
           </ul>
         )}
@@ -131,7 +132,7 @@ export default async function ContentTemplatesPage({
   );
 }
 
-function TemplateCard({ template, brandId, t }: { template: TemplateView; brandId: string; t: Translator }) {
+function TemplateCard({ template, brandId, canManage, t }: { template: TemplateView; brandId: string; canManage: boolean; t: Translator }) {
   const gateState = (on: boolean) => t(on ? "gateOn" : "gateOff");
   return (
     <li>
@@ -153,23 +154,27 @@ function TemplateCard({ template, brandId, t }: { template: TemplateView; brandI
           {template.asksToInventCaseStudy && (
             <p className="rounded-lg border border-destructive/30 bg-card p-3 text-destructive">{t("inventsCase")}</p>
           )}
-          <TemplateCloneForm
-            brandId={brandId}
-            templateId={template.id}
-            labels={{
-              name: t("cloneName"), clone: t("clone"), cloning: t("cloning"),
-              fact: t("factGate"), publicLicense: t("licenseGate"), review: t("reviewGate"),
-            }}
-            feedback={{
-              cloned: t("cloned"), INVALID_INPUT: t("INVALID_INPUT"), NOT_FOUND: t("NOT_FOUND"),
-              GATE_REQUIRED: t("GATE_REQUIRED"), cloneUnconfirmed: t("cloneUnconfirmed"),
-            }}
-          />
-          <form action={exportContentTemplateAction}>
-            <input type="hidden" name="brandId" value={brandId} />
-            <input type="hidden" name="id" value={template.id} />
-            <Button type="submit" variant="outline" className={actionClass}>{t("exportCheck")}</Button>
-          </form>
+          {canManage && (
+            <>
+              <TemplateCloneForm
+                brandId={brandId}
+                templateId={template.id}
+                labels={{
+                  name: t("cloneName"), clone: t("clone"), cloning: t("cloning"),
+                  fact: t("factGate"), publicLicense: t("licenseGate"), review: t("reviewGate"),
+                }}
+                feedback={{
+                  cloned: t("cloned"), INVALID_INPUT: t("INVALID_INPUT"), NOT_FOUND: t("NOT_FOUND"),
+                  FORBIDDEN: t("FORBIDDEN"), GATE_REQUIRED: t("GATE_REQUIRED"), cloneUnconfirmed: t("cloneUnconfirmed"),
+                }}
+              />
+              <form action={exportContentTemplateAction}>
+                <input type="hidden" name="brandId" value={brandId} />
+                <input type="hidden" name="id" value={template.id} />
+                <Button type="submit" variant="outline" className={actionClass}>{t("exportCheck")}</Button>
+              </form>
+            </>
+          )}
         </CardContent>
       </Card>
     </li>

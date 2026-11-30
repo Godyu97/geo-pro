@@ -9,6 +9,7 @@ import { readBoundedJson } from "@/lib/http/read-bounded-json";
 import { getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
 import {
+  listImageAssets,
   readImageAsset,
   registerImageAsset,
   registerImageAssetUse,
@@ -62,6 +63,25 @@ function emptySearch(request: Request) {
 function pathId(id: string) {
   const parsed = brandIdSchema.safeParse(id);
   return parsed.success ? parsed.data : null;
+}
+
+export async function imageAssetListResponse(request: Request) {
+  const gate = await requireTrustedOrigin(request);
+  if ("error" in gate) return gate.error;
+  const url = new URL(request.url);
+  const keys = [...new Set(url.searchParams.keys())];
+  if (keys.length !== 1 || keys[0] !== "brandId") return failure("INVALID_INPUT");
+  const brandId = brandIdSchema.safeParse(url.searchParams.get("brandId"));
+  if (!brandId.success) return failure("INVALID_INPUT");
+  try {
+    const listed = await listImageAssets(getConnection(), gate.session.session.user.id, brandId.data);
+    if ("error" in listed) return failure(listed.error);
+    return json(listed);
+  } catch {
+    const traceId = randomUUID();
+    console.error("image-asset-list-unavailable", { traceId });
+    return failure("SERVICE_UNAVAILABLE", traceId);
+  }
 }
 
 export async function imageAssetCreateResponse(request: Request) {
