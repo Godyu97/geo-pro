@@ -2034,7 +2034,7 @@
     "loopYes": "是",
     "loopNo": "否",
     "SESSION_REQUIRED": "请先登录后再访问复测与报告。",
-    "FORBIDDEN": "请求来源不被允许。",
+    "FORBIDDEN": "当前账号无权执行该报告操作，或请求来源不被允许。",
     "NOT_FOUND": "找不到该品牌或报告资源。",
     "INVALID_INPUT": "输入无效，请检查后重试。",
     "WINDOW_NOT_DUE": "观察窗口尚未到期，当前仅显示进度。",

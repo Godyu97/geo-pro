@@ -8,7 +8,7 @@ import { LeadFeedbackDao } from "../business-feedback/feedback-dao.ts";
 import { LeadQualityDao } from "../business-feedback/quality-dao.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { CrawlerObservationDao } from "../data-connections/crawler-dao.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
 import { saveStoredObject, type ObjectStorageClient } from "../stored-objects/commands.ts";
 import { MAX_STORED_OBJECT_BYTES } from "../stored-objects/contracts.ts";
 import { loadBrandObjectsByIds, markObjectFailed } from "../stored-objects/dao.ts";
@@ -45,6 +45,19 @@ async function requireOwnedBrand(db: QueryConnection, ownerId: string, brandId: 
   const brand = await new BrandDao(db).owned(ownerId, brandId);
   if (!brand) return null;
   return brand;
+}
+
+export async function authorizeReportWrite(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+  now = new Date().toISOString(),
+): Promise<BrandScope | { error: "FORBIDDEN" | "NOT_FOUND" }> {
+  const write = await authorizeBrandActor(db, actorId, brandId, "write", now);
+  if (write) return write;
+  const read = await authorizeBrandActor(db, actorId, brandId, "read", now);
+  if (read?.role === "read_only") return { error: "FORBIDDEN" };
+  return { error: "NOT_FOUND" };
 }
 
 const reportHtmlName = "report.html";
@@ -225,10 +238,13 @@ async function readStoredSnapshot(
 
 export async function requestRetest(
   db: QueryConnection,
-  ownerId: string,
+  actorId: string,
   input: RequestRetestInput,
   clock: Clock = defaultClock,
 ) {
+  const access = await authorizeReportWrite(db, actorId, input.brandId);
+  if ("error" in access) return { error: access.error as ReportError };
+  const ownerId = access.ownerId;
   const brand = await requireOwnedBrand(db, ownerId, input.brandId);
   if (!brand) return { error: "NOT_FOUND" as ReportError };
 
@@ -335,11 +351,14 @@ export async function requestRetest(
 
 export async function generateReport(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: GenerateReportInput,
   clock: Clock = defaultClock,
   options: SnapshotStorageOptions = {},
 ) {
+  const access = await authorizeReportWrite(db, actorId, input.brandId);
+  if ("error" in access) return { error: access.error as ReportError };
+  const ownerId = access.ownerId;
   const brand = await requireOwnedBrand(db, ownerId, input.brandId);
   if (!brand) return { error: "NOT_FOUND" as ReportError };
 
@@ -438,11 +457,14 @@ export async function generateReport(
 
 export async function reviseReport(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: ReviseReportInput,
   clock: Clock = defaultClock,
   options: SnapshotStorageOptions = {},
 ) {
+  const access = await authorizeReportWrite(db, actorId, input.brandId);
+  if ("error" in access) return { error: access.error as ReportError };
+  const ownerId = access.ownerId;
   const brand = await requireOwnedBrand(db, ownerId, input.brandId);
   if (!brand) return { error: "NOT_FOUND" as ReportError };
 
@@ -893,10 +915,12 @@ export async function listBrandDecisions(
   brandId: string,
   snapshotIds: readonly string[],
 ) {
-  const brand = await requireOwnedBrand(db, actorId, brandId);
+  const adopted = await authorizeBrandActor(db, actorId, brandId, "read");
+  if (!adopted) return { error: "NOT_FOUND" as const };
+  const brand = await requireOwnedBrand(db, adopted.ownerId, brandId);
   if (!brand) return { error: "NOT_FOUND" as const };
   if (snapshotIds.length === 0) return { decisions: [] as ReportDecisionView[] };
-  const rows = await new ReportDao(db).listDecisions(actorId, brandId, snapshotIds);
+  const rows = await new ReportDao(db).listDecisions(adopted.ownerId, brandId, snapshotIds);
   return { decisions: rows.map(presentDecision) };
 }
 
@@ -906,10 +930,12 @@ export async function readSnapshotDecisions(
   snapshotId: string,
 ) {
   const identity = await new ReportDao(db).snapshotIdentity(snapshotId);
-  if (!identity || identity.ownerId !== actorId) return { error: "NOT_FOUND" as const };
-  const brand = await requireOwnedBrand(db, actorId, identity.brandId);
+  if (!identity) return { error: "NOT_FOUND" as const };
+  const adopted = await authorizeBrandActor(db, actorId, identity.brandId, "read");
+  if (!adopted || adopted.ownerId !== identity.ownerId) return { error: "NOT_FOUND" as const };
+  const brand = await requireOwnedBrand(db, adopted.ownerId, identity.brandId);
   if (!brand) return { error: "NOT_FOUND" as const };
-  const rows = await new ReportDao(db).listDecisions(actorId, identity.brandId, [snapshotId]);
+  const rows = await new ReportDao(db).listDecisions(adopted.ownerId, identity.brandId, [snapshotId]);
   return { decisions: rows.map(presentDecision) };
 }
 
@@ -920,19 +946,22 @@ export async function saveReportDecision(
   clock: Clock = decisionClock,
   options: SnapshotStorageOptions = {},
 ) {
+  const access = await authorizeReportWrite(db, actorId, input.brandId);
+  if ("error" in access) return { error: access.error };
+  const ownerId = access.ownerId;
   const dao = new ReportDao(db);
   const identity = await dao.snapshotIdentity(input.snapshotId);
-  if (!identity || identity.brandId !== input.brandId || identity.ownerId !== actorId) {
+  if (!identity || identity.brandId !== input.brandId || identity.ownerId !== ownerId) {
     return { error: "NOT_FOUND" as const };
   }
-  const brand = await requireOwnedBrand(db, actorId, input.brandId);
+  const brand = await requireOwnedBrand(db, ownerId, input.brandId);
   if (!brand) return { error: "NOT_FOUND" as const };
-  const snapshot = await dao.findSnapshot(actorId, input.snapshotId);
+  const snapshot = await dao.findSnapshot(ownerId, input.snapshotId);
   if (!snapshot || snapshot.brandId !== input.brandId) return { error: "NOT_FOUND" as const };
 
   let json = snapshot.jsonBytes;
   if (!inlineSnapshot(snapshot)) {
-    const stored = await readStoredSnapshot(db, actorId, snapshot, options);
+    const stored = await readStoredSnapshot(db, ownerId, snapshot, options);
     if (!stored.ok) return { error: stored.error };
     json = stored.json;
   }
@@ -941,8 +970,11 @@ export async function saveReportDecision(
   const now = clock();
   try {
     return await db.transaction(async (tx) => {
+      const txAccess = await authorizeReportWrite(tx, actorId, input.brandId, now);
+      if ("error" in txAccess) return { error: txAccess.error };
+      if (txAccess.ownerId !== ownerId) return { error: "NOT_FOUND" as const };
       const writer = new ReportDao(tx);
-      const current = await writer.findSnapshot(actorId, input.snapshotId);
+      const current = await writer.findSnapshot(ownerId, input.snapshotId);
       if (!current || current.brandId !== input.brandId
         || current.jsonSha256 !== snapshot.jsonSha256
         || current.htmlSha256 !== snapshot.htmlSha256
@@ -953,14 +985,14 @@ export async function saveReportDecision(
       await writer.insertDecision({
         id: randomUUID(),
         brandId: input.brandId,
-        ownerId: actorId,
+        ownerId,
         snapshotId: input.snapshotId,
         action: input.action,
         decidedBy: actorId,
         decidedAt: now,
         createdAt: now,
       });
-      const decisions = (await writer.listDecisions(actorId, input.brandId, [input.snapshotId])).map(presentDecision);
+      const decisions = (await writer.listDecisions(ownerId, input.brandId, [input.snapshotId])).map(presentDecision);
       if (!decisions.some((row) => row.action === input.action)) return { error: "NOT_FOUND" as const };
       return { decisions };
     });
@@ -979,6 +1011,6 @@ export async function saveSnapshotDecision(
   options: SnapshotStorageOptions = {},
 ) {
   const identity = await new ReportDao(db).snapshotIdentity(snapshotId);
-  if (!identity || identity.ownerId !== actorId) return { error: "NOT_FOUND" as const };
+  if (!identity) return { error: "NOT_FOUND" as const };
   return saveReportDecision(db, actorId, { brandId: identity.brandId, snapshotId, action }, clock, options);
 }

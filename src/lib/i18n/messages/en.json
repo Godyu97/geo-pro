@@ -2034,7 +2034,7 @@
     "loopYes": "yes",
     "loopNo": "no",
     "SESSION_REQUIRED": "Sign in to access retest and reports.",
-    "FORBIDDEN": "This request origin is not allowed.",
+    "FORBIDDEN": "This account cannot perform this report action, or the request origin is not allowed.",
     "NOT_FOUND": "Brand or report resource was not found.",
     "INVALID_INPUT": "Invalid input. Check and retry.",
     "WINDOW_NOT_DUE": "The observation window is not due yet; only progress is available.",

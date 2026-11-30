@@ -11,6 +11,7 @@ import type { ReportError, WindowSample } from "./contracts.ts";
 import { reportIntentSchema, reportTrackSchema } from "./contracts.ts";
 import { ReportDao } from "./dao.ts";
 import {
+  authorizeReportWrite,
   generateReport,
   readSnapshot,
   requestRetest,
@@ -145,10 +146,13 @@ async function windowIds(
 
 export async function requestSavedComparison(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: SavedComparisonInput,
   clock: Clock = () => new Date().toISOString().replace(/\.\d{3}Z$/, ".000Z"),
 ) {
+  const access = await authorizeReportWrite(db, actorId, input.brandId);
+  if ("error" in access) return { error: access.error as ReportError };
+  const ownerId = access.ownerId;
   const brand = await ownedBrand(db, ownerId, input.brandId);
   if (!brand) return { error: "NOT_FOUND" as ReportError };
   const dao = new ReportDao(db);
@@ -225,17 +229,20 @@ export async function requestSavedComparison(
 
 export async function requestSavedReminder(
   db: QueryConnection,
-  ownerId: string,
+  actorId: string,
   input: SavedReminderInput,
   clock?: Clock,
 ) {
+  const access = await authorizeReportWrite(db, actorId, input.brandId);
+  if ("error" in access) return { error: access.error as ReportError };
+  const ownerId = access.ownerId;
   const brand = await ownedBrand(db, ownerId, input.brandId);
   if (!brand) return { error: "NOT_FOUND" as ReportError };
   const publication = await publicationEffect(db, ownerId, input.brandId, input.publicationId);
   if ("error" in publication) return { error: publication.error };
   if (!publication.effectiveAt || !publication.publicationId) return { error: "LOOP_NOT_READY" as ReportError };
   if (!isTimeZone(input.timezone)) return { error: "INVALID_INPUT" as ReportError };
-  return requestRetest(db, ownerId, {
+  return requestRetest(db, actorId, {
     action: "request-retest",
     brandId: input.brandId,
     operationId: input.operationId,
@@ -263,11 +270,14 @@ async function brandName(db: QueryConnection, ownerId: string, brandId: string, 
 
 export async function generateSavedSnapshot(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: SavedGenerateInput,
   clock?: Clock,
   options: SnapshotStorageOptions = {},
 ) {
+  const access = await authorizeReportWrite(db, actorId, input.brandId);
+  if ("error" in access) return { error: access.error as ReportError };
+  const ownerId = access.ownerId;
   const brand = await ownedBrand(db, ownerId, input.brandId);
   if (!brand) return { error: "NOT_FOUND" as ReportError };
   const dao = new ReportDao(db);
@@ -282,7 +292,7 @@ export async function generateSavedSnapshot(
   const ids = await windowIds(db, ownerId, input.brandId, retest.track, retest.timezone, windows);
   if ("error" in ids) return { error: ids.error };
   const effectiveAt = z.iso.datetime({ precision: 3 }).safeParse(retest.effectiveAt).success ? retest.effectiveAt ?? undefined : undefined;
-  return generateReport(db, ownerId, {
+  return generateReport(db, actorId, {
     action: "generate-report",
     brandId: input.brandId,
     operationId: input.operationId,
@@ -306,11 +316,14 @@ export async function generateSavedSnapshot(
 
 export async function reviseSavedSnapshot(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: SavedReviseInput,
   clock?: Clock,
   options: SnapshotStorageOptions = {},
 ) {
+  const access = await authorizeReportWrite(db, actorId, input.brandId);
+  if ("error" in access) return { error: access.error as ReportError };
+  const ownerId = access.ownerId;
   const brand = await ownedBrand(db, ownerId, input.brandId);
   if (!brand) return { error: "NOT_FOUND" as ReportError };
   const dao = new ReportDao(db);
@@ -319,7 +332,7 @@ export async function reviseSavedSnapshot(
   if (current.status !== "created") return { error: "CONFLICT" as ReportError };
   const retest = await dao.findRetest(ownerId, current.retestId);
   if (!retest || retest.brandId !== input.brandId) return { error: "NOT_FOUND" as ReportError };
-  const opened = await readSnapshot(db, ownerId, current.id, options);
+  const opened = await readSnapshot(db, actorId, current.id, options);
   if ("error" in opened) return opened;
   let windows: SavedWindows;
   try {
@@ -329,7 +342,7 @@ export async function reviseSavedSnapshot(
   }
   const ids = await windowIds(db, ownerId, input.brandId, retest.track, current.timezone, windows);
   if ("error" in ids) return { error: ids.error };
-  return reviseReport(db, ownerId, {
+  return reviseReport(db, actorId, {
     action: "revise-report",
     brandId: input.brandId,
     operationId: input.operationId,

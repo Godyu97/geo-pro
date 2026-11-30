@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
-import { workspaceBrand } from "@/features/team-access/brand-scope";
+import { authorizeBrandActor, workspaceBrand } from "@/features/team-access/brand-scope";
 import { interventionsPath, observationsPath, retestHref } from "@/features/formal-retest/workspace";
 import { feedbackHref, leadsPath, qualityPath, suggestionsPath } from "@/features/business-feedback/workspace";
 import { brandIdSchema } from "@/features/brands/contracts";
@@ -370,7 +370,6 @@ export default async function ReportsListPage({
   const connection = getConnection();
   const requestedBrand = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
   const scope = await workspaceBrand(connection, session.user.id, requestedBrand, "read");
-  const brandId = scope?.brandId;
   const reportsHref = requestedBrand
     ? `/dashboard/reports?brandId=${encodeURIComponent(requestedBrand)}`
     : "/dashboard/reports";
@@ -385,7 +384,7 @@ export default async function ReportsListPage({
     </Button>
   );
 
-  if (!brandId) {
+  if (!scope) {
     return (
       <ReportCanvas
         title={t("title")}
@@ -396,6 +395,7 @@ export default async function ReportsListPage({
       />
     );
   }
+  const brandId = scope.brandId;
 
   let result: Awaited<ReturnType<typeof listReports>> | { error: ReportError };
   try {
@@ -407,7 +407,7 @@ export default async function ReportsListPage({
   let views = new Map<string, SnapshotView>();
   if (!("error" in result)) {
     try {
-      views = await snapshotViews(connection, session.user.id, result.snapshots);
+      views = await snapshotViews(connection, scope.ownerId, result.snapshots);
     } catch {
       console.error("reports-snapshot-read-failed", { brandId });
     }
@@ -438,29 +438,32 @@ export default async function ReportsListPage({
     );
   }
 
+  const [canWrite, canDownload] = await Promise.all([
+    authorizeBrandActor(connection, session.user.id, brandId, "write").then(Boolean),
+    authorizeBrandActor(connection, session.user.id, brandId, "download").then(Boolean),
+  ]);
   let publications: ReportPublicationOption[] = [];
-  try {
-    const dao = new ContentDao(connection);
-    const rows = await dao.listPublicationsForBrand(session.user.id, brandId, 20);
-    const requestedPublication = brandIdSchema.safeParse(params.publicationId);
-    if (requestedPublication.success && !rows.some((item) => item.id === requestedPublication.data)) {
-      const row = await dao.getPublication(session.user.id, requestedPublication.data);
-      if (row?.brandId === brandId) rows.unshift(row);
+  if (canWrite) {
+    try {
+      const dao = new ContentDao(connection);
+      const rows = await dao.listPublicationsForBrand(scope.ownerId, brandId, 20);
+      const requestedPublication = brandIdSchema.safeParse(params.publicationId);
+      if (requestedPublication.success && !rows.some((item) => item.id === requestedPublication.data)) {
+        const row = await dao.getPublication(scope.ownerId, requestedPublication.data);
+        if (row?.brandId === brandId) rows.unshift(row);
+      }
+      publications = rows.map((item) => ({ id: item.id, status: item.status, effectiveAt: item.effectiveAt }));
+    } catch {
+      console.error("reports-publication-read-failed", { brandId });
     }
-    publications = rows.map((item) => ({ id: item.id, status: item.status, effectiveAt: item.effectiveAt }));
-  } catch {
-    console.error("reports-publication-read-failed", { brandId });
   }
   const publicationId = publications.find((item) => item.id === params.publicationId)?.id;
-  const ownerView = scope?.role === "owner";
   let decisionRows: ReportDecisionView[] = [];
-  if (ownerView) {
-    try {
-      const listed = await listBrandDecisions(connection, session.user.id, brandId, result.snapshots.map((item) => item.id));
-      if (!("error" in listed)) decisionRows = listed.decisions;
-    } catch {
-      console.error("report-decision-read-failed", { brandId });
-    }
+  try {
+    const listed = await listBrandDecisions(connection, session.user.id, brandId, result.snapshots.map((item) => item.id));
+    if (!("error" in listed)) decisionRows = listed.decisions;
+  } catch {
+    console.error("report-decision-read-failed", { brandId });
   }
   const decisionsBySnapshot = new Map<string, ReportDecisionView[]>();
   for (const row of decisionRows) {
@@ -476,15 +479,17 @@ export default async function ReportsListPage({
     : next.kind === "history"
       ? "snapshotTaskHistory"
       : "snapshotTaskEmpty";
-  const primary = next.snapshot ? (
-    <Button asChild className={actionClass}>
-      <a href={`/api/reports/snapshots/${next.snapshot.id}?format=json`}>{t("downloadCurrentJson")}</a>
-    </Button>
-  ) : (
-    <Button asChild className={actionClass}>
-      <Link href={observationsHref} prefetch={false}>{t("openObservations")}</Link>
-    </Button>
-  );
+  const primary = next.snapshot
+    ? (canDownload ? (
+      <Button asChild className={actionClass}>
+        <a href={`/api/reports/snapshots/${next.snapshot.id}?format=json`}>{t("downloadCurrentJson")}</a>
+      </Button>
+    ) : null)
+    : (
+      <Button asChild className={actionClass}>
+        <Link href={observationsHref} prefetch={false}>{t("openObservations")}</Link>
+      </Button>
+    );
 
   return (
     <ReportCanvas
@@ -499,16 +504,23 @@ export default async function ReportsListPage({
       relatedLabel={t("relatedEntries")}
       related={relatedLinks(t, brandId).filter((item) => next.snapshot || item.href !== observationsHref)}
     >
-      <ReportEntryPanel
-        key={publicationId ?? brandId}
-        brandId={brandId}
-        publications={publications}
-        publicationId={publicationId}
-        error={actionError ? t(actionError) : null}
-        downgraded={params.notice === "diagnostic-downgrade"}
-        t={t}
-      />
-      {mockLane && (
+      {canWrite ? (
+        <ReportEntryPanel
+          key={publicationId ?? brandId}
+          brandId={brandId}
+          publications={publications}
+          publicationId={publicationId}
+          error={actionError ? t(actionError) : null}
+          downgraded={params.notice === "diagnostic-downgrade"}
+          t={t}
+        />
+      ) : (
+        <>
+          {actionError ? <p role="alert" className="break-words text-sm leading-6">{t(actionError)}</p> : null}
+          {params.notice === "diagnostic-downgrade" ? <p role="status" className="break-words text-sm leading-6">{t("downgradeNotice")}</p> : null}
+        </>
+      )}
+      {mockLane && canWrite && (
         <div className="space-y-2">
           <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("mockRetestNote")}</p>
           <ApplyMockRetestButton
@@ -531,7 +543,7 @@ export default async function ReportsListPage({
               <li key={item.id} className={itemClass}>
                 <p className="break-words font-medium">{item.kind} · {item.status} · {item.intent}</p>
                 <p className="mt-1 break-all text-muted-foreground">{item.id}</p>
-                {readSavedWindows(item.comparisonJson) && !openRetests.has(item.id)
+                {canWrite && readSavedWindows(item.comparisonJson) && !openRetests.has(item.id)
                   && (item.status === "completed" || item.status === "inconclusive") ? (
                   <form action={generateSavedSnapshotAction} className="mt-3">
                     <input type="hidden" name="brandId" value={brandId} />
@@ -592,12 +604,12 @@ export default async function ReportsListPage({
                 <SnapshotReading id={item.id} brandId={brandId} view={views.get(item.id)} locale={locale} t={t} />
                 <SnapshotDecision
                   rows={decisionsBySnapshot.get(item.id) ?? []}
-                  canSave={Boolean(ownerView && views.get(item.id)?.comparisons)}
+                  canSave={Boolean(canWrite && views.get(item.id)?.comparisons)}
                   brandId={brandId}
                   snapshotId={item.id}
                   t={t}
                 />
-                {item.status === "created" && views.get(item.id)?.comparisons ? (
+                {canWrite && item.status === "created" && views.get(item.id)?.comparisons ? (
                   <form action={reviseSavedSnapshotAction} className="mt-3">
                     <input type="hidden" name="brandId" value={brandId} />
                     <input type="hidden" name="snapshotId" value={item.id} />
@@ -610,14 +622,16 @@ export default async function ReportsListPage({
                   unavailable={t("costUnavailable")}
                   absent={t("costAbsent")}
                 />
-                <p className="mt-3 flex flex-wrap gap-3">
-                  <Link href={`/api/reports/snapshots/${item.id}?format=json`} prefetch={false} className="underline underline-offset-4">
-                    {t("downloadJson")}
-                  </Link>
-                  <Link href={`/api/reports/snapshots/${item.id}?format=html`} prefetch={false} className="underline underline-offset-4">
-                    {t("downloadHtml")}
-                  </Link>
-                </p>
+                {canDownload ? (
+                  <p className="mt-3 flex flex-wrap gap-3">
+                    <Link href={`/api/reports/snapshots/${item.id}?format=json`} prefetch={false} className="underline underline-offset-4">
+                      {t("downloadJson")}
+                    </Link>
+                    <Link href={`/api/reports/snapshots/${item.id}?format=html`} prefetch={false} className="underline underline-offset-4">
+                      {t("downloadHtml")}
+                    </Link>
+                  </p>
+                ) : null}
               </li>
             ))}
           </ul>
