@@ -1,12 +1,14 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { loginPath } from "@/lib/auth/return-to";
 import { useLocale } from "@/lib/i18n/client";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
+import { createOperationId } from "@/lib/operation-id";
 import {
   createExplorationSchema,
   explorationErrors,
@@ -32,11 +34,13 @@ function noticeFrom(payload: unknown, t: Translator) {
   return isExplorationError(error.code) ? t(error.code) : t("SERVICE_UNAVAILABLE");
 }
 
-export function ExplorationsPanel({ brands, observations, labels, selectedBrandId, idle, messages }: {
-  brands: { id: string }[];
+export function ExplorationsPanel({ brands, observations, labels, selectedBrandId, canCreate, blocked, idle, messages }: {
+  brands: { id: string; canWrite: boolean }[];
   observations: ExplorationObservationView[];
   labels: { brandId: string; name: string }[];
   selectedBrandId: string;
+  canCreate: boolean;
+  blocked: boolean;
   idle: boolean;
   messages: Copy;
 }) {
@@ -44,13 +48,39 @@ export function ExplorationsPanel({ brands, observations, labels, selectedBrandI
   const t = createTranslator(locale, messages);
   const labelFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
   const when = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+  const writableBrands = brands.filter((brand) => brand.canWrite);
+
+  if (blocked) return null;
 
   return (
     <div className="space-y-6">
-      {brands.length === 0 ? <p className="rounded-xl border border-dashed bg-card p-4 text-sm leading-6 text-muted-foreground">{t("noBrands")}</p> : (
-        <CreateForm brands={brands} labelFor={labelFor} selectedBrandId={selectedBrandId} t={t} />
+      {brands.length === 0 && !selectedBrandId ? (
+        <p className="rounded-xl border border-dashed bg-card p-4 text-sm leading-6 text-muted-foreground">{t("noBrands")}</p>
+      ) : canCreate ? (
+        <CreateForm key={selectedBrandId || "default"} brands={writableBrands} labelFor={labelFor} selectedBrandId={selectedBrandId} t={t} />
+      ) : (
+        <p role="status" className="rounded-xl border border-dashed bg-card p-4 text-sm leading-6 text-muted-foreground">{t("readOnly")}</p>
       )}
-      {idle && brands.length > 0 ? <p className="text-sm leading-6 text-muted-foreground">{t("pickBrand")}</p> : null}
+      {idle && brands.length > 0 ? (
+        <div className="space-y-2">
+          <p className="text-sm leading-6 text-muted-foreground">{t("pickBrand")}</p>
+          {!canCreate && (
+            <ul className="flex flex-wrap gap-2">
+              {brands.map((brand) => (
+                <li key={brand.id}>
+                  <Link
+                    href={`${returnPath}?brandId=${brand.id}`}
+                    prefetch={false}
+                    className="inline-flex min-h-10 items-center rounded-lg border bg-card px-3 py-2 text-sm leading-5 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                  >
+                    {labelFor(brand.id)}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : null}
       {selectedBrandId && observations.length === 0 ? <p className="text-sm leading-6 text-muted-foreground">{t("empty")}</p> : null}
       {observations.length > 0 ? (
         <ul id="exploration-observations" tabIndex={-1} aria-label={t("viewObservations")}
@@ -88,7 +118,7 @@ function CreateForm({ brands, labelFor, selectedBrandId, t }: {
     const form = event.currentTarget;
     const data = new FormData(form);
     const parsed = createExplorationSchema.safeParse({
-      operationId: crypto.randomUUID(),
+      operationId: createOperationId(),
       brandId: String(data.get("brandId") ?? ""),
       questionText: String(data.get("questionText") ?? ""),
       answerText: String(data.get("answerText") ?? ""),

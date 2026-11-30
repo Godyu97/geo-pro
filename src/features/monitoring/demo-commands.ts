@@ -2,7 +2,6 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
-import { BrandDao } from "../brands/dao.ts";
 import {
   type CreateDemoObservationInput,
   type DemoError,
@@ -10,6 +9,11 @@ import {
   type DemoObservationView,
 } from "./demo-contracts.ts";
 import { DemoObservationDao, type DemoRecord } from "./demo-dao.ts";
+import {
+  authorizeObservationRead,
+  listAccessibleObservationBrands,
+  lockObservationWrite,
+} from "./observation-access.ts";
 
 type Clock = () => string;
 
@@ -36,16 +40,23 @@ function toView(row: {
   };
 }
 
-export async function listDemoBrands(db: QueryConnection, ownerId: string) {
-  return new DemoObservationDao(db).activeBrandIds(ownerId);
+export async function listDemoBrands(
+  db: QueryConnection,
+  actorId: string,
+  now = systemClock(),
+) {
+  return listAccessibleObservationBrands(db, actorId, now);
 }
 
 export async function listDemoObservations(
   db: QueryConnection,
-  ownerId: string,
+  actorId: string,
   brandId: string,
+  now = systemClock(),
 ): Promise<DemoObservationList | { error: DemoError }> {
-  const rows = await new DemoObservationDao(db).listForOwner(ownerId, brandId);
+  const scope = await authorizeObservationRead(db, actorId, brandId, now);
+  if (!scope) return failed("NOT_FOUND");
+  const rows = await new DemoObservationDao(db).listForOwner(scope.ownerId, brandId);
   if (rows.length === 0) return failed("NOT_FOUND");
   return {
     is_demo: true,
@@ -72,7 +83,7 @@ type DemoWriteInput = CreateDemoObservationInput & {
 
 export async function recordDemoObservation(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: DemoWriteInput,
   clock: Clock = systemClock,
 ): Promise<{ observation: DemoObservationView } | { error: DemoError }> {
@@ -80,13 +91,13 @@ export async function recordDemoObservation(
   if (input.copyToAnswerObservation === true || input.copyToRetest === true || input.copyToReport === true) {
     return failed("COPY_REJECTED");
   }
+  const now = clock();
   return db.transaction(async (tx) => {
-    const brands = new BrandDao(tx);
-    if (!await brands.lockOwner(ownerId)) return failed("NOT_FOUND");
-    const owned = await brands.owned(ownerId, input.brandId);
-    if (!owned || owned.status !== "active") return failed("NOT_FOUND");
+    const access = await lockObservationWrite(tx, actorId, input.brandId, now);
+    if ("error" in access) return failed(access.error);
+    const { ownerId } = access;
     const dao = new DemoObservationDao(tx);
-    const existing = await dao.byOperation(ownerId, input.operationId);
+    const existing = await dao.byOperation(ownerId, input.brandId, input.operationId);
     if (existing) {
       const same = sameDemo(existing, input);
       if (!same) return failed("OPERATION_CONFLICT");

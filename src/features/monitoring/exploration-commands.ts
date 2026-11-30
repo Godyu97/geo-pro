@@ -2,7 +2,6 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
-import { BrandDao } from "../brands/dao.ts";
 import {
   explorationExclusionReason,
   type CreateExplorationInput,
@@ -11,6 +10,11 @@ import {
   type ExplorationObservationView,
 } from "./exploration-contracts.ts";
 import { ExplorationDao, type ExplorationRecord } from "./exploration-dao.ts";
+import {
+  authorizeObservationRead,
+  listAccessibleObservationBrands,
+  lockObservationWrite,
+} from "./observation-access.ts";
 
 type Clock = () => string;
 
@@ -39,16 +43,23 @@ function toView(row: {
   };
 }
 
-export async function listExplorationBrands(db: QueryConnection, ownerId: string) {
-  return new ExplorationDao(db).activeBrandIds(ownerId);
+export async function listExplorationBrands(
+  db: QueryConnection,
+  actorId: string,
+  now = systemClock(),
+) {
+  return listAccessibleObservationBrands(db, actorId, now);
 }
 
 export async function listExplorationObservations(
   db: QueryConnection,
-  ownerId: string,
+  actorId: string,
   brandId: string,
+  now = systemClock(),
 ): Promise<ExplorationList | { error: ExplorationError }> {
-  const rows = await new ExplorationDao(db).listForOwner(ownerId, brandId);
+  const scope = await authorizeObservationRead(db, actorId, brandId, now);
+  if (!scope) return failed("NOT_FOUND");
+  const rows = await new ExplorationDao(db).listForOwner(scope.ownerId, brandId);
   if (rows.length === 0) return failed("NOT_FOUND");
   return {
     observations: rows.flatMap((row) => {
@@ -69,20 +80,20 @@ export async function listExplorationObservations(
 
 export async function recordExplorationObservation(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: CreateExplorationInput & { copyToAnswerObservation?: boolean },
   clock: Clock = systemClock,
 ): Promise<{ observation: ExplorationObservationView } | { error: ExplorationError }> {
   // The same diagnostic text is refused before any write, including answer_observation.
   if (input.copyToAnswerObservation === true) return failed("NATURAL_COPY_REJECTED");
   if (input.exclusionReason !== explorationExclusionReason) return failed("INVALID_INPUT");
+  const now = clock();
   return db.transaction(async (tx) => {
-    const brands = new BrandDao(tx);
-    if (!await brands.lockOwner(ownerId)) return failed("NOT_FOUND");
-    const owned = await brands.owned(ownerId, input.brandId);
-    if (!owned || owned.status !== "active") return failed("NOT_FOUND");
+    const access = await lockObservationWrite(tx, actorId, input.brandId, now);
+    if ("error" in access) return failed(access.error);
+    const { ownerId } = access;
     const dao = new ExplorationDao(tx);
-    const existing = await dao.byOperation(ownerId, input.operationId);
+    const existing = await dao.byOperation(ownerId, input.brandId, input.operationId);
     if (existing) {
       const same = existing.brandId === input.brandId
         && existing.questionText === input.questionText

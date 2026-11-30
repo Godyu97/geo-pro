@@ -414,7 +414,7 @@ ${sharesRead}`));
 
 const demoPage = path.join(fixture, "src/features/monitoring/demo-page.tsx");
 const demoSource = await readFile(demoPage, "utf8");
-const demoRead = "    const [currentBrand] = await listDemoBrands(connection, user.id);";
+const demoRead = "    const defaultBrand = await workspaceBrand(connection, user.id, undefined, \"read\");";
 assert.ok(demoSource.includes(demoRead));
 await writeFile(demoPage, demoSource.replace(demoRead, `    const probe = (await (await import("next/headers")).cookies()).get("geo-demo-read")?.value;
     if (probe === "slow-unavailable") {

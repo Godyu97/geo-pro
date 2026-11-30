@@ -8,6 +8,7 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import { submitManualEvidence } from "../../src/features/evidence/commands.ts";
 import { readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
 import {
+  listDemoBrands,
   listDemoObservations,
   recordDemoObservation,
 } from "../../src/features/monitoring/demo-commands.ts";
@@ -16,6 +17,7 @@ import {
   demoErrors,
 } from "../../src/features/monitoring/demo-contracts.ts";
 import { DemoObservationDao, demosForOwnerQuery } from "../../src/features/monitoring/demo-dao.ts";
+import { grantBrandMember, revokeBrandGrant } from "../../src/features/team-access/commands.ts";
 import { loadSnapshotComparisons } from "../../src/features/reports/snapshot-comparisons.ts";
 import { saveComparisonFixture } from "../reports/saved-observations.mjs";
 import { buildSnapshotDocument } from "../../src/features/reports/snapshot.ts";
@@ -354,6 +356,66 @@ for (const kind of ["sqlite", "postgresql"]) {
       ) VALUES (?, ?, ?, 'q', 'a', 0, ?, ?)`,
       [randomUUID(), ddlBrand, ddlOwner, randomUUID(), time]),
       /CHECK|check constraint/i,
+    );
+
+    const [member, readOnly] = await Promise.all([account(db), account(db)]);
+    const memberGrant = await grantBrandMember(db, owner, { userId: member, brandId: brand, role: "member" }, time);
+    assert.ok(memberGrant.grant);
+    const readOnlyGrant = await grantBrandMember(db, owner, { userId: readOnly, brandId: brand, role: "read_only" }, time);
+    assert.ok(readOnlyGrant.grant);
+
+    assert.deepEqual(await listDemoBrands(db, member, time), [{ id: brand, canWrite: true, role: "member" }]);
+    assert.deepEqual(await listDemoBrands(db, readOnly, time), [{ id: brand, canWrite: false, role: "read_only" }]);
+    assert.deepEqual(await listDemoBrands(db, outsider, time), [{ id: otherBrand, canWrite: true, role: "owner" }]);
+
+    assert.equal(
+      (await recordDemoObservation(db, readOnly, demoInput(brand, randomUUID(), "只读演示写入拦截"), clock)).error,
+      "FORBIDDEN",
+    );
+    assert.equal(
+      (await recordDemoObservation(db, outsider, demoInput(brand, randomUUID(), "组外演示写入拦截"), clock)).error,
+      "NOT_FOUND",
+    );
+
+    const memberOp = randomUUID();
+    const memberSaved = await recordDemoObservation(db, member, demoInput(brand, memberOp, "成员演示观察"), clock);
+    assert.equal(memberSaved.error, undefined);
+    assert.equal(memberSaved.observation.is_demo, true);
+    const storedMemberRow = await new DemoObservationDao(db).rowForOwner(owner, memberSaved.observation.id);
+    assert.equal(storedMemberRow?.ownerId, owner);
+    assert.equal(await countBy(db, "answer_observation", "brand_id", brand), answersBefore);
+    assert.equal(await countBy(db, "report_snapshot", "brand_id", brand), snapshotsBefore);
+    assert.equal(await countBy(db, "report_retest", "brand_id", brand), retestsBefore);
+
+    const memberReplay = await recordDemoObservation(db, member, demoInput(brand, memberOp, "成员演示观察"), clock);
+    assert.equal(memberReplay.observation.id, memberSaved.observation.id);
+
+    const ownerRead = await listDemoObservations(db, owner, brand, time);
+    assert.equal(ownerRead.is_demo, true);
+    assert.equal(ownerRead.observations.some((item) => item.id === memberSaved.observation.id), true);
+    const readOnlyRead = await listDemoObservations(db, readOnly, brand, time);
+    assert.equal(readOnlyRead.is_demo, true);
+    assert.equal(readOnlyRead.observations.some((item) => item.id === memberSaved.observation.id), true);
+
+    assert.ok((await revokeBrandGrant(db, owner, memberGrant.grant.id, time)).grant);
+    assert.equal((await listDemoObservations(db, member, brand, time)).error, "NOT_FOUND");
+    assert.equal(
+      (await recordDemoObservation(db, member, demoInput(brand, randomUUID(), "撤权后演示写入"), clock)).error,
+      "NOT_FOUND",
+    );
+    assert.deepEqual(await listDemoBrands(db, member, time), []);
+
+    await queryWithParameters(db, `UPDATE brand SET status = 'archived' WHERE id = ?`, [brand]);
+    assert.equal((await listDemoObservations(db, readOnly, brand, time)).error, "NOT_FOUND");
+    assert.equal(
+      (await recordDemoObservation(db, readOnly, demoInput(brand, randomUUID(), "归档后只读演示写入"), clock)).error,
+      "NOT_FOUND",
+    );
+    const ownerArchivedRead = await listDemoObservations(db, owner, brand, time);
+    assert.equal(ownerArchivedRead.observations.some((item) => item.id === memberSaved.observation.id), true);
+    assert.equal(
+      (await recordDemoObservation(db, owner, demoInput(brand, randomUUID(), "归档后负责人演示写入"), clock)).error,
+      "NOT_FOUND",
     );
   });
 }

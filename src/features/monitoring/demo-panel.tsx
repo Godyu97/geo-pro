@@ -8,6 +8,7 @@ import { loginPath } from "@/lib/auth/return-to";
 import { useLocale } from "@/lib/i18n/client";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
+import { createOperationId } from "@/lib/operation-id";
 import {
   createDemoObservationSchema,
   demoErrors,
@@ -50,7 +51,7 @@ export function DemoObservationForm({ brandId, brandName, messages }: { brandId:
     const previous = attempt.current;
     const operationId = previous?.questionText === questionText && previous.answerText === answerText
       ? previous.operationId
-      : crypto.randomUUID();
+      : createOperationId();
     const parsed = createDemoObservationSchema.safeParse({ operationId, brandId, questionText, answerText });
     if (!parsed.success) {
       const field = parsed.error.issues[0]?.path[0];

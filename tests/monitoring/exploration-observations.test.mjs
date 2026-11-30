@@ -8,6 +8,7 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import { submitManualEvidence } from "../../src/features/evidence/commands.ts";
 import { readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
 import {
+  listExplorationBrands,
   listExplorationObservations,
   recordExplorationObservation,
 } from "../../src/features/monitoring/exploration-commands.ts";
@@ -16,6 +17,7 @@ import {
   explorationErrors,
 } from "../../src/features/monitoring/exploration-contracts.ts";
 import { ExplorationDao, explorationsForOwnerQuery } from "../../src/features/monitoring/exploration-dao.ts";
+import { grantBrandMember, revokeBrandGrant } from "../../src/features/team-access/commands.ts";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
@@ -321,6 +323,75 @@ for (const kind of ["sqlite", "postgresql"]) {
       ) VALUES (?, ?, ?, 'q', 'a', 'custom_pipeline', 0, ?, ?)`,
       [randomUUID(), ddlBrand, ddlOwner, randomUUID(), time]),
       /CHECK|check constraint/i,
+    );
+
+    const [member, readOnly] = await Promise.all([account(db), account(db)]);
+    const memberGrant = await grantBrandMember(db, owner, { userId: member, brandId: brand, role: "member" }, time);
+    assert.ok(memberGrant.grant);
+    const readOnlyGrant = await grantBrandMember(db, owner, { userId: readOnly, brandId: brand, role: "read_only" }, time);
+    assert.ok(readOnlyGrant.grant);
+
+    const memberBrands = await listExplorationBrands(db, member, time);
+    assert.deepEqual(memberBrands, [{ id: brand, canWrite: true, role: "member" }]);
+    const readOnlyBrands = await listExplorationBrands(db, readOnly, time);
+    assert.deepEqual(readOnlyBrands, [{ id: brand, canWrite: false, role: "read_only" }]);
+    assert.deepEqual(await listExplorationBrands(db, outsider, time), [{ id: otherBrand, canWrite: true, role: "owner" }]);
+
+    assert.equal(
+      (await recordExplorationObservation(db, readOnly, explorationInput(brand, randomUUID(), "只读写入拦截"), clock)).error,
+      "FORBIDDEN",
+    );
+    assert.equal(
+      (await recordExplorationObservation(db, outsider, explorationInput(brand, randomUUID(), "组外写入拦截"), clock)).error,
+      "NOT_FOUND",
+    );
+
+    const memberOp = randomUUID();
+    const memberSaved = await recordExplorationObservation(db, member, explorationInput(brand, memberOp, "成员探索观察"), clock);
+    assert.equal(memberSaved.error, undefined);
+    assert.equal(memberSaved.observation.excludedFromNatural, true);
+    const storedMemberRow = await new ExplorationDao(db).rowForOwner(owner, memberSaved.observation.id);
+    assert.equal(storedMemberRow?.ownerId, owner);
+    assert.equal(await countBy(db, "answer_observation", "brand_id", brand), answersBefore);
+    assert.equal(await countBy(db, "monitoring_slot", "brand_id", brand), slotsBefore);
+    assert.equal(await countBy(db, "quota_reservation", "brand_id", brand), quotaBefore);
+
+    const memberReplay = await recordExplorationObservation(db, member, explorationInput(brand, memberOp, "成员探索观察"), clock);
+    assert.equal(memberReplay.observation.id, memberSaved.observation.id);
+
+    const ownerRead = await listExplorationObservations(db, owner, brand, time);
+    assert.equal(ownerRead.observations.some((item) => item.id === memberSaved.observation.id), true);
+    const readOnlyRead = await listExplorationObservations(db, readOnly, brand, time);
+    assert.equal(readOnlyRead.observations.some((item) => item.id === memberSaved.observation.id), true);
+
+    assert.ok((await revokeBrandGrant(db, owner, memberGrant.grant.id, time)).grant);
+    assert.equal((await listExplorationObservations(db, member, brand, time)).error, "NOT_FOUND");
+    assert.equal(
+      (await recordExplorationObservation(db, member, explorationInput(brand, randomUUID(), "撤权后写入"), clock)).error,
+      "NOT_FOUND",
+    );
+    assert.deepEqual(await listExplorationBrands(db, member, time), []);
+
+    const expiredGrant = await grantBrandMember(db, owner, {
+      userId: member,
+      brandId: brand,
+      role: "member",
+      expiresAt: "2026-11-23T09:00:00.000Z",
+    }, time);
+    assert.ok(expiredGrant.grant);
+    const afterExpiry = "2026-11-23T09:00:00.000Z";
+    assert.equal((await listExplorationObservations(db, member, brand, afterExpiry)).error, "NOT_FOUND");
+    assert.equal(
+      (await recordExplorationObservation(db, member, explorationInput(brand, randomUUID(), "过期后写入"), () => afterExpiry)).error,
+      "NOT_FOUND",
+    );
+
+    const frozenAt = "2026-11-23T10:00:00.000Z";
+    await queryWithParameters(db, `UPDATE brand SET frozen_at = ?, restore_until = ? WHERE id = ?`, [frozenAt, "2026-12-23T10:00:00.000Z", brand]);
+    assert.equal((await listExplorationObservations(db, readOnly, brand, time)).error, "NOT_FOUND");
+    assert.equal(
+      (await recordExplorationObservation(db, owner, explorationInput(brand, randomUUID(), "冻结后写入"), clock)).error,
+      "NOT_FOUND",
     );
   });
 }

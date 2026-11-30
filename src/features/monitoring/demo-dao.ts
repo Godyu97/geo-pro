@@ -69,30 +69,18 @@ export class DemoObservationDao {
     this.db = db;
   }
 
-  async activeBrandIds(ownerId: string) {
-    const rows = await queryWithParameters(
-      this.db,
-      `SELECT id FROM brand
-        WHERE owner_id = ? AND status = 'active' AND frozen_at IS NULL
-        ORDER BY created_at ASC, id ASC
-        LIMIT ?`,
-      [ownerId, 20],
-    );
-    return z.array(z.object({ id: brandIdSchema })).parse(rows);
-  }
-
   async listForOwner(ownerId: string, brandId: string) {
     const query = demosForOwnerQuery(ownerId, brandId);
     return z.array(joinedRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
-  async byOperation(ownerId: string, operationId: string) {
+  async byOperation(ownerId: string, brandId: string, operationId: string) {
     const rows = await queryWithParameters(
       this.db,
       `SELECT ${demoColumns} FROM demo_observation
-        WHERE owner_id = ? AND operation_id = ?
+        WHERE owner_id = ? AND brand_id = ? AND operation_id = ?
         LIMIT 1`,
-      [ownerId, operationId],
+      [ownerId, brandId, operationId],
     );
     return z.array(demoRow).parse(rows)[0] ?? null;
   }

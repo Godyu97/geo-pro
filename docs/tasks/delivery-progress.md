@@ -48,6 +48,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-11-30，双人审核策略 `/dashboard/settings/approval-policy` 及 `/api/settings/approval-policy` 已接入组内品牌授权与 `?brandId=...` 上下文，并在 `/dashboard/settings/team` 增加同组品牌入口。同品牌有效 `owner`（含组内提升负责人）可从同组有效成员中选择并保存职责，拒绝授予非本品牌同组有效成员；`member` 与 `read_only` 可只读查看策略及职责并拒绝写请求（`403`），`outsider` 不可访问或写入（`404`）。开发环境已用持久账号完成操作、刷新回读与权限边界实测。见 [#211 双人审核策略授权](M1-211-approval-policy-authorization.md)。
 
+2026-11-30，探索观察（`/dashboard/monitoring/explorations`、`/api/monitoring/explorations`）与演示空间（`/dashboard/monitoring/demo`、`/api/monitoring/demo-observations`、`/api/monitoring/demo`）已接入 `authorizeBrandActor` / `workspaceBrand` 与事务加锁重验，并将浏览器操作号替换为非安全 HTTP 兼容的 `createOperationId()`。开发环境已实测持久 `member` 从 `/dashboard/monitoring/overview?brandId=674a4755` 分别进入探索观察与演示空间保存记录并由 `owner` 回读，写入保持品牌原 `ownerId` 归属且不写自然样本或报告；`read_only` 仅可查看并拒绝写入（`403`），`outsider` 返回 `404`。见 [#212 探索观察与演示空间授权](M1-212-observation-authorization.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

@@ -5,12 +5,15 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope.ts";
 import { loadOwnedLabels } from "../team-access/commands.ts";
-import { listDemoBrands, listDemoObservations } from "./demo-commands.ts";
+import { brandDutyAllows } from "../team-access/rules.ts";
+import { listDemoObservations } from "./demo-commands.ts";
 import type { DemoObservationView } from "./demo-contracts.ts";
 import { DemoObservationForm } from "./demo-panel";
 
 const demoPath = "/dashboard/monitoring/demo";
+const overviewPath = "/dashboard/monitoring/overview";
 const actionClass = "h-auto min-h-10 max-w-full py-2 whitespace-normal";
 
 export async function generateMetadata() {
@@ -34,16 +37,31 @@ export default async function DemoObservationsPage({
   let brandName = "";
   let observations: DemoObservationView[] = [];
   let selectedBrandId = "";
+  let canRegister = false;
+  let isReadOnly = false;
   try {
     const connection = getConnection();
-    const [currentBrand] = await listDemoBrands(connection, user.id);
-    currentBrandId = currentBrand?.id ?? "";
+    const defaultBrand = await workspaceBrand(connection, user.id, undefined, "read");
+    currentBrandId = defaultBrand?.brandId ?? "";
     if (!notice) {
-      selectedBrandId = parsedBrand.success ? parsedBrand.data : currentBrandId;
-      if (selectedBrandId) {
+      const selectedScope = parsedBrand.success
+        ? await authorizeBrandActor(connection, user.id, parsedBrand.data, "read")
+        : defaultBrand;
+      if (parsedBrand.success && !selectedScope) {
+        notice = "NOT_FOUND";
+      } else if (selectedScope) {
+        selectedBrandId = selectedScope.brandId;
         const listed = await listDemoObservations(connection, user.id, selectedBrandId);
-        if ("error" in listed) notice = listed.error === "NOT_FOUND" ? "NOT_FOUND" : "SERVICE_UNAVAILABLE";
-        else observations = listed.observations;
+        if ("error" in listed) {
+          notice = listed.error === "NOT_FOUND" ? "NOT_FOUND" : "SERVICE_UNAVAILABLE";
+        } else {
+          observations = listed.observations;
+          const writeScope = brandDutyAllows(selectedScope.role, "write")
+            ? await authorizeBrandActor(connection, user.id, selectedBrandId, "write")
+            : null;
+          canRegister = writeScope !== null;
+          isReadOnly = selectedScope.role === "read_only";
+        }
       }
     }
     if (!notice && selectedBrandId) {
@@ -58,7 +76,8 @@ export default async function DemoObservationsPage({
   const unavailable = notice === "SERVICE_UNAVAILABLE";
   const hasSelection = !notice && Boolean(selectedBrandId);
   const hasHistory = hasSelection && observations.length > 0;
-  const canRegister = hasSelection && selectedBrandId === currentBrandId;
+  const showCurrentBrand = !canRegister && Boolean(currentBrandId) && currentBrandId !== selectedBrandId;
+  const backHref = hasSelection ? `${overviewPath}?brandId=${encodeURIComponent(selectedBrandId)}` : overviewPath;
   const when = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
   return (
@@ -88,7 +107,7 @@ export default async function DemoObservationsPage({
                   <a href="#demo-observation-question">{t("startRegistration")}</a>
                 </Button>
               )}
-              {!canRegister && currentBrandId && (
+              {showCurrentBrand && (
                 <Button asChild variant={hasHistory ? "outline" : "default"} className={actionClass}>
                   <Link href={`${demoPath}?brandId=${currentBrandId}`} prefetch={false}>{t("viewCurrentBrand")}</Link>
                 </Button>
@@ -100,14 +119,17 @@ export default async function DemoObservationsPage({
               )}
             </>
           )}
-          <Button asChild variant="ghost" className={actionClass}>
-            <Link href="/dashboard/monitoring/overview" prefetch={false}>{t("backMonitoring")}</Link>
+          <Button asChild variant={hasHistory || canRegister || showCurrentBrand || !currentBrandId ? "ghost" : "outline"} className={actionClass}>
+            <Link href={backHref} prefetch={false}>{t("backMonitoring")}</Link>
           </Button>
         </div>
       </header>
 
       {!unavailable && !hasSelection && !currentBrandId && (
         <p className="rounded-xl border border-dashed bg-card p-4 text-sm text-muted-foreground">{t("noBrands")}</p>
+      )}
+      {!unavailable && hasSelection && !canRegister && isReadOnly && (
+        <p role="status" className="rounded-xl border bg-card px-4 py-3 text-sm leading-6 text-muted-foreground">{t("readOnly")}</p>
       )}
       {canRegister && (
         <DemoObservationForm key={selectedBrandId} brandId={selectedBrandId} brandName={brandName} messages={getMessages(locale).demoObservations} />
