@@ -263,6 +263,15 @@ export function TeamPanel({ view, messages }: {
                 <p className="text-xs text-muted-foreground">
                   {t("allowedActions")}: {actionLabels(brand.actions).join(" · ")}
                 </p>
+                <div>
+                  <Link
+                    href={`/dashboard/settings/approval-policy?brandId=${encodeURIComponent(brand.brandId)}`}
+                    prefetch={false}
+                    className="text-xs underline underline-offset-4"
+                  >
+                    {t("openApprovalPolicy")}
+                  </Link>
+                </div>
               </li>
             ))}
           </ul>

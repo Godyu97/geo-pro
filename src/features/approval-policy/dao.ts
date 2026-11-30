@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { teamRoles } from "../team-access/contracts.ts";
 import { approvalBrandLimit, approvalDutyLimit, type ApprovalAttemptReason, type ApprovalKind } from "./contracts.ts";
 
 const flag = z.union([z.literal(0), z.literal(1)]);
@@ -46,9 +47,18 @@ const approvalHitRow = z.object({
   contentFingerprint: z.string().min(1),
 });
 
+const eligibleMemberRow = z.object({
+  brandId: brandIdSchema,
+  userId: z.string().min(1).max(128),
+  name: z.string(),
+  email: z.string(),
+  role: z.enum(teamRoles),
+});
+
 export type ApprovalPolicyRecord = z.infer<typeof policyRow>;
 export type ApprovalDutyRecord = z.infer<typeof dutyRow>;
 export type ApprovalContentGate = z.infer<typeof contentGateRow>;
+export type EligibleBrandMemberRecord = z.infer<typeof eligibleMemberRow>;
 
 const contentColumns = `id, owner_id AS "ownerId", status, title, body_markdown AS "bodyMarkdown",
   claims_json AS "claimsJson", target_channel AS "targetChannel",
@@ -80,6 +90,48 @@ export function attemptsByVersionQuery(brandId: string, versionId: string) {
       ORDER BY created_at, id
       LIMIT ?`,
     values: [brandId, versionId, approvalDutyLimit] as QueryValue[],
+  };
+}
+
+export function eligibleBrandMembersQuery(brandIds: readonly string[], now: string) {
+  const placeholders = brandIds.map(() => "?").join(", ");
+  return {
+    sql: `SELECT b.id AS "brandId", u.id AS "userId", u.name, u.email, g.role
+      FROM brand_member_grant g
+      JOIN brand b ON b.id = g.brand_id
+      JOIN "user" u ON u.id = g.user_id
+      LEFT JOIN brand_group bg ON bg.brand_id = b.id
+      WHERE g.brand_id IN (${placeholders})
+        AND g.active = 1
+        AND (g.expires_at IS NULL OR g.expires_at > ?)
+        AND b.status = 'active'
+        AND b.frozen_at IS NULL
+        AND (
+          bg.group_id IS NULL
+          OR EXISTS (
+            SELECT 1 FROM team_group_member gm
+            WHERE gm.group_id = bg.group_id AND gm.user_id = g.user_id AND gm.active = 1
+          )
+        )
+      UNION ALL
+      SELECT b.id AS "brandId", u.id AS "userId", u.name, u.email, 'owner' AS "role"
+      FROM brand b
+      JOIN "user" u ON u.id = b.owner_id
+      LEFT JOIN brand_group bg ON bg.brand_id = b.id
+      WHERE b.id IN (${placeholders})
+        AND b.status = 'active'
+        AND b.frozen_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM brand_member_grant g WHERE g.brand_id = b.id)
+        AND (
+          bg.group_id IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM team_group_member gm
+            WHERE gm.group_id = bg.group_id AND gm.user_id = b.owner_id AND gm.active = 0
+          )
+        )
+      ORDER BY 1, 5, 2
+      LIMIT ?`,
+    values: [...brandIds, now, ...brandIds, approvalBrandLimit * approvalDutyLimit] as QueryValue[],
   };
 }
 
@@ -177,6 +229,13 @@ export class ApprovalPolicyDao {
       [versionId],
     );
     return Boolean(row);
+  }
+
+  async eligibleMembersForBrands(brandIds: readonly string[], now: string) {
+    if (!brandIds.length) return [];
+    const query = eligibleBrandMembersQuery(brandIds, now);
+    const rows = await this.query(query.sql, query.values);
+    return rows.map((row) => eligibleMemberRow.parse(row));
   }
 
   async usersExist(userIds: readonly string[]) {

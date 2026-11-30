@@ -5,6 +5,8 @@ import { saveApprovalPolicy } from "../../src/features/approval-policy/commands.
 import { executeFactCommand, readFactWorkspace } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
+import { grantBrandMember } from "../../src/features/team-access/commands.ts";
+import { ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { testDatabase } from "../maintenance/helpers.mjs";
 
@@ -34,8 +36,9 @@ async function addUser(db, id) {
 }
 
 async function addBrand(db, ownerId, id) {
+  const groupId = await ensurePersonalGroup(db, ownerId, "审核组", time);
   const brands = new BrandDao(db);
-  await brands.insertBrand(ownerId, id, time);
+  await brands.insertBrand(ownerId, id, time, groupId);
   await brands.insertVersion(id, 1, {
     name: "品牌私密名称合成",
     description: "Synthetic brand",
@@ -73,6 +76,9 @@ for (const kind of ["sqlite", "postgresql"]) {
       await addUser(db, reviewer);
       await addUser(db, stranger);
       await addBrand(db, owner, brand);
+      for (const userId of [factUser, reviewer]) {
+        assert.equal("grant" in await grantBrandMember(db, owner, { userId, brandId: brand, role: "member" }, time), true);
+      }
 
       const historicalId = randomUUID();
       assert.deepEqual(await run(db, owner, brand, {
@@ -121,7 +127,7 @@ for (const kind of ["sqlite", "postgresql"]) {
 
       const workspace = await readFactWorkspace(db, { ownerId: factUser, brandId: brand }, { fact: pendingId }, factClock);
       assert.equal(workspace?.fact?.id, pendingId);
-      assert.equal(await readFactWorkspace(db, { ownerId: reviewer, brandId: brand }, {}, factClock), null);
+      assert.equal(await readFactWorkspace(db, { ownerId: stranger, brandId: brand }, {}, factClock), null);
 
       const attempts = await queryWithParameters(db, `SELECT reason FROM approval_attempt
         WHERE brand_id = ? AND version_id = ? ORDER BY created_at, id`, [brand, pendingId]);

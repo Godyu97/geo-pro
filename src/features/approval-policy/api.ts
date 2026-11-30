@@ -55,10 +55,11 @@ export async function approvalPolicyListResponse(request: Request) {
   const keys = [...new Set(url.searchParams.keys())];
   if (keys.length > 1 || (keys.length === 1 && keys[0] !== "brandId")) return failure("INVALID_INPUT");
   const requested = url.searchParams.get("brandId");
-  if (requested && !brandIdSchema.safeParse(requested).success) return failure("INVALID_INPUT");
+  if (requested !== null && !brandIdSchema.safeParse(requested).success) return failure("INVALID_INPUT");
   try {
-    const list = await listApprovalPolicies(getConnection(), gate.session.session.user.id);
-    if (!requested) return json(list);
+    const list = await listApprovalPolicies(getConnection(), gate.session.session.user.id, requested ?? undefined);
+    if (!list) return failure("NOT_FOUND");
+    if (requested === null) return json(list);
     const policy = list.policies.find((item) => item.brandId === requested);
     if (!policy) return failure("NOT_FOUND");
     return json(policy);

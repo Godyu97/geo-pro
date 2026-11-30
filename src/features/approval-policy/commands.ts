@@ -9,35 +9,82 @@ import { BrandDao } from "../brands/dao.ts";
 import { approveContent } from "../content/commands.ts";
 import { computeApprovalFingerprint } from "../content/package.ts";
 import { ContentDao } from "../content/dao.ts";
-import type {
-  ApprovalDecision,
-  ApprovalDutyView,
-  ApprovalPolicyList,
-  ApprovalPolicyView,
-  DecideApprovalInput,
-  SaveApprovalPolicyInput,
-} from "./contracts.ts";
-import { ApprovalPolicyDao, type ApprovalContentGate, type ApprovalDutyRecord, type ApprovalPolicyRecord } from "./dao.ts";
+import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import type { TeamRole } from "../team-access/contracts.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import { approveSeparated } from "../team-access/rules.ts";
+import {
+  approvalBrandLimit,
+  type ApprovalDecision,
+  type ApprovalDutyView,
+  type ApprovalMemberOption,
+  type ApprovalPolicyList,
+  type ApprovalPolicyView,
+  type DecideApprovalInput,
+  type SaveApprovalPolicyInput,
+} from "./contracts.ts";
+import {
+  ApprovalPolicyDao,
+  type ApprovalContentGate,
+  type ApprovalDutyRecord,
+  type ApprovalPolicyRecord,
+  type EligibleBrandMemberRecord,
+} from "./dao.ts";
+import { openApprovalScope } from "./enforce.ts";
 
 function clock() {
   return new Date().toISOString();
 }
 
-function toDuty(row: Pick<ApprovalDutyRecord, "userId" | "factApprover" | "contentApprover">): ApprovalDutyView {
+const roleOrder: Record<TeamRole, number> = {
+  owner: 0,
+  member: 1,
+  read_only: 2,
+};
+
+function toDuty(
+  row: Pick<ApprovalDutyRecord, "userId" | "factApprover" | "contentApprover">,
+  member?: Pick<EligibleBrandMemberRecord, "name" | "email">,
+): ApprovalDutyView {
   return {
     userId: row.userId,
     factApprover: row.factApprover === 1,
     contentApprover: row.contentApprover === 1,
+    ...(member ? { name: member.name, email: member.email } : {}),
   };
 }
 
-function toPolicy(brandId: string, policy: ApprovalPolicyRecord | undefined, duties: readonly ApprovalDutyRecord[]): ApprovalPolicyView {
+function toMemberOptions(members: readonly EligibleBrandMemberRecord[]): ApprovalMemberOption[] {
+  return [...members]
+    .sort((left, right) => roleOrder[left.role] - roleOrder[right.role]
+      || left.name.localeCompare(right.name)
+      || left.userId.localeCompare(right.userId))
+    .map((member) => ({
+      userId: member.userId,
+      name: member.name,
+      email: member.email,
+      role: member.role,
+    }));
+}
+
+function toPolicy(
+  brandId: string,
+  role: TeamRole,
+  policy: ApprovalPolicyRecord | undefined,
+  duties: readonly ApprovalDutyRecord[],
+  eligibleMembers: readonly EligibleBrandMemberRecord[],
+): ApprovalPolicyView {
+  const canManage = role === "owner";
+  const brandMembers = eligibleMembers.filter((member) => member.brandId === brandId);
+  const byUser = new Map(brandMembers.map((member) => [member.userId, member]));
   return {
     brandId,
     version: policy?.version ?? 0,
     dualControl: policy?.dualControl === 1,
-    duties: duties.filter((duty) => duty.brandId === brandId).map(toDuty),
+    role,
+    canManage,
+    duties: duties.filter((duty) => duty.brandId === brandId).map((duty) => toDuty(duty, byUser.get(duty.userId))),
+    members: canManage ? toMemberOptions(brandMembers) : [],
   };
 }
 
@@ -85,15 +132,38 @@ function denied(reason: "separation" | "duty", versionId: string): ApprovalDecis
   return { error: reason === "separation" ? "SEPARATION" : "DUTY", versionId, reason };
 }
 
-export async function listApprovalPolicies(db: QueryConnection, actorId: string): Promise<ApprovalPolicyList> {
+export async function listApprovalPolicies(db: QueryConnection, actorId: string): Promise<ApprovalPolicyList>;
+export async function listApprovalPolicies(
+  db: QueryConnection,
+  actorId: string,
+  requestedBrandId: string | undefined,
+  now?: string,
+): Promise<ApprovalPolicyList | null>;
+export async function listApprovalPolicies(
+  db: QueryConnection,
+  actorId: string,
+  requestedBrandId?: string,
+  now = clock(),
+): Promise<ApprovalPolicyList | null> {
+  const scopes = requestedBrandId !== undefined
+    ? await (async () => {
+      const scope = await authorizeBrandActor(db, actorId, requestedBrandId, "read", now);
+      return scope ? [scope] : null;
+    })()
+    : (await new TeamAccessDao(db).accessibleBrands(actorId, now)).slice(0, approvalBrandLimit);
+  if (scopes === null) return null;
+  if (scopes.length === 0) return { policies: [] };
   const dao = new ApprovalPolicyDao(db);
-  const brandIds = await dao.ownedBrandIds(actorId);
-  const [policies, duties] = await Promise.all([
+  const brandIds = scopes.map((scope) => scope.brandId);
+  const [policies, duties, eligibleMembers] = await Promise.all([
     dao.policiesForBrands(brandIds),
     dao.dutiesForBrands(brandIds),
+    dao.eligibleMembersForBrands(brandIds, now),
   ]);
   const byBrand = new Map(policies.map((policy) => [policy.brandId, policy]));
-  return { policies: brandIds.map((brandId) => toPolicy(brandId, byBrand.get(brandId), duties)) };
+  return {
+    policies: scopes.map((scope) => toPolicy(scope.brandId, scope.role, byBrand.get(scope.brandId), duties, eligibleMembers)),
+  };
 }
 
 export async function saveApprovalPolicy(
@@ -101,13 +171,26 @@ export async function saveApprovalPolicy(
   actorId: string,
   input: SaveApprovalPolicyInput,
   now = clock(),
-): Promise<ApprovalPolicyView | { error: "NOT_FOUND" | "INVALID_INPUT" }> {
+): Promise<ApprovalPolicyView | { error: "NOT_FOUND" | "FORBIDDEN" | "INVALID_INPUT" }> {
   return db.transaction(async (tx) => {
-    if (!await new BrandDao(tx).lockOwner(actorId)) return { error: "NOT_FOUND" };
+    const initial = await authorizeBrandActor(tx, actorId, input.brandId, "read", now);
+    if (!initial) return { error: "NOT_FOUND" };
+    if (initial.role !== "owner") return { error: "FORBIDDEN" };
+    const brands = new BrandDao(tx);
+    if (!await brands.lockOwner(initial.ownerId)) return { error: "NOT_FOUND" };
+    let verified = await authorizeBrandActor(tx, actorId, input.brandId, "read", now);
+    if (verified && verified.ownerId !== initial.ownerId) {
+      if (!await brands.lockOwner(verified.ownerId)) return { error: "NOT_FOUND" };
+      verified = await authorizeBrandActor(tx, actorId, input.brandId, "read", now);
+    }
+    if (!verified) return { error: "NOT_FOUND" };
+    if (verified.role !== "owner") return { error: "FORBIDDEN" };
     const dao = new ApprovalPolicyDao(tx);
     const brand = await dao.brandGate(input.brandId);
-    if (!brand || brand.ownerId !== actorId || brand.status !== "active" || brand.frozenAt) return { error: "NOT_FOUND" };
-    if (!await dao.usersExist(input.duties.map((duty) => duty.userId))) return { error: "NOT_FOUND" };
+    if (!brand || brand.status !== "active" || brand.frozenAt) return { error: "NOT_FOUND" };
+    const eligible = await dao.eligibleMembersForBrands([input.brandId], now);
+    const eligibleByUser = new Map(eligible.map((member) => [member.userId, member]));
+    if (input.duties.some((duty) => !eligibleByUser.has(duty.userId))) return { error: "NOT_FOUND" };
     const saved = await dao.upsertPolicy({
       id: randomUUID(),
       brandId: input.brandId,
@@ -127,11 +210,18 @@ export async function saveApprovalPolicy(
       brandId: input.brandId,
       version: saved.version,
       dualControl: saved.dualControl === 1,
-      duties: input.duties.map((duty) => ({
-        userId: duty.userId,
-        factApprover: duty.factApprover,
-        contentApprover: duty.contentApprover,
-      })),
+      role: "owner",
+      canManage: true,
+      duties: input.duties.map((duty) => {
+        const member = eligibleByUser.get(duty.userId);
+        return {
+          userId: duty.userId,
+          factApprover: duty.factApprover,
+          contentApprover: duty.contentApprover,
+          ...(member ? { name: member.name, email: member.email } : {}),
+        };
+      }),
+      members: toMemberOptions(eligible),
     };
   });
 }
@@ -151,16 +241,9 @@ export async function decideApproval(
   input: DecideApprovalInput,
   now = clock(),
 ): Promise<ApprovalDecision> {
-  const dao = new ApprovalPolicyDao(db);
-  const brand = await dao.brandGate(input.brandId);
-  if (!brand || brand.status !== "active" || brand.frozenAt) return { error: "NOT_FOUND" };
-  const isOwner = brand.ownerId === actorId;
-  const [policy, duty] = await Promise.all([
-    dao.policy(input.brandId),
-    isOwner ? Promise.resolve(null) : dao.duty(input.brandId, actorId),
-  ]);
-  const dual = policy?.dualControl === 1;
-  if (!isOwner && (!dual || !duty)) return { error: "NOT_FOUND" };
+  const scope = await openApprovalScope(db, actorId, input.brandId, input.kind);
+  if ("error" in scope) return { error: "NOT_FOUND" };
+  const dual = scope.dual;
   if (!dual && input.kind === "content") {
     const approved = await approveContent(db, actorId, {
       action: "approve-content",
@@ -183,10 +266,10 @@ export async function decideApproval(
     };
   }
 
-  const actorFactApprover = isOwner || duty?.factApprover === 1;
-  const actorContentApprover = isOwner || duty?.contentApprover === 1;
-  if (input.kind === "content") return decideContent(db, actorId, input, now, brand.ownerId, actorFactApprover, actorContentApprover);
-  return decideFact(db, actorId, input, now, brand.ownerId, actorFactApprover, actorContentApprover);
+  const actorFactApprover = scope.actorIsOwner || (input.kind === "fact" && scope.matchingDuty);
+  const actorContentApprover = scope.actorIsOwner || (input.kind === "content" && scope.matchingDuty);
+  if (input.kind === "content") return decideContent(db, actorId, input, now, scope.brandOwnerId, actorFactApprover, actorContentApprover);
+  return decideFact(db, actorId, input, now, scope.brandOwnerId, actorFactApprover, actorContentApprover);
 }
 
 async function decideContent(

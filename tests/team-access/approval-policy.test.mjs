@@ -3,10 +3,12 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { decideApproval, listApprovalPolicies, saveApprovalPolicy } from "../../src/features/approval-policy/commands.ts";
 import { saveApprovalPolicySchema } from "../../src/features/approval-policy/contracts.ts";
-import { attemptsByVersionQuery, dutyByActorQuery, policyByBrandQuery } from "../../src/features/approval-policy/dao.ts";
+import { attemptsByVersionQuery, dutyByActorQuery, eligibleBrandMembersQuery, policyByBrandQuery } from "../../src/features/approval-policy/dao.ts";
 import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
+import { grantBrandMember, promoteBrandMember } from "../../src/features/team-access/commands.ts";
+import { ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -59,9 +61,11 @@ async function addUser(db, id) {
 }
 
 async function addBrand(db, ownerId, id) {
+  const groupId = await ensurePersonalGroup(db, ownerId, "审核组", time);
   const brands = new BrandDao(db);
-  await brands.insertBrand(ownerId, id, time);
+  await brands.insertBrand(ownerId, id, time, groupId);
   await brands.insertVersion(id, 1, brandFields, time);
+  return groupId;
 }
 
 async function approveFact(db, ownerId, brandId, fields) {
@@ -170,8 +174,17 @@ for (const kind of ["sqlite", "postgresql"]) {
         brandId: brand, dualControl: true, duties: [{ userId: randomUUID(), factApprover: true, contentApprover: false }],
       }, time);
       assert.equal(missingUser.error, "NOT_FOUND");
+      const outsiderDuty = await saveApprovalPolicy(db, owner, {
+        brandId: brand, dualControl: true, duties: [{ userId: stranger, factApprover: true, contentApprover: false }],
+      }, time);
+      assert.equal(outsiderDuty.error, "NOT_FOUND");
       assert.equal(Number((await queryWithParameters(db, "SELECT count(*) AS n FROM approval_policy", []))[0].n), 0);
       assert.deepEqual(await approvalRows(db, historicalId), before);
+
+      for (const userId of [reviewer, factUser, author]) {
+        const granted = await grantBrandMember(db, owner, { userId, brandId: brand, role: "member" }, time);
+        assert.equal("grant" in granted, true);
+      }
 
       const saved = await saveApprovalPolicy(db, owner, {
         brandId: brand,
@@ -310,16 +323,20 @@ for (const kind of ["sqlite", "postgresql"]) {
       const policyQuery = policyByBrandQuery(brand);
       const dutyQuery = dutyByActorQuery(brand, reviewer);
       const attemptQuery = attemptsByVersionQuery(brand, historicalId);
+      const eligibleQuery = eligibleBrandMembersQuery([brand], time);
       const policyPlan = await planFor(policyQuery.sql, policyQuery.values);
       const dutyPlan = await planFor(dutyQuery.sql, dutyQuery.values);
       const attemptPlan = await planFor(attemptQuery.sql, attemptQuery.values);
+      const eligiblePlan = await planFor(eligibleQuery.sql, eligibleQuery.values);
       assert.match(policyPlan, /approval_policy_brand_uidx/);
       assert.match(dutyPlan, /brand_approval_duty_pair_uidx|brand_approval_duty_user_idx/);
       assert.match(attemptPlan, /approval_attempt_version_idx/);
+      assert.match(eligiblePlan, /brand_member_grant|team_group_member|brand_group/);
       if (db.kind === "postgresql") {
         assert.doesNotMatch(policyPlan, /Seq Scan on approval_policy/);
         assert.doesNotMatch(dutyPlan, /Seq Scan on brand_approval_duty/);
         assert.doesNotMatch(attemptPlan, /Seq Scan on approval_attempt/);
+        assert.doesNotMatch(eligiblePlan, /Seq Scan on brand_member_grant/);
       }
       const defined = JSON.stringify(await structure(db));
       assert.match(defined, /approval_policy_brand_uidx/);
@@ -330,6 +347,148 @@ for (const kind of ["sqlite", "postgresql"]) {
     } finally {
       await fixture.cleanup();
       await ddl.cleanup();
+    }
+  });
+
+  test(`${kind}: group authorization scopes list/save to promoted owner, read-only members, and active group members`, async () => {
+    const fixture = await testDatabase(kind);
+    try {
+      const db = fixture.connection;
+      const creator = randomUUID();
+      const promotedOwner = randomUUID();
+      const member = randomUUID();
+      const readOnly = randomUUID();
+      const outsider = randomUUID();
+      const revokedMember = randomUUID();
+      const expiredMember = randomUUID();
+      const inactiveGroupMember = randomUUID();
+      const siblingOwner = randomUUID();
+      const otherBrandMember = randomUUID();
+      const brand = randomUUID();
+      const siblingBrand = randomUUID();
+
+      for (const id of [
+        creator, promotedOwner, member, readOnly, outsider,
+        revokedMember, expiredMember, inactiveGroupMember, siblingOwner, otherBrandMember,
+      ]) {
+        await addUser(db, id);
+      }
+      const groupId = await addBrand(db, creator, brand);
+      const brands = new BrandDao(db);
+      await brands.insertBrand(siblingOwner, siblingBrand, time, groupId);
+      await brands.insertVersion(siblingBrand, 1, { ...brandFields, name: "同组另一品牌合成" }, time);
+      await ensurePersonalGroup(db, outsider, "外组", time);
+
+      const promotedGrant = await grantBrandMember(db, creator, { userId: promotedOwner, brandId: brand, role: "member" }, time);
+      assert.equal("grant" in promotedGrant, true);
+      const promoted = await promoteBrandMember(db, creator, promotedGrant.grant.id, time);
+      assert.equal("grant" in promoted, true);
+      assert.equal("grant" in await grantBrandMember(db, creator, { userId: member, brandId: brand, role: "member" }, time), true);
+      assert.equal("grant" in await grantBrandMember(db, creator, { userId: readOnly, brandId: brand, role: "read_only" }, time), true);
+      assert.equal("grant" in await grantBrandMember(db, siblingOwner, { userId: otherBrandMember, brandId: siblingBrand, role: "member" }, time), true);
+
+      // Revoked, expired, and deactivated-group members on the target brand must be rejected.
+      await queryWithParameters(
+        db,
+        `INSERT INTO team_group_member (id, group_id, user_id, active, created_at, revoked_at)
+         VALUES (?, ?, ?, 1, ?, NULL), (?, ?, ?, 1, ?, NULL), (?, ?, ?, 0, ?, ?)`,
+        [
+          randomUUID(), groupId, revokedMember, time,
+          randomUUID(), groupId, expiredMember, time,
+          randomUUID(), groupId, inactiveGroupMember, time, time,
+        ],
+      );
+      await queryWithParameters(
+        db,
+        `INSERT INTO brand_member_grant (id, user_id, brand_id, role, active, expires_at, created_at, revoked_at)
+         VALUES (?, ?, ?, 'member', 0, NULL, ?, ?),
+                (?, ?, ?, 'member', 1, ?, ?, NULL),
+                (?, ?, ?, 'member', 1, NULL, ?, NULL)`,
+        [
+          randomUUID(), revokedMember, brand, time, time,
+          randomUUID(), expiredMember, brand, "2020-01-01T00:00:00.000Z", time,
+          randomUUID(), inactiveGroupMember, brand, time,
+        ],
+      );
+
+      // Promoted owner can list eligible group members and save policy.
+      const promotedList = await listApprovalPolicies(db, promotedOwner, brand, time);
+      assert.equal(promotedList?.policies.length, 1);
+      assert.equal(promotedList.policies[0].canManage, true);
+      assert.equal(promotedList.policies[0].role, "owner");
+      assert.deepEqual(
+        promotedList.policies[0].members.map((item) => item.userId).sort(),
+        [creator, member, promotedOwner, readOnly].sort(),
+      );
+      assert.equal(JSON.stringify(promotedList).includes(outsider), false);
+      assert.equal(JSON.stringify(promotedList).includes(otherBrandMember), false);
+
+      // Reject non-eligible duty targets (outsider, revoked, expired, inactive group member, other-brand member).
+      for (const badTarget of [outsider, revokedMember, expiredMember, inactiveGroupMember, otherBrandMember]) {
+        const rejected = await saveApprovalPolicy(db, promotedOwner, {
+          brandId: brand,
+          dualControl: true,
+          duties: [{ userId: badTarget, factApprover: true, contentApprover: false }],
+        }, time);
+        assert.deepEqual(rejected, { error: "NOT_FOUND" });
+      }
+      assert.equal(Number((await queryWithParameters(db, "SELECT count(*) AS n FROM approval_policy", []))[0].n), 0);
+
+      const saved = await saveApprovalPolicy(db, promotedOwner, {
+        brandId: brand,
+        dualControl: true,
+        duties: [{ userId: member, factApprover: true, contentApprover: true }],
+      }, time);
+      assert.equal("error" in saved, false);
+      if ("error" in saved) return;
+      assert.equal(saved.version, 1);
+      assert.equal(saved.canManage, true);
+      assert.equal(saved.duties[0].userId, member);
+      assert.equal(saved.duties[0].name, "审核夹具");
+
+      // Group member and read_only can read policy & duties, without member directory, and cannot save (403 FORBIDDEN).
+      for (const [actorId, expectedRole] of [[member, "member"], [readOnly, "read_only"]]) {
+        const readList = await listApprovalPolicies(db, actorId, brand, time);
+        assert.equal(readList?.policies.length, 1);
+        assert.equal(readList.policies[0].role, expectedRole);
+        assert.equal(readList.policies[0].canManage, false);
+        assert.equal(readList.policies[0].dualControl, true);
+        assert.equal(readList.policies[0].duties.length, 1);
+        assert.equal(readList.policies[0].duties[0].userId, member);
+        assert.deepEqual(readList.policies[0].members, []);
+        const deniedWrite = await saveApprovalPolicy(db, actorId, {
+          brandId: brand,
+          dualControl: false,
+          duties: [],
+        }, time);
+        assert.deepEqual(deniedWrite, { error: "FORBIDDEN" });
+      }
+
+      // Outsider cannot read or save (404 NOT_FOUND), and sees no policies in general list.
+      assert.equal(await listApprovalPolicies(db, outsider, brand, time), null);
+      assert.deepEqual(await listApprovalPolicies(db, outsider, undefined, time), { policies: [] });
+      assert.deepEqual(await saveApprovalPolicy(db, outsider, {
+        brandId: brand,
+        dualControl: false,
+        duties: [],
+      }, time), { error: "NOT_FOUND" });
+
+      // Frozen or archived brands cannot be listed or modified.
+      await queryWithParameters(db, "UPDATE brand SET frozen_at = ? WHERE id = ?", [time, brand]);
+      assert.equal(await listApprovalPolicies(db, promotedOwner, brand, time), null);
+      assert.deepEqual(await saveApprovalPolicy(db, promotedOwner, {
+        brandId: brand,
+        dualControl: false,
+        duties: [],
+      }, time), { error: "NOT_FOUND" });
+      await queryWithParameters(db, "UPDATE brand SET frozen_at = NULL, status = 'archived' WHERE id = ?", [brand]);
+      assert.deepEqual(await saveApprovalPolicy(db, promotedOwner, {
+        brandId: brand,
+        dualControl: false,
+        duties: [],
+      }, time), { error: "NOT_FOUND" });
+    } finally {
+      await fixture.cleanup();
     }
   });
 }

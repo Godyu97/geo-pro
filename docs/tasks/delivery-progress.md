@@ -46,6 +46,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-11-30，渠道画像 `/dashboard/content/channel-profiles` 已接入 `workspaceBrand` 与品牌动作授权，写入保持品牌原 `ownerId` 归属并在事务加锁后重验权限。开发环境已实测 `member` 从 `/dashboard/content?brandId=674a4755` 进入发布 `issue210_1796046434400` v1/v2 后刷新回读并由 `owner` 共享回读；`read_only` 仅可查看且拒绝发布（`FORBIDDEN`），`outsider` 返回无权提示且重放发布返回 `NOT_FOUND`。见 [#210 渠道画像品牌授权](M1-210-channel-profiles-authorization.md)。
 
+2026-11-30，双人审核策略 `/dashboard/settings/approval-policy` 及 `/api/settings/approval-policy` 已接入组内品牌授权与 `?brandId=...` 上下文，并在 `/dashboard/settings/team` 增加同组品牌入口。同品牌有效 `owner`（含组内提升负责人）可从同组有效成员中选择并保存职责，拒绝授予非本品牌同组有效成员；`member` 与 `read_only` 可只读查看策略及职责并拒绝写请求（`403`），`outsider` 不可访问或写入（`404`）。开发环境已用持久账号完成操作、刷新回读与权限边界实测。见 [#211 双人审核策略授权](M1-211-approval-policy-authorization.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

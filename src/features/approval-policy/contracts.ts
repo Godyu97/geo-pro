@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { opaqueIdSchema } from "../maintenance/contracts.ts";
+import type { TeamRole } from "../team-access/contracts.ts";
 
 export const approvalKinds = ["fact", "content"] as const;
 export const approvalAttemptReasons = ["separation", "duty"] as const;
@@ -43,17 +44,29 @@ export type ApprovalError = keyof typeof approvalErrors;
 export type SaveApprovalPolicyInput = z.infer<typeof saveApprovalPolicySchema>;
 export type DecideApprovalInput = z.infer<typeof decideApprovalSchema>;
 
+export type ApprovalMemberOption = {
+  userId: string;
+  name: string;
+  email: string;
+  role: TeamRole;
+};
+
 export type ApprovalDutyView = {
   userId: string;
   factApprover: boolean;
   contentApprover: boolean;
+  name?: string;
+  email?: string;
 };
 
 export type ApprovalPolicyView = {
   brandId: string;
   version: number;
   dualControl: boolean;
+  role: TeamRole;
+  canManage: boolean;
   duties: ApprovalDutyView[];
+  members: ApprovalMemberOption[];
 };
 
 export type ApprovalPolicyList = {

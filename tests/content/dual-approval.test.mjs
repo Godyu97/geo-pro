@@ -6,6 +6,8 @@ import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { approveContent, readContentVersion, readPublication, submitManualEvidence } from "../../src/features/content/commands.ts";
+import { grantBrandMember } from "../../src/features/team-access/commands.ts";
+import { ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { testDatabase } from "../maintenance/helpers.mjs";
 
@@ -37,8 +39,9 @@ async function addUser(db, id) {
 }
 
 async function addBrand(db, ownerId, id) {
+  const groupId = await ensurePersonalGroup(db, ownerId, "审核组", time);
   const brands = new BrandDao(db);
-  await brands.insertBrand(ownerId, id, time);
+  await brands.insertBrand(ownerId, id, time, groupId);
   await brands.insertVersion(id, 1, {
     name: "品牌私密名称合成",
     description: "Synthetic brand",
@@ -108,6 +111,9 @@ for (const kind of ["sqlite", "postgresql"]) {
       await addUser(db, factUser);
       await addUser(db, stranger);
       await addBrand(db, owner, brand);
+      for (const userId of [reviewer, factUser]) {
+        assert.equal("grant" in await grantBrandMember(db, owner, { userId, brandId: brand, role: "member" }, time), true);
+      }
       const factId = await approveFact(db, owner, brand);
       const historicalId = await seedVersion(db, brand, owner, factId);
       const first = await approveContent(db, owner, approve(brand, historicalId), clock);
