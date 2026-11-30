@@ -103,7 +103,7 @@ export default async function SourceOriginalsPage({
     );
   }
 
-  const { brandId, canManage, files } = workspace;
+  const { brandId, canImport, canDownload, canManage, files } = workspace;
   const canCreateFact = workspace.canCreateFact && brandMaterialAccess(await headers(), session.user.email).ok;
   const groups = new Map<string, typeof files>();
   for (const file of files) {
@@ -122,19 +122,19 @@ export default async function SourceOriginalsPage({
       <header className="space-y-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t("title")}</h1>
         <p className="max-w-2xl text-sm leading-7 text-muted-foreground">
-          {t(canManage ? "description" : "readOnly")}
+          {t(canImport ? "description" : "readOnly")}
         </p>
         <div className="flex flex-wrap gap-2">
           {currentFiles && (
             <Button asChild className={actionClass}><a href="#source-current-batch">{t("viewResult")}</a></Button>
           )}
-          {canManage && (
+          {canImport && (
             <Button asChild variant={currentFiles ? "outline" : "default"} className={actionClass}>
               <a href="#source-files">{t("startImport")}</a>
             </Button>
           )}
           {!currentFiles && groups.size > 0 && (
-            <Button asChild variant={canManage ? "outline" : "default"} className={actionClass}>
+            <Button asChild variant={canImport ? "outline" : "default"} className={actionClass}>
               <a href="#source-history">{t("viewHistory")}</a>
             </Button>
           )}
@@ -154,7 +154,7 @@ export default async function SourceOriginalsPage({
           })}
         </p>
       )}
-      {canManage && (
+      {canImport && (
         <Card className="max-w-xl">
           <CardContent>
             <h2 id="source-import" className="mb-3 font-semibold">{t("submit")}</h2>
@@ -195,7 +195,7 @@ export default async function SourceOriginalsPage({
                 <p className="text-sm text-muted-foreground">{t("notApproved")}</p>
                 <ul className="space-y-3">
                   {group.map((file) => {
-                    const downloadable = canManage && file.rightsStatus === "active" && file.storedObjectId !== null;
+                    const rightsActive = file.rightsStatus === "active" && file.storedObjectId !== null;
                     return (
                       <li key={file.id} className="rounded-xl border bg-card p-4 text-sm">
                         <p className="font-medium [overflow-wrap:anywhere]">{file.fileName}</p>
@@ -236,7 +236,7 @@ export default async function SourceOriginalsPage({
                             </ul>
                           </div>
                         ) : null}
-                        {downloadable ? (
+                        {canDownload && rightsActive ? (
                           <p className="mt-3">
                             <Link
                               href={`/api/content/sources/${file.id}?brandId=${brandId}`}
@@ -247,7 +247,7 @@ export default async function SourceOriginalsPage({
                             </Link>
                           </p>
                         ) : null}
-                        {downloadable ? (
+                        {canManage && rightsActive ? (
                           <div className="mt-3 flex flex-wrap gap-2">
                             <form action={setSourceRightsAction}>
                               <input type="hidden" name="brandId" value={brandId} />

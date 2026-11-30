@@ -14,6 +14,7 @@ import {
   type ObjectStorageClient,
 } from "../stored-objects/commands.ts";
 import { markObjectFailed } from "../stored-objects/dao.ts";
+import { withLockedAssetWrite } from "./brand-access.ts";
 import { classifySourceImport, type SourceDraft } from "./classify.ts";
 import {
   importSourceOriginalsSchema,
@@ -23,7 +24,6 @@ import {
   type SourceFragmentView,
 } from "./contracts.ts";
 import {
-  brandOwnedBy,
   insertSourceFragmentConflicts,
   insertSourceFragments,
   insertSourceOriginals,
@@ -50,7 +50,7 @@ export type SourceCommandOptions = {
   now?: Date;
 };
 
-type Failure = { error: Extract<SourceError, "NOT_FOUND" | "INVALID_INPUT" | "SERVICE_UNAVAILABLE"> };
+type Failure = { error: Exclude<SourceError, "SESSION_REQUIRED"> };
 
 function denied(error: Failure["error"]): Failure {
   return { error };
@@ -96,13 +96,9 @@ function presentFragments(
   }));
 }
 
-function canManageOriginals(brand: Awaited<ReturnType<typeof brandOwnedBy>>) {
-  return brand?.status === "active" && brand.frozenAt === null;
-}
-
 export async function importSourceOriginals(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: { brandId: string; files: readonly SourceDraft[] },
   options: SourceCommandOptions = {},
 ) {
@@ -129,9 +125,7 @@ export async function importSourceOriginals(
   const now = (options.now ?? new Date()).toISOString();
   const batchId = randomUUID();
 
-  return db.transaction(async (tx) => {
-    if (!await new BrandDao(tx).lockOwner(ownerId)) return denied("NOT_FOUND");
-    if (!canManageOriginals(await brandOwnedBy(tx, ownerId, parsed.data.brandId))) return denied("NOT_FOUND");
+  return withLockedAssetWrite(db, actorId, parsed.data.brandId, now, async (tx, ownerId) => {
     const facts = await approvedFactRefs(tx, parsed.data.brandId);
     const rows: SourceOriginalInsert[] = [];
     const fragmentRows: SourceFragmentInsert[] = [];
@@ -270,17 +264,19 @@ export async function listImportedOriginals(db: DatabaseConnection, userId: stri
   if (!parsed.success) return denied("INVALID_INPUT");
   const access = await sourceAccessFor(db, userId, parsed.data, now.toISOString());
   if (!access) return denied("NOT_FOUND");
-  const { viewer, owned } = access;
-  const canCreateFact = viewer === "owner"
-    ? Boolean(await authorizeBrandActor(db, userId, parsed.data, "write", now.toISOString()))
-    : brandDutyAllows(access.role, "write");
+  const { viewer, owned, role } = access;
+  const active = viewer === "member" || (owned.status === "active" && owned.frozenAt === null);
+  const canImport = active && role !== null && brandDutyAllows(role, "write");
+  const canDownload = active && role !== null && brandDutyAllows(role, "download");
   const files = viewer === "owner"
     ? await listSourceOriginals(db, userId, parsed.data, listLimit)
     : await listBrandSourceOriginals(db, parsed.data, listLimit);
   return {
     viewer,
-    canManage: canManageOriginals(owned),
-    canCreateFact,
+    canImport,
+    canDownload,
+    canManage: canImport && viewer === "owner" && role === "owner",
+    canCreateFact: canImport,
     files: await withFragments(db, parsed.data, files),
   };
 }
@@ -294,7 +290,8 @@ export async function setSourceOriginalRights(
   if (!parsed.success) return denied("INVALID_INPUT");
   return db.transaction(async (tx) => {
     if (!await new BrandDao(tx).lockOwner(ownerId)) return denied("NOT_FOUND");
-    if (!canManageOriginals(await brandOwnedBy(tx, ownerId, parsed.data.brandId))) return denied("NOT_FOUND");
+    const scope = await authorizeBrandActor(tx, ownerId, parsed.data.brandId, "write");
+    if (scope?.ownerId !== ownerId || scope.role !== "owner") return denied("NOT_FOUND");
     const file = await writeRights(tx, ownerId, parsed.data.brandId, parsed.data.id, parsed.data.rights);
     if (!file) return denied("NOT_FOUND");
     return { file };
@@ -305,26 +302,24 @@ async function linkedOriginal(db: DatabaseConnection, actorId: string, brandId: 
   const scope = await authorizeBrandActor(db, actorId, brandId, "download");
   if (!scope) return null;
   const row = await loadSourceOriginal(db, scope.ownerId, brandId, id);
-  if (!row?.storedObjectId) return null;
-  return { row, ownerId: scope.ownerId };
+  if (!row?.storedObjectId || row.rightsStatus !== "active") return null;
+  return { id: row.id, storedObjectId: row.storedObjectId };
 }
 
 export async function readSourceOriginal(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: { brandId: string; id: string },
   options: SourceCommandOptions = {},
 ) {
   const parsed = readSourceOriginalSchema.safeParse(input);
   if (!parsed.success) return denied("INVALID_INPUT");
-  const found = await linkedOriginal(db, ownerId, parsed.data.brandId, parsed.data.id);
+  const found = await linkedOriginal(db, actorId, parsed.data.brandId, parsed.data.id);
   if (!found) return denied("NOT_FOUND");
-  const { row, ownerId: brandOwnerId } = found;
-  if (!row.storedObjectId) return denied("NOT_FOUND");
-  const loaded = await readStoredObject(db, { actorId: brandOwnerId === ownerId ? ownerId : ownerId, objectId: row.storedObjectId }, storageOptions(options));
+  const loaded = await readStoredObject(db, { actorId, objectId: found.storedObjectId }, storageOptions(options));
   if (!loaded.ok) return denied(loaded.code === "failed" ? "SERVICE_UNAVAILABLE" : "NOT_FOUND");
   return {
-    id: row.id,
+    id: found.id,
     fileName: loaded.fileName,
     contentType: loaded.contentType,
     byteSize: loaded.byteSize,
@@ -335,19 +330,17 @@ export async function readSourceOriginal(
 
 export async function presignSourceOriginal(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: { brandId: string; id: string },
   options: SourceCommandOptions = {},
 ) {
   const parsed = readSourceOriginalSchema.safeParse(input);
   if (!parsed.success) return denied("INVALID_INPUT");
-  const found = await linkedOriginal(db, ownerId, parsed.data.brandId, parsed.data.id);
+  const found = await linkedOriginal(db, actorId, parsed.data.brandId, parsed.data.id);
   if (!found) return denied("NOT_FOUND");
-  const { row } = found;
-  if (!row.storedObjectId) return denied("NOT_FOUND");
-  const signed = await presignStoredObject(db, { actorId: ownerId, objectId: row.storedObjectId }, storageOptions(options));
+  const signed = await presignStoredObject(db, { actorId, objectId: found.storedObjectId }, storageOptions(options));
   if (!signed.ok) return denied(signed.code === "failed" ? "SERVICE_UNAVAILABLE" : "NOT_FOUND");
-  return { id: row.id, url: signed.url, expiresInSeconds: signed.expiresInSeconds };
+  return { id: found.id, url: signed.url, expiresInSeconds: signed.expiresInSeconds };
 }
 
 export type { SourceOriginalRow };

@@ -101,6 +101,7 @@ test("source originals show import progress, per-file outcomes and scoped recove
       }
     }
     await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: baseURL }]);
+    const retentionVersion = publishedRetentionVersion();
     await page.goto("/dashboard/brands/new");
     await page.getByLabel("品牌名称", { exact: true }).fill("片段验收品牌");
     await page.getByLabel("一句话业务", { exact: true }).fill("合成品牌，仅用于资料片段验收。");
@@ -108,7 +109,7 @@ test("source originals show import progress, per-file outcomes and scoped recove
     await page.getByRole("button", { name: "下一步", exact: true }).click();
     await page.getByLabel("竞品", { exact: true }).fill("对照品牌");
     await page.getByRole("button", { name: "下一步", exact: true }).click();
-    await page.getByRole("checkbox", { name: `我接受保留策略版本 ${publishedRetentionVersion()}`, exact: true }).check();
+    await page.getByRole("checkbox", { name: `我接受保留策略版本 ${retentionVersion}`, exact: true }).check();
     await page.getByRole("button", { name: "保存品牌", exact: true }).click();
     await expect(page.getByRole("heading", { name: "片段验收品牌", exact: true })).toBeVisible();
     brandId = page.url().match(/\/brands\/([0-9a-f-]{36})/)?.[1];
@@ -234,7 +235,8 @@ test("source originals show import progress, per-file outcomes and scoped recove
     expect((await other.request.get(downloadHref)).status()).toBe(404);
 
     await db`insert into brand_member_grant (id, brand_id, user_id, role, active, created_at)
-      values (${randomUUID()}, ${brandId}, ${otherId}, 'read_only', 1, ${time})`;
+      values (${randomUUID()}, ${brandId}, ${userId}, 'owner', 1, ${time}),
+             (${randomUUID()}, ${brandId}, ${otherId}, 'read_only', 1, ${time})`;
     await otherPage.goto(target);
     await expect(otherPage.getByText("You can review the import history for this brand.", { exact: true })).toBeVisible();
     await expect(otherPage.getByText(excerpt, { exact: true })).toBeVisible();
@@ -250,7 +252,33 @@ test("source originals show import progress, per-file outcomes and scoped recove
     const fromPartial = otherPage.locator("li").filter({ has: otherPage.getByText(fileName, { exact: true }) });
     const createFact = fromPartial.getByRole("button", { name: "Create fact for confirmation", exact: true });
     await expect(createFact).toHaveCount(1);
-    expect((await other.request.get(downloadHref)).status()).toBe(200);
+    await expect(fromPartial.getByRole("link", { name: "Download original" })).toHaveAttribute("href", downloadHref);
+    await expect(fromPartial.locator('form input[name="rights"]')).toHaveCount(0);
+
+    const memberFile = { name: "member.txt", mimeType: "text/plain", buffer: Buffer.from("Original from the brand member.") };
+    await activate(otherPage, otherPage.getByRole("link", { name: "Start import" }));
+    const memberPicker = otherPage.locator('input[name="files"]');
+    await expect(memberPicker).toBeFocused();
+    await memberPicker.setInputFiles(memberFile);
+    await activate(otherPage, otherPage.getByRole("button", { name: "Import originals", exact: true }));
+    await expect(otherPage).toHaveURL(/[?&]batch=[a-f0-9-]{36}/);
+    await otherPage.goto(target);
+    const memberItem = otherPage.locator("li").filter({ has: otherPage.getByText(memberFile.name, { exact: true }) });
+    const memberDownload = await memberItem.getByRole("link", { name: "Download original" }).getAttribute("href");
+    if (!memberDownload) throw new Error("The member's saved original has no download link");
+    const memberResponse = await other.request.get(memberDownload);
+    expect(memberResponse.status()).toBe(200);
+    expect(await memberResponse.body()).toEqual(memberFile.buffer);
+
+    await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: baseURL }]);
+    await page.goto(target);
+    const ownerItem = page.locator("li").filter({ has: page.getByText(memberFile.name, { exact: true }) });
+    await activate(page, ownerItem.getByRole("button", { name: "标记撤销", exact: true }));
+    await expect(ownerItem.getByText("权利已撤销，不能再下载。历史记录仍保留。")).toBeVisible();
+    await otherPage.reload();
+    await expect(memberItem.getByRole("link", { name: "Download original" })).toHaveCount(0);
+    expect((await other.request.get(memberDownload)).status()).toBe(404);
+
     await activate(otherPage, createFact);
     await expect(otherPage).toHaveURL(/\/facts\?fact=[a-f0-9-]+#fact-editor-heading$/);
     const evidence = otherPage.getByRole("region", { name: "Private source fragment" });

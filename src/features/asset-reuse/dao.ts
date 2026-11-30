@@ -295,11 +295,11 @@ export async function listSourceFragmentConflicts(db: QueryConnection, brandId: 
 }
 
 export async function sourceAccessFor(db: QueryConnection, userId: string, brandId: string, now: string) {
-  const owned = await brandOwnedBy(db, userId, brandId);
-  if (owned) return { viewer: "owner", owned, role: "owner" as const } as const;
   const scope = await authorizeBrandActor(db, userId, brandId, "read", now);
-  if (!scope) return null;
-  return { viewer: "member", owned: null, role: scope.role } as const;
+  if (scope && scope.ownerId !== userId) return { viewer: "member", owned: null, role: scope.role } as const;
+  const owned = await brandOwnedBy(db, userId, brandId);
+  if (!owned || (!scope && owned.status === "active" && owned.frozenAt === null)) return null;
+  return { viewer: "owner", owned, role: scope?.role ?? null } as const;
 }
 
 export async function brandOwnedBy(db: QueryConnection, ownerId: string, brandId: string) {

@@ -387,6 +387,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     ]);
     const beforeFacts = await queryWithParameters(db, "SELECT count(*) AS count FROM brand_fact_version WHERE brand_id = ?", [brandId]);
     const text = "北岸保修两年";
+    const storage = memoryStorage();
+    const storageOptions = { env: storageEnv, storage, now };
     const imported = await importSourceOriginals(db, owner, {
       brandId,
       files: [
@@ -394,7 +396,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         file("unpaginated.txt", { pages: pagesFromText("ok") }),
         file("locked.pdf", { contentType: "application/pdf", encrypted: true, pages: [], chars: 0, body: Uint8Array.from([1]) }),
       ],
-    }, { env: storageEnv, storage: memoryStorage(), now });
+    }, storageOptions);
     assert.equal(imported.factsApproved, false);
     const afterFacts = await queryWithParameters(db, "SELECT count(*) AS count FROM brand_fact_version WHERE brand_id = ?", [brandId]);
     assert.equal(Number(afterFacts[0].count), Number(beforeFacts[0].count));
@@ -417,6 +419,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     const listedTrace = trace(db);
     const seen = await listImportedOriginals(listedTrace.connection, member, brandId, now);
     assert.equal(seen.viewer, "member");
+    assert.equal(seen.canImport, true);
+    assert.equal(seen.canDownload, true);
     assert.equal(seen.canManage, false);
     assert.equal(seen.files.find((item) => item.fileName === "two.txt").fragments[0].text, text);
     assert.equal(listedTrace.queries.filter((sql) => /FROM source_original_fragment\s/.test(sql)).length, 1);
@@ -521,5 +525,31 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(conflictPlanText.includes("Seq Scan"), false);
     console.log(`${kind} fragment plan ${fragmentPlanText}`);
     console.log(`${kind} conflict plan ${conflictPlanText}`);
+
+    const memberDraft = { brandId, files: [file("member.txt")] };
+    const uploaded = await importSourceOriginals(db, member, memberDraft, storageOptions);
+    const [original] = uploaded.files;
+    assert.equal(original.status, "ready");
+    const target = { brandId, id: original.id };
+    const [ownership] = await queryWithParameters(db, `SELECT s.owner_id AS "originalOwner", o.owner_id AS "objectOwner"
+      FROM source_original s JOIN stored_object o ON s.stored_object_id = o.id WHERE s.id = ?`, [original.id]);
+    assert.equal(ownership.originalOwner, owner);
+    assert.equal(ownership.objectOwner, owner);
+    assert.deepEqual((await readSourceOriginal(db, member, target, storageOptions)).body, body);
+    assert.deepEqual(await setSourceOriginalRights(db, member, { ...target, rights: "revoked" }), { error: "NOT_FOUND" });
+    assert.equal((await setSourceOriginalRights(db, owner, { ...target, rights: "revoked" })).file.rightsStatus, "revoked");
+    assert.deepEqual(await readSourceOriginal(db, member, target, storageOptions), { error: "NOT_FOUND" });
+
+    const beforeDenied = { ...storage.calls };
+    assert.deepEqual(await importSourceOriginals(db, otherMember, memberDraft, storageOptions), { error: "NOT_FOUND" });
+    assert.deepEqual(await importSourceOriginals(db, expiredMember, memberDraft, storageOptions), { error: "NOT_FOUND" });
+    await queryWithParameters(db, "UPDATE brand_member_grant SET role = 'read_only' WHERE brand_id = ? AND user_id = ?", [brandId, member]);
+    const readOnly = await listImportedOriginals(db, member, brandId, now);
+    assert.equal(readOnly.canImport, false);
+    assert.equal(readOnly.canDownload, false);
+    assert.deepEqual(await importSourceOriginals(db, member, memberDraft, storageOptions), { error: "FORBIDDEN" });
+    const activeId = imported.files.find((item) => item.fileName === "unpaginated.txt").id;
+    assert.deepEqual(await readSourceOriginal(db, member, { brandId, id: activeId }, storageOptions), { error: "NOT_FOUND" });
+    assert.deepEqual(storage.calls, beforeDenied);
   });
 }

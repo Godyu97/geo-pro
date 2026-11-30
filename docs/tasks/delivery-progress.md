@@ -40,6 +40,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-11-30，图片素材台账 `/dashboard/content/assets` 与内容模板 `/dashboard/content/templates` 的读写与导出门禁校验已接入品牌授权与 `workspaceBrand` 上下文，写入保持品牌原 `ownerId` 归属以衔接交付包换图闭环，并补齐 `GET /api/content/assets` 列表读取端点。开发环境已实测 `member` 从 `/dashboard/content?brandId=674a4755` 进入两页分别登记图片素材、关联草稿版本并克隆系统只读模板后刷新回读，以及 `owner` 共享回读；`read_only` 隐藏所有写控件且写接口返回 `403`，`outsider` 返回 `404`。见 [#207 图片素材台账与内容模板品牌授权](M1-207-asset-reuse-authorization.md)。
 
+2026-11-30，获准组内运营成员已从内容工作台上传同品牌私有资料原件，重开导入历史下载并核对上传字节和指纹。只读与组外账号的上传和原件字节请求均被拒绝，负责人撤销后旧地址的再次下载失败且历史可回读。见 [#208 同品牌资料原件授权](M1-208-source-originals-authorization.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |
