@@ -7,7 +7,7 @@ import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { listChannelProfiles, publishChannelProfile } from "../../src/features/channel-variants/commands.ts";
-import { publishChannelProfileSchema } from "../../src/features/channel-variants/contracts.ts";
+import { channelProfileErrors, publishChannelProfileSchema } from "../../src/features/channel-variants/contracts.ts";
 import { channelProfileVersionListQuery } from "../../src/features/channel-variants/dao.ts";
 import { characterCount, exceedsPinnedCharacterLimit } from "../../src/features/channel-variants/rules.ts";
 import {
@@ -126,6 +126,8 @@ test("profile limits are per published version and are not platform constants", 
   assert.equal(contentErrors.PROFILE_VERSION_REQUIRED, 422);
   assert.equal(contentErrors.PROFILE_PIN_LOCKED, 409);
   assert.equal(contentErrors.NOT_FOUND, 404);
+  assert.equal(channelProfileErrors.FORBIDDEN, 403);
+  assert.equal(channelProfileErrors.NOT_FOUND, 404);
   assert.equal(safeReturnTo("/dashboard/content/channel-profiles"), "/dashboard/content/channel-profiles");
   assert.equal(safeReturnTo("/dashboard/content/channel-profiles?brandId=1"), "/dashboard/content/channel-profiles?brandId=1");
   assert.equal(publishChannelProfileSchema.safeParse({
@@ -557,5 +559,203 @@ for (const kind of ["sqlite", "postgresql"]) {
     );
     assert.equal(unpinnedRow.channelProfileVersionId, null);
     assert.equal(await countPackages(), packagesBefore + 3);
+  });
+
+  test(`${kind}: group members publish under brand owner while read_only and revoked members are blocked`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(async () => fixture.cleanup());
+    const db = fixture.connection;
+    const [owner, member, readOnly, outsider] = await Promise.all([
+      account(db),
+      account(db),
+      account(db),
+      account(db),
+    ]);
+    const brand = randomUUID();
+    const groupId = randomUUID();
+    await new BrandDao(db).insertBrand(owner, brand, time);
+    await new BrandDao(db).insertVersion(brand, 1, brandFields, time);
+    await queryWithParameters(
+      db,
+      `INSERT INTO team_group (id, owner_user_id, kind, name, created_at) VALUES (?, ?, 'team', '渠道画像协作组', ?)`,
+      [groupId, owner, time],
+    );
+    await queryWithParameters(
+      db,
+      `INSERT INTO team_group_member (id, group_id, user_id, active, created_at) VALUES (?, ?, ?, 1, ?), (?, ?, ?, 1, ?), (?, ?, ?, 1, ?)`,
+      [randomUUID(), groupId, owner, time, randomUUID(), groupId, member, time, randomUUID(), groupId, readOnly, time],
+    );
+    await queryWithParameters(
+      db,
+      `INSERT INTO brand_group (brand_id, group_id, created_at) VALUES (?, ?, ?)`,
+      [brand, groupId, time],
+    );
+    const memberGrantId = randomUUID();
+    await queryWithParameters(
+      db,
+      `INSERT INTO brand_member_grant (id, user_id, brand_id, role, active, created_at) VALUES (?, ?, ?, 'owner', 1, ?), (?, ?, ?, 'member', 1, ?), (?, ?, ?, 'read_only', 1, ?)`,
+      [randomUUID(), owner, brand, time, memberGrantId, member, brand, time, randomUUID(), readOnly, brand, time],
+    );
+
+    const ownerFirst = await publishChannelProfile(db, owner, {
+      brandId: brand,
+      channelKey: "desk",
+      maxCharacters: 120,
+      note: "Owner baseline v1",
+    }, () => time);
+    assert.equal(ownerFirst.error, undefined);
+
+    const memberList = await listChannelProfiles(db, member, brand, later);
+    assert.equal(memberList.error, undefined);
+    assert.equal(memberList.readOnly, false);
+    assert.equal(memberList.versions.length, 1);
+
+    const memberSecond = await publishChannelProfile(db, member, {
+      brandId: brand,
+      channelKey: "desk",
+      maxCharacters: 240,
+      note: "Member published v2",
+    }, () => later);
+    assert.equal(memberSecond.error, undefined);
+    assert.equal(memberSecond.version.versionNumber, 2);
+    assert.equal(memberSecond.version.ownerId, owner);
+    assert.equal(memberSecond.version.profileId, ownerFirst.version.profileId);
+
+    const memberNewChannel = await publishChannelProfile(db, member, {
+      brandId: brand,
+      channelKey: "portal",
+      maxCharacters: null,
+      note: "Member created channel",
+    }, () => later);
+    assert.equal(memberNewChannel.error, undefined);
+    assert.equal(memberNewChannel.version.versionNumber, 1);
+    assert.equal(memberNewChannel.version.ownerId, owner);
+
+    const ownerReread = await listChannelProfiles(db, owner, brand, later);
+    assert.equal(ownerReread.error, undefined);
+    assert.equal(ownerReread.readOnly, false);
+    assert.deepEqual(
+      ownerReread.versions.map((item) => [item.channelKey, item.versionNumber, item.maxCharacters, item.ownerId]),
+      [
+        ["desk", 2, 240, owner],
+        ["desk", 1, 120, owner],
+        ["portal", 1, null, owner],
+      ],
+    );
+    assert.deepEqual(await versionRow(db, ownerFirst.version.id), {
+      id: ownerFirst.version.id,
+      channelKey: "desk",
+      maxCharacters: 120,
+      note: "Owner baseline v1",
+      versionNumber: 1,
+    });
+
+    const roList = await listChannelProfiles(db, readOnly, brand, later);
+    assert.equal(roList.error, undefined);
+    assert.equal(roList.readOnly, true);
+    assert.equal(roList.versions.length, 3);
+
+    const roWrite = await publishChannelProfile(db, readOnly, {
+      brandId: brand,
+      channelKey: "desk",
+      maxCharacters: 50,
+      note: "Read only attempt",
+    }, () => later);
+    assert.deepEqual(roWrite, { error: "FORBIDDEN" });
+
+    assert.deepEqual(await listChannelProfiles(db, outsider, brand, later), { error: "NOT_FOUND" });
+    assert.deepEqual(await publishChannelProfile(db, outsider, {
+      brandId: brand,
+      channelKey: "desk",
+      maxCharacters: 50,
+      note: "Outsider attempt",
+    }, () => later), { error: "NOT_FOUND" });
+
+    // Simulate concurrent role demotion after initial check and before post-lock verification.
+    const demoteOnLock = {
+      kind: db.kind,
+      query: db.query.bind(db),
+      transaction(work) {
+        return db.transaction(async (tx) => {
+          const wrappedTx = {
+            kind: tx.kind,
+            async query(sql, values) {
+              const rows = await tx.query(sql, values);
+              if (/SELECT id FROM "user" WHERE id = /i.test(sql)) {
+                await queryWithParameters(
+                  tx,
+                  `UPDATE brand_member_grant SET role = 'read_only' WHERE id = ?`,
+                  [memberGrantId],
+                );
+              }
+              return rows;
+            },
+          };
+          return work(wrappedTx);
+        });
+      },
+    };
+    assert.deepEqual(await publishChannelProfile(demoteOnLock, member, {
+      brandId: brand,
+      channelKey: "desk",
+      maxCharacters: 300,
+      note: "Should fail after lock recheck",
+    }, () => later), { error: "FORBIDDEN" });
+    assert.equal((await listChannelProfiles(db, owner, brand, later)).versions.length, 3);
+
+    // Restore member role, then verify grant expiry / revocation / group deactivation.
+    await queryWithParameters(
+      db,
+      `UPDATE brand_member_grant SET role = 'member', expires_at = ? WHERE id = ?`,
+      [time, memberGrantId],
+    );
+    assert.deepEqual(await listChannelProfiles(db, member, brand, later), { error: "NOT_FOUND" });
+    assert.deepEqual(await publishChannelProfile(db, member, {
+      brandId: brand,
+      channelKey: "desk",
+      maxCharacters: 300,
+      note: "Expired grant",
+    }, () => later), { error: "NOT_FOUND" });
+
+    await queryWithParameters(
+      db,
+      `UPDATE brand_member_grant SET expires_at = NULL, active = 0, revoked_at = ? WHERE id = ?`,
+      [later, memberGrantId],
+    );
+    assert.deepEqual(await listChannelProfiles(db, member, brand, later), { error: "NOT_FOUND" });
+
+    await queryWithParameters(
+      db,
+      `UPDATE brand_member_grant SET active = 1, revoked_at = NULL WHERE id = ?`,
+      [memberGrantId],
+    );
+    await queryWithParameters(
+      db,
+      `UPDATE team_group_member SET active = 0 WHERE group_id = ? AND user_id = ?`,
+      [groupId, member],
+    );
+    assert.deepEqual(await listChannelProfiles(db, member, brand, later), { error: "NOT_FOUND" });
+    assert.deepEqual(await publishChannelProfile(db, member, {
+      brandId: brand,
+      channelKey: "desk",
+      maxCharacters: 300,
+      note: "Inactive group member",
+    }, () => later), { error: "NOT_FOUND" });
+
+    await queryWithParameters(
+      db,
+      `UPDATE team_group_member SET active = 1 WHERE group_id = ? AND user_id = ?`,
+      [groupId, member],
+    );
+    await queryWithParameters(
+      db,
+      `UPDATE brand SET status = 'archived' WHERE id = ?`,
+      [brand],
+    );
+    assert.deepEqual(await listChannelProfiles(db, member, brand, later), { error: "NOT_FOUND" });
+    assert.deepEqual(await listChannelProfiles(db, readOnly, brand, later), { error: "NOT_FOUND" });
+    const archivedOwnerList = await listChannelProfiles(db, owner, brand, later);
+    assert.equal(archivedOwnerList.readOnly, true);
+    assert.equal(archivedOwnerList.versions.length, 3);
   });
 }

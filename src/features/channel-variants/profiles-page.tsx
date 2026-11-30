@@ -7,7 +7,7 @@ import { getConnection } from "@/lib/db/connection";
 import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { BrandDao } from "../brands/dao.ts";
+import { workspaceBrand } from "../team-access/brand-scope.ts";
 import { listChannelProfiles } from "./commands.ts";
 import { channelProfileErrors, type ChannelProfileError } from "./contracts.ts";
 import { ProfilePublishForm } from "./profile-publish-form";
@@ -21,18 +21,19 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-async function loadProfiles(ownerId: string, requestedBrandId: string | string[] | undefined) {
+async function loadProfiles(actorId: string, requestedBrandId: string | string[] | undefined) {
   const requested = brandIdSchema.safeParse(requestedBrandId);
   if (requestedBrandId !== undefined && !requested.success) return { state: "error", error: "INVALID_INPUT" } as const;
 
   let brandId = requested.data;
   try {
     const connection = getConnection();
-    brandId ??= (await new BrandDao(connection).active(ownerId))?.id;
-    if (!brandId) return { state: "noBrand" } as const;
-    const listed = await listChannelProfiles(connection, ownerId, brandId);
+    const scope = await workspaceBrand(connection, actorId, requested.data, "read");
+    if (!scope) return requested.data ? { state: "error", error: "NOT_FOUND" } as const : { state: "noBrand" } as const;
+    brandId = scope.brandId;
+    const listed = await listChannelProfiles(connection, actorId, brandId);
     if ("error" in listed) return { state: "error", error: listed.error } as const;
-    return { state: "ready", ...listed } as const;
+    return { state: "ready", role: scope.role, ...listed } as const;
   } catch {
     console.error("channel-profile-read-unavailable");
     return { state: "unavailable", brandId } as const;
@@ -73,7 +74,7 @@ export default async function ChannelProfilesPage({
     );
   }
 
-  const { brandId, readOnly, versions } = workspace;
+  const { brandId, readOnly, role, versions } = workspace;
   const locale = await getLocale();
   const groups = new Map<string, typeof versions>();
   for (const version of versions) {
@@ -106,7 +107,11 @@ export default async function ChannelProfilesPage({
       {!error && params.notice === "published" ? (
         <p role="status" className="rounded-lg border bg-card p-3 text-sm">{t("published")}</p>
       ) : null}
-      {readOnly ? <p role="status" className="rounded-lg border bg-card p-3 text-sm text-muted-foreground">{t("readOnly")}</p> : (
+      {readOnly ? (
+        <p role="status" className="rounded-lg border bg-card p-3 text-sm text-muted-foreground">
+          {t(role === "read_only" ? "readOnlyGrant" : "readOnly")}
+        </p>
+      ) : (
         <ProfilePublishForm
           key={`${brandId}:${versions.length}:${versions.reduce((latest, version) => (version.createdAt > latest ? version.createdAt : latest), "")}`}
           brandId={brandId}
@@ -115,8 +120,8 @@ export default async function ChannelProfilesPage({
             maxCharactersHint: t("maxCharactersHint"), note: t("note"), publish: t("publish"), publishing: t("publishing"),
           }}
           feedback={{
-            INVALID_INPUT: t("INVALID_INPUT"), NOT_FOUND: t("NOT_FOUND"), SESSION_REQUIRED: t("SESSION_REQUIRED"),
-            publishUnconfirmed: t("publishUnconfirmed"),
+            INVALID_INPUT: t("INVALID_INPUT"), FORBIDDEN: t("FORBIDDEN"), NOT_FOUND: t("NOT_FOUND"),
+            SESSION_REQUIRED: t("SESSION_REQUIRED"), publishUnconfirmed: t("publishUnconfirmed"),
           }}
         />
       )}

@@ -465,7 +465,12 @@ await writeFile(templateCommands, templateSource.replace(templateRead, `${templa
 
 const profileCommands = path.join(fixture, "src/features/channel-variants/commands.ts");
 const profileSource = await readFile(profileCommands, "utf8");
-const profileRead = "export async function listChannelProfiles(db: DatabaseConnection, ownerId: string, brandId: string) {";
+const profileRead = `export async function listChannelProfiles(
+  db: DatabaseConnection,
+  actorId: string,
+  brandId: string,
+  now = new Date().toISOString(),
+) {`;
 const profileWrite = "  const parsed = publishChannelProfileSchema.safeParse(input);";
 assert.ok(profileSource.includes(profileRead) && profileSource.includes(profileWrite));
 await writeFile(profileCommands, profileSource

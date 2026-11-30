@@ -44,6 +44,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-11-30，获准组内运营成员已从开发品牌 `674a4755` 的监测准备区保存并冻结协议 `b3015708` v1，刷新协议页和返回品牌详情均回读四项采样条件。只读账号可查看冻结版本，组外账号无法访问。见 [#209 组内品牌采样协议](M1-209-sampling-protocol-authorization.md)。
 
+2026-11-30，渠道画像 `/dashboard/content/channel-profiles` 已接入 `workspaceBrand` 与品牌动作授权，写入保持品牌原 `ownerId` 归属并在事务加锁后重验权限。开发环境已实测 `member` 从 `/dashboard/content?brandId=674a4755` 进入发布 `issue210_1796046434400` v1/v2 后刷新回读并由 `owner` 共享回读；`read_only` 仅可查看且拒绝发布（`FORBIDDEN`），`outsider` 返回无权提示且重放发布返回 `NOT_FOUND`。见 [#210 渠道画像品牌授权](M1-210-channel-profiles-authorization.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

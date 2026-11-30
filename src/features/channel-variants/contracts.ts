@@ -4,6 +4,7 @@ import { targetChannelSchema } from "../content/contracts.ts";
 
 export const channelProfileErrors = {
   SESSION_REQUIRED: 401,
+  FORBIDDEN: 403,
   NOT_FOUND: 404,
   INVALID_INPUT: 400,
 } as const;

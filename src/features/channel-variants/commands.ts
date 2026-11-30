@@ -1,9 +1,11 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { DatabaseConnection } from "../../lib/db/connection.ts";
+import type { DatabaseConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { brandDutyAllows } from "../team-access/rules.ts";
 import {
   publishChannelProfileSchema,
   type ChannelProfileError,
@@ -17,21 +19,47 @@ function denied(error: ChannelProfileError): Failure {
   return { error };
 }
 
+async function lockProfileWriteOwner(
+  transaction: TransactionConnection,
+  actorId: string,
+  brandId: string,
+  now: string,
+): Promise<{ ownerId: string } | Failure> {
+  const brands = new BrandDao(transaction);
+  const initial = await authorizeBrandActor(transaction, actorId, brandId, "write", now);
+  if (!initial) {
+    const read = await authorizeBrandActor(transaction, actorId, brandId, "read", now);
+    return denied(read?.role === "read_only" ? "FORBIDDEN" : "NOT_FOUND");
+  }
+  if (!await brands.lockOwner(initial.ownerId)) return denied("NOT_FOUND");
+  let verified = await authorizeBrandActor(transaction, actorId, brandId, "write", now);
+  if (verified && verified.ownerId !== initial.ownerId) {
+    if (!await brands.lockOwner(verified.ownerId)) return denied("NOT_FOUND");
+    verified = await authorizeBrandActor(transaction, actorId, brandId, "write", now);
+  }
+  if (!verified) {
+    const read = await authorizeBrandActor(transaction, actorId, brandId, "read", now);
+    return denied(read?.role === "read_only" ? "FORBIDDEN" : "NOT_FOUND");
+  }
+  const brand = await brands.owned(verified.ownerId, brandId);
+  if (!brand || brand.status !== "active") return denied("NOT_FOUND");
+  return { ownerId: verified.ownerId };
+}
+
 export async function publishChannelProfile(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: PublishChannelProfileInput,
   clock: () => string = () => new Date().toISOString(),
 ) {
   const parsed = publishChannelProfileSchema.safeParse(input);
   if (!parsed.success) return denied("INVALID_INPUT");
+  const now = clock();
   return db.transaction(async (transaction) => {
-    const brands = new BrandDao(transaction);
-    if (!await brands.lockOwner(ownerId)) return denied("NOT_FOUND");
-    const brand = await brands.owned(ownerId, parsed.data.brandId);
-    if (!brand || brand.status !== "active") return denied("NOT_FOUND");
+    const access = await lockProfileWriteOwner(transaction, actorId, parsed.data.brandId, now);
+    if ("error" in access) return access;
+    const { ownerId } = access;
     const dao = new ChannelProfileDao(transaction);
-    const now = clock();
     const current = await dao.findProfile(ownerId, parsed.data.brandId, parsed.data.channelKey);
     const profileId = current?.id ?? randomUUID();
     if (!current) {
@@ -62,10 +90,21 @@ export async function publishChannelProfile(
   });
 }
 
-export async function listChannelProfiles(db: DatabaseConnection, ownerId: string, brandId: string) {
+export async function listChannelProfiles(
+  db: DatabaseConnection,
+  actorId: string,
+  brandId: string,
+  now = new Date().toISOString(),
+) {
   if (!brandIdSchema.safeParse(brandId).success) return denied("INVALID_INPUT");
-  const brand = await new BrandDao(db).owned(ownerId, brandId);
+  const scope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+  if (!scope) return denied("NOT_FOUND");
+  const brand = await new BrandDao(db).owned(scope.ownerId, brandId);
   if (!brand) return denied("NOT_FOUND");
-  const versions = await new ChannelProfileDao(db).listVersions(ownerId, brandId);
-  return { brandId, readOnly: brand.status !== "active", versions };
+  const versions = await new ChannelProfileDao(db).listVersions(scope.ownerId, brandId);
+  return {
+    brandId,
+    readOnly: brand.status !== "active" || !brandDutyAllows(scope.role, "write"),
+    versions,
+  };
 }
