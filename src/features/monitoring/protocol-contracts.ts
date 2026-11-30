@@ -79,7 +79,7 @@ export type SamplingProtocolPinView = {
 };
 
 export type SamplingProtocolList = {
-  brands: { id: string }[];
+  brands: { id: string; canWrite: boolean; canPin: boolean }[];
   protocols: SamplingProtocolView[];
   pins: SamplingProtocolPinView[];
 };

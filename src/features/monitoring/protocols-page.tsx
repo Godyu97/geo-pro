@@ -1,8 +1,10 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { loadOwnedLabels } from "../team-access/commands.ts";
 import { listSamplingProtocols } from "./protocol-commands.ts";
 import { ProtocolsPanel } from "./protocols-panel";
@@ -16,39 +18,51 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-export default async function SamplingProtocolsPage() {
+export default async function SamplingProtocolsPage({ searchParams }: {
+  searchParams: Promise<{ brandId?: string | string[] }>;
+}) {
   const { user } = await requireSession();
+  const { brandId } = await searchParams;
+  const selected = brandIdSchema.optional().safeParse(brandId);
+  if (!selected.success) notFound();
+  const brandPath = selected.data ? `/dashboard/brands/${selected.data}` : undefined;
+  const returnPath = selected.data ? `${protocolsPath}?brandId=${selected.data}` : protocolsPath;
   const locale = await getLocale();
   const t = await getTranslator("samplingProtocols");
   const messages = getMessages(locale).samplingProtocols;
-  const connection = getConnection();
-  let workspace = null;
+  let workspace;
+  let labels: Awaited<ReturnType<typeof loadOwnedLabels>> = [];
   try {
-    workspace = await listSamplingProtocols(connection, user.id);
+    const connection = getConnection();
+    workspace = await listSamplingProtocols(connection, user.id, selected.data);
+    labels = workspace ? await loadOwnedLabels(connection, workspace.brands.map((brand) => brand.id)) : [];
   } catch {
     console.error("sampling-protocols-page-unavailable");
+    workspace = undefined;
   }
-  if (!workspace) {
+  if (workspace === null) notFound();
+  if (workspace === undefined) {
     return (
       <header className="min-w-0 space-y-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t("title")}</h1>
         <p role="alert" className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("SERVICE_UNAVAILABLE")}</p>
         <div className="flex flex-wrap gap-2">
           <Button asChild className={actionClass}>
-            <a href={protocolsPath}>{t("reload")}</a>
+            <a href={returnPath}>{t("reload")}</a>
           </Button>
           <Button asChild variant="outline" className={actionClass}>
-            <Link href={overviewPath} prefetch={false}>{t("backMonitoring")}</Link>
+            <Link href={brandPath ?? overviewPath} prefetch={false}>{t(brandPath ? "backBrand" : "backMonitoring")}</Link>
           </Button>
         </div>
       </header>
     );
   }
-  const labels = await loadOwnedLabels(connection, workspace.brands.map((brand) => brand.id)).catch(() => []);
+  const currentBrand = labels.find((label) => label.brandId === selected.data);
   return (
     <div className="min-w-0 space-y-6">
       <header className="space-y-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t("title")}</h1>
+        {currentBrand && <p className="font-medium wrap-anywhere">{currentBrand.name}</p>}
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{t("description")}</p>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{t("fixtureNote")}</p>
         <div className="flex flex-wrap gap-2">
@@ -56,20 +70,18 @@ export default async function SamplingProtocolsPage() {
             <Button asChild className={actionClass}>
               <Link href="/dashboard/brands" prefetch={false}>{t("goBrands")}</Link>
             </Button>
-          ) : (
-            <>
-              <Button asChild className={actionClass}>
-                <a href="#protocol-brand">{t("startDraft")}</a>
-              </Button>
-              {workspace.protocols.length > 0 && (
-                <Button asChild variant="outline" className={actionClass}>
-                  <a href="#protocol-families">{t("browseProtocols")}</a>
-                </Button>
-              )}
-            </>
+          ) : workspace.brands.some((brand) => brand.canWrite) && (
+            <Button asChild className={actionClass}>
+              <a href="#protocol-brand">{t("startDraft")}</a>
+            </Button>
+          )}
+          {workspace.protocols.length > 0 && (
+            <Button asChild variant="outline" className={actionClass}>
+              <a href="#protocol-families">{t("browseProtocols")}</a>
+            </Button>
           )}
           <Button asChild variant="outline" className={actionClass}>
-            <Link href={overviewPath} prefetch={false}>{t("backMonitoring")}</Link>
+            <Link href={brandPath ?? overviewPath} prefetch={false}>{t(brandPath ? "backBrand" : "backMonitoring")}</Link>
           </Button>
         </div>
       </header>
@@ -79,6 +91,7 @@ export default async function SamplingProtocolsPage() {
         pins={workspace.pins}
         labels={labels}
         messages={messages}
+        returnPath={returnPath}
       />
     </div>
   );

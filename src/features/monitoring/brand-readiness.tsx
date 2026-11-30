@@ -103,10 +103,11 @@ export async function BrandMonitoringReadiness({
   promoted?: boolean;
 }) {
   const locale = await getLocale();
-  const [t, monitoring, quotas] = await Promise.all([
+  const [t, monitoring, quotas, protocols] = await Promise.all([
     getTranslator("brands"),
     getTranslator("monitoring"),
     getTranslator("quotas"),
+    getTranslator("samplingProtocols"),
   ]);
   const action = readinessAction(historical, result);
   if (result.kind === "unavailable") {
@@ -170,11 +171,15 @@ export async function BrandMonitoringReadiness({
       })}</p>
       <p className="leading-6 text-muted-foreground">{t("readinessFactsNote")}</p>
       {protocol ? (
-        <p>{t("readinessProtocol", {
-          version: formatNumber(locale, protocol.version),
-          region: protocol.targetRegion,
-          timezone: protocol.timezone,
-        })}</p>
+        <div className="space-y-1">
+          <p>{t("readinessProtocol", {
+            version: formatNumber(locale, protocol.version),
+            region: protocol.targetRegion,
+            timezone: protocol.timezone,
+          })}</p>
+          <p>{protocols(protocol.newSessionRequired ? "sessionOn" : "sessionOff")}{" "}
+            {protocols(protocol.searchRequired ? "searchOn" : "searchOff")}</p>
+        </div>
       ) : <p>{t("readinessNoProtocol")}</p>}
       {steps.length > 0 && (
         <ul className="space-y-2">
@@ -190,7 +195,7 @@ export async function BrandMonitoringReadiness({
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href="/dashboard/settings#monitoring-capabilities" prefetch={false}>{t("readinessOpenChannels")}</Link>
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href="/dashboard/settings#pilot-quotas" prefetch={false}>{t("readinessOpenQuota")}</Link>
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href={`/dashboard/settings/usage?brandId=${brand.id}`} prefetch={false}>{quotas("openUsage")}</Link>
-        <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href="/dashboard/monitoring/protocols" prefetch={false}>{t("readinessOpenProtocols")}</Link>
+        <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href={`/dashboard/monitoring/protocols?brandId=${brand.id}`} prefetch={false}>{t("readinessOpenProtocols")}</Link>
       </div>
       {(report.canConfirm && !(promoted && action.kind === "confirm")) ? (
         <Button asChild>

@@ -481,10 +481,14 @@ ${profileWrite}`));
 
 const protocolCommands = path.join(fixture, "src/features/monitoring/protocol-commands.ts");
 const protocolSource = await readFile(protocolCommands, "utf8");
-const protocolRead = "export async function listSamplingProtocols(db: DatabaseConnection, ownerId: string): Promise<SamplingProtocolList> {";
+const protocolRead = `export async function listSamplingProtocols(
+  db: DatabaseConnection,
+  actorId: string,
+  brandId?: string,
+): Promise<SamplingProtocolList | null> {`;
 const protocolWrite = `export async function createSamplingProtocol(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: CreateSamplingProtocolInput,
   clock: Clock = systemClock,
 ): Promise<{ protocol: SamplingProtocolView } | { error: SamplingProtocolError }> {`;

@@ -19,10 +19,11 @@ import {
 import {
   SamplingProtocolDao,
   samplingProtocolFamilyQuery,
-  samplingProtocolPinsForOwnerQuery,
-  samplingProtocolsForOwnerQuery,
+  samplingProtocolPinsQuery,
+  samplingProtocolsQuery,
 } from "../../src/features/monitoring/protocol-dao.ts";
 import { samplingProtocolFingerprint } from "../../src/features/monitoring/protocol.ts";
+import { grantBrandMember, revokeBrandGrant } from "../../src/features/team-access/commands.ts";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
@@ -408,9 +409,10 @@ for (const kind of ["sqlite", "postgresql"]) {
         if (db.kind === "postgresql") await db.query("ANALYZE sampling_protocol");
         if (db.kind === "postgresql") await db.query("ANALYZE run_protocol_pin");
         const explain = db.kind === "postgresql" ? "EXPLAIN (COSTS OFF) " : "EXPLAIN QUERY PLAN ";
-        const ownerQuery = samplingProtocolsForOwnerQuery(owner);
+        const scopes = [{ ownerId: owner, brandId: brand }];
+        const ownerQuery = samplingProtocolsQuery(scopes);
         const ownerPlan = JSON.stringify(await queryWithParameters(db, explain + ownerQuery.sql, ownerQuery.values));
-        assert.match(ownerPlan, /sampling_protocol_owner_idx/);
+        assert.match(ownerPlan, /sampling_protocol_(owner_idx|operation_uidx)/);
         if (db.kind === "postgresql") assert.doesNotMatch(ownerPlan, /Seq Scan on sampling_protocol/);
         const readinessWatch = watch(db);
         await new SamplingProtocolDao(readinessWatch.connection).latestFrozenForBrand(owner, brand);
@@ -425,10 +427,47 @@ for (const kind of ["sqlite", "postgresql"]) {
         const familyQuery = samplingProtocolFamilyQuery(owner, created.protocol.protocolId);
         const familyPlan = JSON.stringify(await queryWithParameters(db, explain + familyQuery.sql, familyQuery.values));
         assert.match(familyPlan, /sampling_protocol_(family_idx|version_key)/);
-        const pinQuery = samplingProtocolPinsForOwnerQuery(owner);
+        const pinQuery = samplingProtocolPinsQuery(scopes);
         const pinPlan = JSON.stringify(await queryWithParameters(db, explain + pinQuery.sql, pinQuery.values));
         assert.match(pinPlan, /run_protocol_pin_owner_idx|run_protocol_pin/);
         assert.equal(await countBy(db, "run_protocol_pin", "run_id", bareRun), 0);
+
+        const savedPin = await dao.pinForRun(owner, pinnedRun);
+        const [member, readOnly] = await Promise.all([account(db), account(db)]);
+        const memberGrant = await grantBrandMember(db, owner, { userId: member, brandId: brand, role: "member" }, time);
+        assert.ok(memberGrant.grant);
+        assert.ok((await grantBrandMember(db, owner, { userId: readOnly, brandId: brand, role: "read_only" }, time)).grant);
+        const memberList = watch(db);
+        const accessible = await listSamplingProtocols(memberList.connection, member);
+        assert.deepEqual(accessible.brands, [{ id: brand, canWrite: true, canPin: false }]);
+        assert.deepEqual(accessible.pins, listed.pins);
+        assert.deepEqual(accessible.protocols, listed.protocols);
+        assert.equal(memberList.captured.length, 3);
+        assert.equal(await listSamplingProtocols(db, member, otherBrand), null);
+        assert.equal(await listSamplingProtocols(db, outsider, brand), null);
+        assert.deepEqual((await listSamplingProtocols(db, readOnly, brand)).brands, [{ id: brand, canWrite: false, canPin: false }]);
+
+        const input = { brandId: brand, operationId: randomUUID(), ...fields };
+        assert.deepEqual(await createSamplingProtocol(db, readOnly, input, clock), { error: "FORBIDDEN" });
+        const memberDraft = await createSamplingProtocol(db, member, input, clock);
+        assert.equal(memberDraft.protocol.status, "draft");
+        assert.equal((await dao.rowForOwner(owner, memberDraft.protocol.id)).ownerId, owner);
+        const freezeInput = { operationId: randomUUID(), ...fields };
+        assert.deepEqual(await freezeSamplingProtocol(db, readOnly, memberDraft.protocol.protocolId, freezeInput, clock), { error: "FORBIDDEN" });
+        assert.deepEqual(await freezeSamplingProtocol(db, outsider, memberDraft.protocol.protocolId, freezeInput, clock), { error: "NOT_FOUND" });
+        const memberFrozen = await freezeSamplingProtocol(db, member, memberDraft.protocol.protocolId, freezeInput, clock);
+        assert.equal(memberFrozen.protocol.status, "frozen");
+        assert.equal(memberFrozen.protocol.id, memberDraft.protocol.id);
+        assert.deepEqual(await freezeSamplingProtocol(db, member, memberDraft.protocol.protocolId, freezeInput, clock), memberFrozen);
+        assert.equal((await dao.latestFrozenForBrand(owner, brand)).id, memberFrozen.protocol.id);
+        assert.deepEqual((await listSamplingProtocols(db, readOnly, brand)).protocols[0], memberFrozen.protocol);
+        assert.equal(savedPin.version, 1);
+        assert.deepEqual(await dao.pinForRun(owner, pinnedRun), savedPin);
+        assert.deepEqual(await runSnapshot(db, pinnedRun), beforeRun);
+        assert.deepEqual(await pinSamplingProtocol(db, member, pinnedRun, { protocolId: memberDraft.protocol.protocolId, version: 1 }, clock), { error: "NOT_FOUND" });
+        assert.ok((await revokeBrandGrant(db, owner, memberGrant.grant.id, time)).grant);
+        assert.equal(await listSamplingProtocols(db, member, brand), null);
+        assert.deepEqual(await freezeSamplingProtocol(db, member, memberDraft.protocol.protocolId, freezeInput, clock), { error: "NOT_FOUND" });
       } finally {
         await ddl.cleanup();
       }

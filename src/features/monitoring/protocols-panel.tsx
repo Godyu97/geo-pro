@@ -11,6 +11,7 @@ import { loginPath } from "@/lib/auth/return-to";
 import { useLocale } from "@/lib/i18n/client";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
+import { createOperationId } from "@/lib/operation-id";
 import { brandIdSchema } from "../brands/contracts.ts";
 import {
   createSamplingProtocolSchema,
@@ -18,6 +19,7 @@ import {
   pinSamplingProtocolSchema,
   samplingProtocolErrors,
   type SamplingProtocolError,
+  type SamplingProtocolList,
   type SamplingProtocolPinView,
   type SamplingProtocolStatus,
   type SamplingProtocolView,
@@ -30,7 +32,6 @@ type Notice = { kind: "status" | "alert"; text: string };
 const selectClass = "h-10 w-full min-w-0 scroll-mt-24 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 const inputClass = "h-10 bg-background";
 const actionClass = "min-h-10 whitespace-normal justify-self-start text-center aria-disabled:opacity-60";
-const returnPath = "/dashboard/monitoring/protocols";
 
 const statusKey: Record<SamplingProtocolStatus, keyof Copy> = {
   draft: "statusDraft",
@@ -76,25 +77,30 @@ function familiesOf(protocols: readonly SamplingProtocolView[]) {
   return [...families.values()];
 }
 
-export function ProtocolsPanel({ brands, protocols, pins, labels, messages }: {
-  brands: { id: string }[];
+export function ProtocolsPanel({ brands, protocols, pins, labels, messages, returnPath }: {
+  brands: SamplingProtocolList["brands"];
   protocols: SamplingProtocolView[];
   pins: SamplingProtocolPinView[];
   labels: { brandId: string; name: string }[];
   messages: Copy;
+  returnPath: string;
 }) {
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
   const labelFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
   const when = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
   const families = familiesOf(protocols);
+  const brandAccess = new Map(brands.map((brand) => [brand.id, brand]));
+  const writableBrands = brands.filter((brand) => brand.canWrite);
 
   return (
     <div className="min-w-0 space-y-6">
-      {brands.length === 0 ? (
-        <p className="rounded-xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground">{t("noBrands")}</p>
+      {writableBrands.length === 0 ? (
+        <p className="rounded-xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground">
+          {t(brands.length ? "readOnly" : "noBrands")}
+        </p>
       ) : (
-        <CreateForm brands={brands} labelFor={labelFor} t={t} />
+        <CreateForm brands={writableBrands} labelFor={labelFor} t={t} returnPath={returnPath} />
       )}
 
       <section aria-labelledby="protocol-families" className="space-y-4">
@@ -113,6 +119,7 @@ export function ProtocolsPanel({ brands, protocols, pins, labels, messages }: {
               const ordered = [...versions].sort((left, right) => left.version - right.version);
               const latest = ordered[ordered.length - 1];
               if (!latest) return null;
+              const access = brandAccess.get(latest.brandId);
               return (
                 <li key={latest.protocolId}>
                   <Card size="sm" className="min-w-0">
@@ -153,11 +160,13 @@ export function ProtocolsPanel({ brands, protocols, pins, labels, messages }: {
                                 <dd>{protocol.searchRequired ? t("searchOn") : t("searchOff")}</dd>
                               </div>
                             </dl>
-                            {protocol.status === "frozen" ? <PinForm protocol={protocol} pins={pins} t={t} /> : null}
+                            {protocol.status === "frozen" && (
+                              <RunPins protocol={protocol} pins={pins} canPin={access?.canPin ?? false} t={t} returnPath={returnPath} />
+                            )}
                           </li>
                         ))}
                       </ul>
-                      <FreezeForm protocol={latest} t={t} />
+                      {access?.canWrite && <FreezeForm protocol={latest} t={t} returnPath={returnPath} />}
                     </CardContent>
                   </Card>
                 </li>
@@ -170,10 +179,11 @@ export function ProtocolsPanel({ brands, protocols, pins, labels, messages }: {
   );
 }
 
-function CreateForm({ brands, labelFor, t }: {
+function CreateForm({ brands, labelFor, t, returnPath }: {
   brands: { id: string }[];
   labelFor: (brandId: string) => string;
   t: Translator;
+  returnPath: string;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
@@ -185,7 +195,7 @@ function CreateForm({ brands, labelFor, t }: {
     const form = event.currentTarget;
     const data = new FormData(form);
     const parsed = createSamplingProtocolSchema.safeParse({
-      operationId: crypto.randomUUID(),
+      operationId: createOperationId(),
       brandId: String(data.get("brandId") ?? ""),
       newSessionRequired: data.get("newSessionRequired") === "on",
       searchRequired: data.get("searchRequired") === "on",
@@ -292,7 +302,7 @@ function CreateForm({ brands, labelFor, t }: {
   );
 }
 
-function FreezeForm({ protocol, t }: { protocol: SamplingProtocolView; t: Translator }) {
+function FreezeForm({ protocol, t, returnPath }: { protocol: SamplingProtocolView; t: Translator; returnPath: string }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -302,7 +312,7 @@ function FreezeForm({ protocol, t }: { protocol: SamplingProtocolView; t: Transl
     if (pending) return;
     const data = new FormData(event.currentTarget);
     const parsed = freezeSamplingProtocolSchema.safeParse({
-      operationId: crypto.randomUUID(),
+      operationId: createOperationId(),
       newSessionRequired: data.get("newSessionRequired") === "on",
       searchRequired: data.get("searchRequired") === "on",
       targetRegion: String(data.get("targetRegion") ?? ""),
@@ -369,15 +379,18 @@ function FreezeForm({ protocol, t }: { protocol: SamplingProtocolView; t: Transl
   );
 }
 
-function PinForm({ protocol, pins, t }: {
+function RunPins({ protocol, pins, canPin, t, returnPath }: {
   protocol: SamplingProtocolView;
   pins: SamplingProtocolPinView[];
+  canPin: boolean;
   t: Translator;
+  returnPath: string;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const matched = pins.filter((pin) => pin.protocolId === protocol.protocolId && pin.version === protocol.version);
+  if (!canPin && matched.length === 0) return null;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -418,8 +431,8 @@ function PinForm({ protocol, pins, t }: {
   }
 
   return (
-    <form onSubmit={submit} className="grid min-w-0 gap-3 border-t pt-3">
-      <h4 className="text-sm font-medium">{t("pinTitle")}</h4>
+    <div className="grid min-w-0 gap-3 border-t pt-3">
+      {canPin && <h4 className="text-sm font-medium">{t("pinTitle")}</h4>}
       <NoticeBanner notice={notice} />
       {matched.length === 0 ? (
         <p className="rounded-lg border border-dashed bg-background px-3 py-2 text-sm leading-6 text-muted-foreground">{t("pinEmpty")}</p>
@@ -432,24 +445,26 @@ function PinForm({ protocol, pins, t }: {
           ))}
         </ul>
       )}
-      <div className="min-w-0 space-y-1.5">
-        <Label htmlFor={`pin-run-${protocol.id}`}>{t("runId")}</Label>
-        <Input
-          id={`pin-run-${protocol.id}`}
-          name="runId"
-          type="text"
-          required
-          maxLength={36}
-          autoComplete="off"
-          spellCheck={false}
-          readOnly={pending}
-          className={inputClass}
-        />
-      </div>
-      <Button type="submit" variant="outline" aria-disabled={pending} className={actionClass}>
-        {pending ? t("pinning") : t("pinAction")}
-      </Button>
-      <p role="status" className="sr-only">{pending ? t("pinning") : ""}</p>
-    </form>
+      {canPin && <form onSubmit={submit} className="grid min-w-0 gap-3">
+        <div className="min-w-0 space-y-1.5">
+          <Label htmlFor={`pin-run-${protocol.id}`}>{t("runId")}</Label>
+          <Input
+            id={`pin-run-${protocol.id}`}
+            name="runId"
+            type="text"
+            required
+            maxLength={36}
+            autoComplete="off"
+            spellCheck={false}
+            readOnly={pending}
+            className={inputClass}
+          />
+        </div>
+        <Button type="submit" variant="outline" aria-disabled={pending} className={actionClass}>
+          {pending ? t("pinning") : t("pinAction")}
+        </Button>
+        <p role="status" className="sr-only">{pending ? t("pinning") : ""}</p>
+      </form>}
+    </div>
   );
 }

@@ -56,8 +56,13 @@ export async function samplingProtocolListResponse(request: Request) {
   const gate = await requireTrustedOrigin(request);
   if ("error" in gate) return gate.error;
   try {
-    if (new URL(request.url).searchParams.size) return failure("INVALID_INPUT");
-    return json(await listSamplingProtocols(getConnection(), gate.session.session.user.id));
+    const params = new URL(request.url).searchParams;
+    const brandId = params.get("brandId");
+    if (params.size !== Number(brandId !== null) || (brandId !== null && !brandIdSchema.safeParse(brandId).success)) {
+      return failure("INVALID_INPUT");
+    }
+    const protocols = await listSamplingProtocols(getConnection(), gate.session.session.user.id, brandId ?? undefined);
+    return protocols ? json(protocols) : failure("NOT_FOUND");
   } catch (error) {
     const traceId = randomUUID();
     console.error("sampling-protocol-list-unavailable", { traceId, name: error instanceof Error ? error.name : "Error" });

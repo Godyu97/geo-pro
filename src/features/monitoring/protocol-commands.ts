@@ -1,8 +1,11 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { DatabaseConnection } from "../../lib/db/connection.ts";
+import type { DatabaseConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
+import { brandDutyAllows } from "../team-access/rules.ts";
 import { samplingProtocolFingerprint } from "./protocol.ts";
 import {
   type CreateSamplingProtocolInput,
@@ -68,12 +71,28 @@ function sameFields(left: SamplingProtocolRecord, right: SamplingProtocolRecord)
     && left.brandId === right.brandId;
 }
 
-export async function listSamplingProtocols(db: DatabaseConnection, ownerId: string): Promise<SamplingProtocolList> {
+export async function listSamplingProtocols(
+  db: DatabaseConnection,
+  actorId: string,
+  brandId?: string,
+): Promise<SamplingProtocolList | null> {
   return db.transaction(async (tx) => {
+    const now = systemClock();
+    const scopes = brandId
+      ? [await authorizeBrandActor(tx, actorId, brandId, "read", now)].filter((scope) => scope !== null)
+      : await new TeamAccessDao(tx).accessibleBrands(actorId, now);
+    if (brandId && scopes.length === 0) return null;
+    const selectedWriteScope = brandId && brandDutyAllows(scopes[0].role, "write")
+      ? await authorizeBrandActor(tx, actorId, brandId, "write", now)
+      : null;
+    const brands = scopes.map((scope) => {
+      const canWrite = brandId ? selectedWriteScope !== null : brandDutyAllows(scope.role, "write");
+      return { id: scope.brandId, canWrite, canPin: canWrite && scope.ownerId === actorId };
+    });
+    if (scopes.length === 0) return { brands, protocols: [], pins: [] };
     const dao = new SamplingProtocolDao(tx);
-    const brands = await dao.activeBrandIds(ownerId);
-    const protocols = await dao.protocolsForOwner(ownerId);
-    const pins = await dao.pinsForOwner(ownerId);
+    const protocols = await dao.protocolsForBrands(scopes);
+    const pins = await dao.pinsForBrands(scopes);
     const byVersion = new Map(protocols.map((row) => [`${row.protocolId}:${row.version}`, row]));
     return {
       brands,
@@ -86,22 +105,35 @@ export async function listSamplingProtocols(db: DatabaseConnection, ownerId: str
   });
 }
 
+async function lockProtocolWrite(
+  tx: TransactionConnection,
+  actorId: string,
+  brandId: string,
+): Promise<{ ownerId: string } | { error: "FORBIDDEN" | "NOT_FOUND" }> {
+  const scope = await authorizeBrandActor(tx, actorId, brandId, "write");
+  if (scope && await new BrandDao(tx).lockOwner(scope.ownerId)) {
+    const current = await authorizeBrandActor(tx, actorId, brandId, "write");
+    if (current?.ownerId === scope.ownerId) return { ownerId: scope.ownerId };
+  }
+  const read = await authorizeBrandActor(tx, actorId, brandId, "read");
+  return { error: read?.role === "read_only" ? "FORBIDDEN" : "NOT_FOUND" };
+}
+
 export async function createSamplingProtocol(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: CreateSamplingProtocolInput,
   clock: Clock = systemClock,
 ): Promise<{ protocol: SamplingProtocolView } | { error: SamplingProtocolError }> {
   return db.transaction(async (tx) => {
-    const brands = new BrandDao(tx);
-    if (!await brands.lockOwner(ownerId)) return failed("NOT_FOUND");
-    const owned = await brands.owned(ownerId, input.brandId);
-    if (!owned || owned.status !== "active") return failed("NOT_FOUND");
+    const access = await lockProtocolWrite(tx, actorId, input.brandId);
+    if ("error" in access) return failed(access.error);
+    const { ownerId } = access;
     const dao = new SamplingProtocolDao(tx);
     const fingerprint = samplingProtocolFingerprint(input);
-    const existing = await dao.byOperation(ownerId, input.operationId);
+    const existing = await dao.byOperation(ownerId, input.brandId, input.operationId);
     if (existing) {
-      if (existing.brandId !== input.brandId || existing.fingerprint !== fingerprint) return failed("OPERATION_CONFLICT");
+      if (existing.fingerprint !== fingerprint) return failed("OPERATION_CONFLICT");
       return { protocol: toView(existing) };
     }
     const id = randomUUID();
@@ -131,17 +163,20 @@ export async function createSamplingProtocol(
 
 export async function freezeSamplingProtocol(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   protocolId: string,
   input: FreezeSamplingProtocolInput,
   clock: Clock = systemClock,
 ): Promise<{ protocol: SamplingProtocolView } | { error: SamplingProtocolError }> {
   return db.transaction(async (tx) => {
-    const brands = new BrandDao(tx);
-    if (!await brands.lockOwner(ownerId)) return failed("NOT_FOUND");
     const dao = new SamplingProtocolDao(tx);
+    const brandId = await dao.familyBrand(protocolId);
+    if (!brandId) return failed("NOT_FOUND");
+    const access = await lockProtocolWrite(tx, actorId, brandId);
+    if ("error" in access) return failed(access.error);
+    const { ownerId } = access;
     const fingerprint = samplingProtocolFingerprint(input);
-    const byOperation = await dao.byOperation(ownerId, input.operationId);
+    const byOperation = await dao.byOperation(ownerId, brandId, input.operationId);
     if (byOperation) {
       if (byOperation.fingerprint !== fingerprint || byOperation.protocolId !== protocolId) return failed("OPERATION_CONFLICT");
       if (byOperation.status === "draft") await dao.markFrozen(byOperation, input.operationId);
@@ -153,9 +188,7 @@ export async function freezeSamplingProtocol(
     }
     const versions = await dao.family(ownerId, protocolId);
     const head = versions[0];
-    if (!head) return failed("NOT_FOUND");
-    const owned = await brands.owned(ownerId, head.brandId);
-    if (!owned || owned.status !== "active") return failed("NOT_FOUND");
+    if (!head || head.brandId !== brandId) return failed("NOT_FOUND");
     const frozen = versions.find((row) => row.status === "frozen" && row.fingerprint === fingerprint);
     if (frozen) return { protocol: toView(frozen) };
     const draft = versions.find((row) => row.status === "draft" && row.fingerprint === fingerprint);
@@ -212,6 +245,8 @@ export async function pinSamplingProtocol(
     const dao = new SamplingProtocolDao(tx);
     const run = await dao.runForOwner(ownerId, runId);
     if (!run) return failed("NOT_FOUND");
+    const scope = await authorizeBrandActor(tx, ownerId, run.brandId, "write");
+    if (!scope || scope.ownerId !== ownerId) return failed("NOT_FOUND");
     const version = await dao.versionForOwner(ownerId, input.protocolId, input.version);
     if (!version || version.brandId !== run.brandId) return failed("NOT_FOUND");
     if (version.status !== "frozen") return failed("NOT_FROZEN");
@@ -220,8 +255,6 @@ export async function pinSamplingProtocol(
       if (existing.protocolId === version.protocolId && existing.version === version.version) return { pin: toPin(existing, version) };
       return failed("PIN_CONFLICT");
     }
-    const owned = await brands.owned(ownerId, run.brandId);
-    if (!owned || owned.status !== "active") return failed("NOT_FOUND");
     await dao.insertPin({
       runId,
       brandId: run.brandId,

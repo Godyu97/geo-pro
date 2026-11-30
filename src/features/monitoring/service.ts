@@ -136,6 +136,8 @@ export async function readBrandMonitoringReadiness(ownerId: string, brand: {
         version: frozen.version,
         targetRegion: frozen.targetRegion,
         timezone: frozen.timezone,
+        newSessionRequired: frozen.newSessionRequired === 1,
+        searchRequired: frozen.searchRequired === 1,
       } : null,
       report: classifyMonitoringReadiness({
         brandStatus: brand.status,

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
+import type { BrandScope } from "../team-access/brand-scope.ts";
 import {
   samplingProtocolFamilyLimit,
   samplingProtocolListLimit,
@@ -75,13 +76,31 @@ const protocolColumns = `id, protocol_id AS "protocolId", brand_id AS "brandId",
 const pinColumns = `run_id AS "runId", brand_id AS "brandId", owner_id AS "ownerId",
   protocol_id AS "protocolId", version, created_at AS "createdAt"`;
 
-export function samplingProtocolsForOwnerQuery(ownerId: string) {
+type ProtocolScope = Pick<BrandScope, "ownerId" | "brandId">;
+
+function scopeFilter(scopes: readonly ProtocolScope[]) {
+  const brandsByOwner = new Map<string, string[]>();
+  for (const { ownerId, brandId } of scopes) {
+    const brands = brandsByOwner.get(ownerId) ?? [];
+    brands.push(brandId);
+    brandsByOwner.set(ownerId, brands);
+  }
+  const values: QueryValue[] = [];
+  const clauses = Array.from(brandsByOwner, ([ownerId, brands]) => {
+    values.push(ownerId, ...brands);
+    return `(owner_id = ? AND brand_id IN (${brands.map(() => "?").join(", ")}))`;
+  });
+  return { predicate: clauses.join(" OR ") || "1 = 0", values };
+}
+
+export function samplingProtocolsQuery(scopes: readonly ProtocolScope[]) {
+  const { predicate, values } = scopeFilter(scopes);
   return {
     sql: `SELECT ${protocolColumns} FROM sampling_protocol
-      WHERE owner_id = ?
-      ORDER BY created_at ASC, id ASC
+      WHERE ${predicate}
+      ORDER BY created_at DESC, id DESC
       LIMIT ?`,
-    values: [ownerId, samplingProtocolListLimit] as QueryValue[],
+    values: [...values, samplingProtocolListLimit],
   };
 }
 
@@ -95,13 +114,14 @@ export function samplingProtocolFamilyQuery(ownerId: string, protocolId: string)
   };
 }
 
-export function samplingProtocolPinsForOwnerQuery(ownerId: string) {
+export function samplingProtocolPinsQuery(scopes: readonly ProtocolScope[]) {
+  const { predicate, values } = scopeFilter(scopes);
   return {
     sql: `SELECT ${pinColumns} FROM run_protocol_pin
-      WHERE owner_id = ?
+      WHERE ${predicate}
       ORDER BY created_at ASC, run_id ASC
       LIMIT ?`,
-    values: [ownerId, samplingProtocolPinListLimit] as QueryValue[],
+    values: [...values, samplingProtocolPinListLimit],
   };
 }
 
@@ -112,21 +132,16 @@ export class SamplingProtocolDao {
     this.db = db;
   }
 
-  async activeBrandIds(ownerId: string) {
-    const rows = await queryWithParameters(
-      this.db,
-      `SELECT id FROM brand
-        WHERE owner_id = ? AND status = 'active' AND frozen_at IS NULL
-        ORDER BY created_at ASC, id ASC
-        LIMIT ?`,
-      [ownerId, 20],
-    );
-    return z.array(z.object({ id: brandIdSchema })).parse(rows);
+  async protocolsForBrands(scopes: readonly ProtocolScope[]) {
+    const query = samplingProtocolsQuery(scopes);
+    return z.array(protocolRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
-  async protocolsForOwner(ownerId: string) {
-    const query = samplingProtocolsForOwnerQuery(ownerId);
-    return z.array(protocolRow).parse(await queryWithParameters(this.db, query.sql, query.values));
+  async familyBrand(protocolId: string) {
+    const [row] = await queryWithParameters(this.db,
+      `SELECT brand_id AS "brandId" FROM sampling_protocol WHERE id = ? AND protocol_id = ?`,
+      [protocolId, protocolId]);
+    return row ? brandIdSchema.parse(row.brandId) : null;
   }
 
   async latestFrozenForBrand(ownerId: string, brandId: string) {
@@ -143,13 +158,13 @@ export class SamplingProtocolDao {
     return z.array(protocolRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
-  async byOperation(ownerId: string, operationId: string) {
+  async byOperation(ownerId: string, brandId: string, operationId: string) {
     const rows = await queryWithParameters(
       this.db,
       `SELECT ${protocolColumns} FROM sampling_protocol
-        WHERE owner_id = ? AND operation_id = ?
+        WHERE owner_id = ? AND brand_id = ? AND operation_id = ?
         LIMIT 1`,
-      [ownerId, operationId],
+      [ownerId, brandId, operationId],
     );
     return z.array(protocolRow).parse(rows)[0] ?? null;
   }
@@ -212,8 +227,8 @@ export class SamplingProtocolDao {
     return z.array(runRow).parse(rows)[0] ?? null;
   }
 
-  async pinsForOwner(ownerId: string) {
-    const query = samplingProtocolPinsForOwnerQuery(ownerId);
+  async pinsForBrands(scopes: readonly ProtocolScope[]) {
+    const query = samplingProtocolPinsQuery(scopes);
     return z.array(pinRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
