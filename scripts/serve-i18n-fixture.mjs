@@ -405,7 +405,9 @@ ${entitlementsRead}`));
 
 const sharesPage = path.join(fixture, "src/features/commercial/shares-page.tsx");
 const sharesSource = await readFile(sharesPage, "utf8");
-const sharesRead = "    workspace = await loadShareWorkspace(getConnection(), user.id);";
+const sharesRead = `    workspace = requestedBrandId
+      ? await loadShareWorkspaceForBrand(getConnection(), user.id, requestedBrandId)
+      : await loadShareWorkspace(getConnection(), user.id);`;
 assert.ok(sharesSource.includes(sharesRead));
 await writeFile(sharesPage, sharesSource.replace(sharesRead, `    const probe = (await (await import("next/headers")).cookies()).get("geo-shares-read")?.value;
     if (probe === "slow") await new Promise(resolve => setTimeout(resolve, 1800));

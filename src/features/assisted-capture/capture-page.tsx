@@ -141,10 +141,10 @@ export default async function CapturePage({
           <Link href={consumerAnswersHref} prefetch={false} className={relatedLinkClass}>
             {t("openConsumerAnswers")}
           </Link>
-          <Link href="/dashboard/monitoring/plans" prefetch={false} className={relatedLinkClass}>
+          <Link href={`/dashboard/monitoring/plans?${brandQuery}`} prefetch={false} className={relatedLinkClass}>
             {t("openPlans")}
           </Link>
-          <Link href="/dashboard/monitoring/protocols" prefetch={false} className={relatedLinkClass}>
+          <Link href={`/dashboard/monitoring/protocols?${brandQuery}`} prefetch={false} className={relatedLinkClass}>
             {t("openProtocols")}
           </Link>
           <Link href={`/dashboard/monitoring/new?${brandQuery}`} prefetch={false} className={relatedLinkClass}>

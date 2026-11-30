@@ -50,6 +50,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-11-30，探索观察（`/dashboard/monitoring/explorations`、`/api/monitoring/explorations`）与演示空间（`/dashboard/monitoring/demo`、`/api/monitoring/demo-observations`、`/api/monitoring/demo`）已接入 `authorizeBrandActor` / `workspaceBrand` 与事务加锁重验，并将浏览器操作号替换为非安全 HTTP 兼容的 `createOperationId()`。开发环境已实测持久 `member` 从 `/dashboard/monitoring/overview?brandId=674a4755` 分别进入探索观察与演示空间保存记录并由 `owner` 回读，写入保持品牌原 `ownerId` 归属且不写自然样本或报告；`read_only` 仅可查看并拒绝写入（`403`），`outsider` 返回 `404`。见 [#212 探索观察与演示空间授权](M1-212-observation-authorization.md)。
 
+2026-11-30，品牌事实（`/dashboard/brands/[id]/facts`）、监测问题（`/dashboard/brands/[id]/questions`）、证据概览（`/dashboard/monitoring/overview?brandId=...`）、运行详情（`/dashboard/monitoring/runs/[runId]`）、采集助手（`/dashboard/monitoring/capture?brandId=...`）与复测报告（`/dashboard/reports?brandId=...`）相邻入口已补齐 `?brandId=...` 透传，并在 `/dashboard/reports/shares` 接入 `brandId` 校验与 `loadShareWorkspaceForBrand` 单品牌授权解析。开发环境已用持久多品牌账号 `member` 实测选中非默认品牌点击全部相邻入口均保持同一 `brandId` 与品牌名称，`readonly` 仅可查看白标分享，`outsider` 及非法/无权 `brandId` 均拒绝访问且不泄露其他品牌数据。见 [#214 brandId 上下文透传修复](M1-214-brandid-context-propagation.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

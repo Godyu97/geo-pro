@@ -38,7 +38,12 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-function relatedLinks(t: Awaited<ReturnType<typeof getTranslator<"reports">>>, brandId?: string) {
+function relatedLinks(
+  t: Awaited<ReturnType<typeof getTranslator<"reports">>>,
+  brandId?: string,
+  includeExplicitBrand = false,
+) {
+  const brandQuery = brandId && includeExplicitBrand ? `?brandId=${encodeURIComponent(brandId)}` : "";
   return [
     ...(brandId ? [{ href: `/dashboard/monitoring/new?brandId=${encodeURIComponent(brandId)}`, label: t("openMonitoringNew") }] : []),
     { href: retestHref(observationsPath, brandId), label: t("openObservations") },
@@ -46,9 +51,9 @@ function relatedLinks(t: Awaited<ReturnType<typeof getTranslator<"reports">>>, b
     { href: feedbackHref(leadsPath, brandId), label: t("openLeads") },
     { href: feedbackHref(qualityPath, brandId), label: t("openLeadQuality") },
     { href: feedbackHref(suggestionsPath, brandId), label: t("openLeadSuggestions") },
-    { href: "/dashboard/reports/shares", label: t("openShares") },
-    { href: "/dashboard/reports/connector-events", label: t("openConnectorEvents") },
-    { href: "/dashboard/reports/crawler-visits", label: t("openCrawlerVisits") },
+    { href: `/dashboard/reports/shares${brandQuery}`, label: t("openShares") },
+    { href: `/dashboard/reports/connector-events${brandQuery}`, label: t("openConnectorEvents") },
+    { href: `/dashboard/reports/crawler-visits${brandQuery}`, label: t("openCrawlerVisits") },
   ] as const;
 }
 
@@ -502,7 +507,7 @@ export default async function ReportsListPage({
       )}
       primary={primary}
       relatedLabel={t("relatedEntries")}
-      related={relatedLinks(t, brandId).filter((item) => next.snapshot || item.href !== observationsHref)}
+      related={relatedLinks(t, brandId, Boolean(requestedBrand)).filter((item) => next.snapshot || item.href !== observationsHref)}
     >
       {canWrite ? (
         <ReportEntryPanel

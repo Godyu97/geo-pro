@@ -203,7 +203,7 @@ export async function BrandFactsPage({ params, searchParams }: {
           <Link href="/dashboard/brands" prefetch={false} className={relatedLinkClass}>
             {messages.allBrands}
           </Link>
-          <Link href="/dashboard/content/sources" prefetch={false} className={relatedLinkClass}>
+          <Link href={`/dashboard/content/sources?brandId=${encodeURIComponent(id)}`} prefetch={false} className={relatedLinkClass}>
             {messages.openSources}
           </Link>
           <Link href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(id)}`} prefetch={false} className={relatedLinkClass}>

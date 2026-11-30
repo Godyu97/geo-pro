@@ -59,15 +59,15 @@ const relatedClass = "inline-flex min-h-10 min-w-0 max-w-full items-center round
 function relatedLinks(
   t: Awaited<ReturnType<typeof getTranslator<"evidenceOverview">>>,
   brandId?: string,
-  includePlanAlertBrand = false,
+  includeExplicitBrand = false,
 ) {
   const brandQuery = brandId ? `?brandId=${encodeURIComponent(brandId)}` : "";
-  const planAlertQuery = includePlanAlertBrand ? brandQuery : "";
+  const explicitBrandQuery = includeExplicitBrand ? brandQuery : "";
   return [
-    { href: `/dashboard/monitoring/plans${planAlertQuery}`, label: t("openPlans") },
-    { href: `/dashboard/monitoring/alerts${planAlertQuery}`, label: t("openAlerts") },
-    { href: "/dashboard/monitoring/capture", label: t("openCapture") },
-    { href: "/dashboard/monitoring/protocols", label: t("openProtocols") },
+    { href: `/dashboard/monitoring/plans${explicitBrandQuery}`, label: t("openPlans") },
+    { href: `/dashboard/monitoring/alerts${explicitBrandQuery}`, label: t("openAlerts") },
+    { href: `/dashboard/monitoring/capture${explicitBrandQuery}`, label: t("openCapture") },
+    { href: `/dashboard/monitoring/protocols${explicitBrandQuery}`, label: t("openProtocols") },
     { href: `/dashboard/monitoring/explorations${brandQuery}`, label: t("openExplorations") },
     { href: `/dashboard/monitoring/demo${brandQuery}`, label: t("openDemo") },
   ] as const;

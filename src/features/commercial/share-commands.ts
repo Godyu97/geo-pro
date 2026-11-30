@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { readSnapshot, type SnapshotStorageOptions } from "../reports/commands.ts";
 import { ReportDao } from "../reports/dao.ts";
 import { authorizeBrandActor } from "../team-access/brand-scope.ts";
@@ -102,6 +103,33 @@ function extractSnapshotShareDetails(
   };
 }
 
+async function buildShareWorkspace(
+  db: QueryConnection,
+  readableBrandIds: readonly string[],
+  writableBrandIds: readonly string[],
+): Promise<ShareWorkspace> {
+  const dao = new ShareDao(db);
+  const accessDao = new TeamAccessDao(db);
+  const [labels, shares, snapshots] = await Promise.all([
+    accessDao.brandLabels(readableBrandIds),
+    dao.sharesForBrands(readableBrandIds),
+    dao.snapshotsForBrands(writableBrandIds),
+  ]);
+
+  const activeNameMap = new Map(labels.map((row) => [row.brandId, row.name]));
+  const brands = writableBrandIds.map((id) => ({ id, name: activeNameMap.get(id) ?? id }));
+  const brandNames: Record<string, string> = {};
+  for (const label of labels) brandNames[label.brandId] = label.name;
+
+  return {
+    shares,
+    brands,
+    writableBrandIds: [...writableBrandIds],
+    brandNames,
+    snapshots,
+  };
+}
+
 export async function loadShareWorkspace(
   db: QueryConnection,
   actorId: string,
@@ -119,24 +147,24 @@ export async function loadShareWorkspace(
     ...archivedOwned.map((row) => row.id),
   ])];
 
-  const [labels, shares, snapshots] = await Promise.all([
-    accessDao.brandLabels(accessible.map((row) => row.brandId)),
-    dao.sharesForBrands(readableBrandIds),
-    dao.snapshotsForBrands(writableBrandIds),
-  ]);
+  return buildShareWorkspace(db, readableBrandIds, writableBrandIds);
+}
 
-  const activeNameMap = new Map(labels.map((row) => [row.brandId, row.name]));
-  const brands = writableBrandIds.map((id) => ({ id, name: activeNameMap.get(id) ?? id }));
-  const brandNames: Record<string, string> = {};
-  for (const label of labels) brandNames[label.brandId] = label.name;
+export async function loadShareWorkspaceForBrand(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+  now = clock(),
+): Promise<ShareWorkspace | null> {
+  if (!brandIdSchema.safeParse(brandId).success) return null;
+  const readScope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+  if (!readScope) return null;
 
-  return {
-    shares,
-    brands,
-    writableBrandIds,
-    brandNames,
-    snapshots,
-  };
+  const writeScope = brandDutyAllows(readScope.role, "write")
+    ? await authorizeBrandActor(db, actorId, brandId, "write", now)
+    : null;
+  const writableBrandIds = writeScope ? [brandId] : [];
+  return buildShareWorkspace(db, [brandId], writableBrandIds);
 }
 
 export async function registerWhitelabelShare(

@@ -174,7 +174,7 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
               <dt className="text-muted-foreground">{tp("title")}</dt>
               <dd className="wrap-anywhere">
                 {result.protocol && <p>{t("frozenProtocol", { id: result.protocol.protocolId, version: formatNumber(locale, result.protocol.version) })}</p>}
-                <Link className="underline underline-offset-4" href="/dashboard/monitoring/protocols" prefetch={false}>{tp("pinTitle")}</Link>
+                <Link className="underline underline-offset-4" href={`/dashboard/monitoring/protocols?brandId=${encodeURIComponent(result.brandId)}`} prefetch={false}>{tp("pinTitle")}</Link>
               </dd>
             </div>
             <div><dt className="text-muted-foreground">{t("created")}</dt><dd>{formatDateTime(locale, new Date(result.createdAt))}</dd></div>

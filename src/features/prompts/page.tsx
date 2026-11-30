@@ -166,7 +166,7 @@ export async function PromptSetsPage({ params, searchParams }: {
           <Link href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(id)}`} prefetch={false} className={relatedLinkClass}>
             {messages.openRunConfirm}
           </Link>
-          <Link href="/dashboard/monitoring/plans" prefetch={false} className={relatedLinkClass}>
+          <Link href={`/dashboard/monitoring/plans?brandId=${encodeURIComponent(id)}`} prefetch={false} className={relatedLinkClass}>
             {messages.openPlans}
           </Link>
           {!result.readOnly ? (

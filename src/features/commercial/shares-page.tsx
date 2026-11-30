@@ -1,9 +1,11 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
-import { loadShareWorkspace } from "./share-commands.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
+import { loadShareWorkspace, loadShareWorkspaceForBrand } from "./share-commands.ts";
 import { SharesPanel } from "./shares-panel";
 
 const actionClass = "h-auto min-h-10 max-w-full py-2 whitespace-normal";
@@ -13,17 +15,36 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-export default async function SharesPage() {
+export default async function SharesPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+} = {}) {
   const { user } = await requireSession();
+  const params = searchParams ? await searchParams : {};
+  if (Array.isArray(params.brandId)) notFound();
+  const requestedBrandId = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
+  if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
+
   const locale = await getLocale();
   const t = await getTranslator("shares");
   const messages = getMessages(locale).shares;
   let workspace = null;
+  let brandNotFound = false;
   try {
-    workspace = await loadShareWorkspace(getConnection(), user.id);
+    workspace = requestedBrandId
+      ? await loadShareWorkspaceForBrand(getConnection(), user.id, requestedBrandId)
+      : await loadShareWorkspace(getConnection(), user.id);
+    if (requestedBrandId && !workspace) brandNotFound = true;
   } catch {
     console.error("shares-page-unavailable");
   }
+  if (brandNotFound) notFound();
+
+  const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
+  const reportsHref = `/dashboard/reports${brandQuery}`;
+  const reloadHref = `/dashboard/reports/shares${brandQuery}`;
+  const selectedBrandName = requestedBrandId ? (workspace?.brandNames[requestedBrandId] ?? requestedBrandId) : undefined;
   const hasBrands = Boolean(workspace?.brands.length);
   const canRegister = Boolean(hasBrands && workspace?.snapshots.length);
   const hasShares = Boolean(workspace?.shares.length);
@@ -32,6 +53,9 @@ export default async function SharesPage() {
     <div className="min-w-0 space-y-6">
       <header className="space-y-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t("title")}</h1>
+        {selectedBrandName ? (
+          <p className="text-sm font-medium [overflow-wrap:anywhere]">{selectedBrandName}</p>
+        ) : null}
         {workspace ? (
           <p className="max-w-2xl text-sm leading-6 text-muted-foreground">{t("description")}</p>
         ) : (
@@ -52,7 +76,7 @@ export default async function SharesPage() {
               )}
               {hasBrands && !canRegister && (
                 <Button asChild variant={hasShares ? "outline" : "default"} className={actionClass}>
-                  <Link href="/dashboard/reports" prefetch={false}>{t("openReports")}</Link>
+                  <Link href={reportsHref} prefetch={false}>{t("openReports")}</Link>
                 </Button>
               )}
               {!hasBrands && !hasShares && (
@@ -63,15 +87,22 @@ export default async function SharesPage() {
             </>
           ) : (
             <Button asChild className={actionClass}>
-              <Link href="/dashboard/reports/shares" prefetch={false}>{t("reload")}</Link>
+              <Link href={reloadHref} prefetch={false}>{t("reload")}</Link>
             </Button>
           )}
           <Button asChild variant="ghost" className={actionClass}>
-            <Link href="/dashboard/reports" prefetch={false}>{t("backReports")}</Link>
+            <Link href={reportsHref} prefetch={false}>{t("backReports")}</Link>
           </Button>
         </div>
       </header>
-      {workspace && <SharesPanel workspace={workspace} messages={messages} now={new Date().toISOString()} />}
+      {workspace && (
+        <SharesPanel
+          workspace={workspace}
+          messages={messages}
+          now={new Date().toISOString()}
+          selectedBrandId={requestedBrandId}
+        />
+      )}
     </div>
   );
 }

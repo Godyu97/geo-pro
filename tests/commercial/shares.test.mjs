@@ -10,6 +10,7 @@ import {
 } from "../../src/features/commercial/share-contracts.ts";
 import {
   loadShareWorkspace,
+  loadShareWorkspaceForBrand,
   registerWhitelabelShare,
   revokeWhitelabelShare,
   sharesOwnedBy,
@@ -352,6 +353,30 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(workspace.brands[0].name, nameA);
       assert.equal(workspace.snapshots.some((s) => s.id === snapA.snapshotId), true);
       hidden(workspace, [factA, secretSample, nameB]);
+
+      // Brand-scoped share workspace filters to the requested brand and denies unauthorized/invalid brands
+      await addGrant(db, { userId: memberA, brandId: brandB, role: "read_only" });
+      const memberScopedA = await loadShareWorkspaceForBrand(db, memberA, brandA, later);
+      assert.equal(memberScopedA?.brands.length, 1);
+      assert.equal(memberScopedA?.brands[0].id, brandA);
+      assert.equal(memberScopedA?.brands[0].name, nameA);
+      assert.equal(memberScopedA?.shares.every((s) => s.brandId === brandA), true);
+      assert.equal(memberScopedA?.snapshots.every((s) => s.brandId === brandA), true);
+      hidden(memberScopedA, [factA, secretSample, nameB, brandB]);
+
+      const memberScopedB = await loadShareWorkspaceForBrand(db, memberA, brandB, later);
+      assert.equal(memberScopedB?.brands.length, 0);
+      assert.equal(memberScopedB?.writableBrandIds.length, 0);
+      assert.equal(memberScopedB?.brandNames[brandB], nameB);
+      assert.equal(memberScopedB?.shares.length, 1);
+      assert.equal(memberScopedB?.shares[0].brandId, brandB);
+      assert.equal(memberScopedB?.snapshots.length, 0);
+      hidden(memberScopedB, [factA, nameA, brandA]);
+
+      assert.equal(await loadShareWorkspaceForBrand(db, ownerA, brandB, later), null);
+      assert.equal(await loadShareWorkspaceForBrand(db, outsider, brandA, later), null);
+      assert.equal(await loadShareWorkspaceForBrand(db, ownerA, frozen, later), null);
+      assert.equal(await loadShareWorkspaceForBrand(db, ownerA, "not-a-uuid", later), null);
 
       // DB constraints check
       await assert.rejects(

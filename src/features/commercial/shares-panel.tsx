@@ -84,11 +84,22 @@ function ShareTime({ value, locale }: { value: string; locale: Locale }) {
   return <time dateTime={value} title={value}>{label}</time>;
 }
 
-export function SharesPanel({ workspace, messages, now }: { workspace: ShareWorkspace; messages: Copy; now: string }) {
+export function SharesPanel({
+  workspace,
+  messages,
+  now,
+  selectedBrandId,
+}: {
+  workspace: ShareWorkspace;
+  messages: Copy;
+  now: string;
+  selectedBrandId?: string;
+}) {
   const { locale } = useLocale();
   const router = useRouter();
   const t = createTranslator(locale, messages);
   const writableSet = new Set(workspace.writableBrandIds);
+  const returnPath = selectedBrandId ? `${sharesPath}?brandId=${encodeURIComponent(selectedBrandId)}` : sharesPath;
   const nextExpiry = workspace.shares
     .filter((share) => share.revoked === 0 && share.expiresAt > now)
     .map((share) => share.expiresAt).sort()[0];
@@ -108,7 +119,15 @@ export function SharesPanel({ workspace, messages, now }: { workspace: ShareWork
           {Object.keys(workspace.brandNames).length > 0 ? t("readOnlyNotice") : t("noBrands")}
         </p>
       ) : (
-        <ShareForm t={t} locale={locale} brands={workspace.brands} snapshots={workspace.snapshots} />
+        <ShareForm
+          key={selectedBrandId ?? "all"}
+          t={t}
+          locale={locale}
+          brands={workspace.brands}
+          snapshots={workspace.snapshots}
+          selectedBrandId={selectedBrandId}
+          returnPath={returnPath}
+        />
       )}
       <section className="space-y-3" aria-labelledby="whitelabel-shares-heading">
         <h2 id="whitelabel-shares-heading" tabIndex={-1} className="scroll-mt-20 rounded-sm text-lg font-semibold focus-visible:ring-2 focus-visible:ring-ring">
@@ -123,6 +142,7 @@ export function SharesPanel({ workspace, messages, now }: { workspace: ShareWork
                   brandName={workspace.brandNames[share.brandId] ?? share.brandId}
                   canWrite={writableSet.has(share.brandId)}
                   expired={share.expiresAt <= now}
+                  returnPath={returnPath}
                   locale={locale}
                   t={t}
                 />
@@ -145,17 +165,27 @@ function formatSnapshotOption(snapshot: ShareSnapshotOption, locale: Locale, t: 
 function ShareForm({
   brands,
   snapshots,
+  selectedBrandId,
+  returnPath,
   locale,
   t,
 }: {
   brands: ShareWorkspace["brands"];
   snapshots: ShareSnapshotOption[];
+  selectedBrandId?: string;
+  returnPath: string;
   locale: Locale;
   t: Translator;
 }) {
   const router = useRouter();
   const inFlight = useRef(false);
-  const defaultBrand = brands.find((brand) => snapshots.some((snap) => snap.brandId === brand.id))?.id ?? brands[0]?.id ?? "";
+  const preferredBrand = selectedBrandId && brands.some((brand) => brand.id === selectedBrandId)
+    ? selectedBrandId
+    : undefined;
+  const defaultBrand = preferredBrand
+    ?? brands.find((brand) => snapshots.some((snap) => snap.brandId === brand.id))?.id
+    ?? brands[0]?.id
+    ?? "";
   const [brandId, setBrandId] = useState(defaultBrand);
   const brandSnapshots = snapshots.filter((snap) => snap.brandId === brandId);
   const [snapshotId, setSnapshotId] = useState(() => brandSnapshots[0]?.id ?? "");
@@ -193,7 +223,7 @@ function ShareForm({
         }),
       });
       if (response.status === 401) {
-        window.location.replace(loginPath(sharesPath, "session-required"));
+        window.location.replace(loginPath(returnPath, "session-required"));
         return;
       }
       if (!response.ok) {
@@ -212,11 +242,14 @@ function ShareForm({
   }
 
   if (snapshots.length === 0) {
+    const reportsHref = selectedBrandId
+      ? `/dashboard/reports?brandId=${encodeURIComponent(selectedBrandId)}`
+      : "/dashboard/reports";
     return (
       <div className={emptyClass}>
         <p>{t("noSnapshots")}</p>
         <Button asChild variant="outline" className={`${actionClass} mt-3`}>
-          <Link href="/dashboard/reports" prefetch={false}>{t("openReports")}</Link>
+          <Link href={reportsHref} prefetch={false}>{t("openReports")}</Link>
         </Button>
       </div>
     );
@@ -297,8 +330,8 @@ function ShareForm({
   );
 }
 
-function ShareCard({ share, brandName, canWrite, expired, locale, t }: {
-  share: ShareView; brandName: string; canWrite: boolean; expired: boolean; locale: Locale; t: Translator;
+function ShareCard({ share, brandName, canWrite, expired, returnPath, locale, t }: {
+  share: ShareView; brandName: string; canWrite: boolean; expired: boolean; returnPath: string; locale: Locale; t: Translator;
 }) {
   const router = useRouter();
   const inFlight = useRef(false);
@@ -320,7 +353,7 @@ function ShareCard({ share, brandName, canWrite, expired, locale, t }: {
       const url = `${endpoint}/${share.id}${action === "revoke" ? "/revoke" : ""}`;
       const response = await fetch(url, { method: "POST" });
       if (response.status === 401) {
-        window.location.replace(loginPath(sharesPath, "session-required"));
+        window.location.replace(loginPath(returnPath, "session-required"));
         return;
       }
       if (!response.ok) {
