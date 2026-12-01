@@ -228,6 +228,15 @@ test("sampling plans show due manual work and budget pauses in both languages", 
     await expect(page.getByRole("row").filter({ hasText: officialChannel.name })).toContainText("官方 API");
 
     const main = page.getByRole("main");
+    const degradeSelect = main.getByRole("combobox", { name: "要暂停的通道（可空）", exact: true });
+    await expect(degradeSelect).toHaveValue("");
+    await expect(degradeSelect.locator('option[value=""]')).toHaveText("不暂停通道");
+    await expect(degradeSelect.locator(`option[value="${officialChannel.id}"]`)).toHaveText(officialChannel.name);
+    await expect(degradeSelect.locator(`option[value="${unverifiedChannel.id}"]`)).toHaveCount(0);
+    const expireSelect = main.locator('form:has(button:text-is("暂停该通道的未来槽")) select[name="channelId"]');
+    await expect(expireSelect.locator('option[value=""]')).toHaveCount(0);
+    await expect(expireSelect.locator(`option[value="${futureChannel.id}"]`)).toHaveText(futureChannel.name);
+    await expect(expireSelect.locator(`option[value="${unverifiedChannel.id}"]`)).toHaveCount(0);
     const processWindow = main.getByRole("button", { name: "处理到期窗口", exact: true });
     const sheetText = (text: string) => main.getByText(text, { exact: true }).and(main.locator("p"));
     const version = main.getByRole("combobox", { name: "冻结题集版本", exact: true });
@@ -424,6 +433,12 @@ test("sampling plans show due manual work and budget pauses in both languages", 
         await expect(slots.getByRole("row").filter({ hasText: futureChannel.name })).toContainText(paused);
         const channelCell = slots.getByRole("cell", { name: futureChannel.name, exact: true });
         expect(await channelCell.evaluate((cell) => cell.getBoundingClientRect().height)).toBeLessThan(140);
+        const planSection = main.locator(`section[aria-labelledby="plan-${plan.id}"]`);
+        await expect(planSection.getByRole("combobox", {
+          name: locale === "en" ? "Channel to pause (optional)" : "要暂停的通道（可空）",
+          exact: true,
+        }).locator('option[value=""]')).toHaveText(locale === "en" ? "Do not pause a channel" : "不暂停通道");
+        await expect(planSection.locator('select[name="channelId"]').locator(`option[value="${futureChannel.id}"]`)).toHaveText(futureChannel.name);
         await expectNoOverflow(page);
       }
       await slots.focus();

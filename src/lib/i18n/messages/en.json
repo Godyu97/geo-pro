@@ -2514,6 +2514,7 @@
     "promptSetOption": "Version {version} ({id})",
     "noPromptSet": "No frozen question set yet. Freeze a question set before generating a new manual sheet.",
     "degradeChannel": "Channel to pause (optional)",
+    "degradeChannelNone": "Do not pause a channel",
     "driveWindow": "Process the due window",
     "existingRun": "Register against a completed official run",
     "existingRunNone": "Do not register an existing run",

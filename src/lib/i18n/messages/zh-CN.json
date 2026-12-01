@@ -2514,6 +2514,7 @@
     "promptSetOption": "版本 {version}（{id}）",
     "noPromptSet": "还没有冻结题集。生成新的人工题单前请先冻结题集。",
     "degradeChannel": "要暂停的通道（可空）",
+    "degradeChannelNone": "不暂停通道",
     "driveWindow": "处理到期窗口",
     "existingRun": "登记到已完成的官方运行",
     "existingRunNone": "不登记已有运行",

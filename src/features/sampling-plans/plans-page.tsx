@@ -42,6 +42,14 @@ function showTime(locale: Locale, value: string) {
   return Number.isNaN(date.getTime()) ? value : formatDateTime(locale, date);
 }
 
+function channelNameMap(capabilities: Awaited<ReturnType<typeof readUserCapabilities>>) {
+  return new Map((capabilities.items ?? []).map((channel) => [channel.channelId, channel.displayName]));
+}
+
+function channelDisplayName(channelNames: ReadonlyMap<string, string>, channelId: string) {
+  return channelNames.get(channelId) ?? channelId;
+}
+
 export async function generateMetadata() {
   const t = await getTranslator("samplingPlans");
   return { title: t("title"), robots: { index: false, follow: false } };
@@ -88,7 +96,11 @@ export default async function SamplingPlansPage({
     const { detail } = focused;
     if (requestedBrandId && detail.brandId !== requestedBrandId) notFound();
     const detailBrandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(detail.brandId)}` : "";
-    const alertsT = await getTranslator("qualityAlerts");
+    const [alertsT, capabilities] = await Promise.all([
+      getTranslator("qualityAlerts"),
+      readUserCapabilities(),
+    ]);
+    const channelNames = channelNameMap(capabilities);
     const runStatusLabel = {
       queued: "statusQueued",
       running: "statusRunning",
@@ -191,7 +203,7 @@ export default async function SamplingPlansPage({
                       {t("windowRunItem", {
                         id: run.monitoringRunId,
                         slot: run.slotId,
-                        channel: run.channelId,
+                        channel: channelDisplayName(channelNames, run.channelId),
                         amount: amount(detail.plan.currency, run.chargedMinor),
                       })}
                     </p>
@@ -273,7 +285,7 @@ export default async function SamplingPlansPage({
                   {detail.slots.map((slot) => (
                     <tr key={slot.id} className="border-t">
                       <td className="whitespace-nowrap px-4 py-3">{showTime(locale, slot.at)}</td>
-                      <td className="min-w-36 max-w-48 px-4 py-3 [overflow-wrap:anywhere]">{slot.channelId}</td>
+                      <td className="min-w-36 max-w-48 px-4 py-3 [overflow-wrap:anywhere]">{channelDisplayName(channelNames, slot.channelId)}</td>
                       <td className="whitespace-nowrap px-4 py-3">{statusLabel[slot.status]}</td>
                       <td className="whitespace-nowrap px-4 py-3">{slot.manual ? t("manualYes") : t("manualNo")}</td>
                       <td className="whitespace-nowrap px-4 py-3 tabular-nums">{amount(detail.plan.currency, slot.costMinor)}</td>
@@ -311,7 +323,7 @@ export default async function SamplingPlansPage({
   if (!brand) notFound();
   const canWrite = Boolean(writeScope);
   const channels = capabilities.items ?? [];
-  const channelNames = new Map(channels.map((channel) => [channel.channelId, channel.displayName]));
+  const channelNames = channelNameMap(capabilities);
   const channelGroups = monitoringTracks.map((track) => ({
     track,
     options: channels.filter((channel) => channel.kind === track && channel.eligibility === "eligible"),
@@ -379,7 +391,7 @@ export default async function SamplingPlansPage({
                 {t("completedRunLine", {
                   id: run.id,
                   at: run.createdAt,
-                  channel: run.channelId,
+                  channel: channelDisplayName(channelNames, run.channelId),
                   amount: amount(run.currency, run.knownMinor),
                 })}
               </li>
@@ -392,7 +404,9 @@ export default async function SamplingPlansPage({
         "error" in listed ? null : (
           <p className="rounded-xl border border-dashed bg-card px-4 py-5 text-sm text-muted-foreground">{t("empty")}</p>
         )
-      ) : plans.map((plan) => (
+      ) : plans.map((plan) => {
+        const planChannelIds = [...new Set(plan.slots.map((slot) => slot.channelId))];
+        return (
         <section key={plan.id} aria-labelledby={`plan-${plan.id}`} className="min-w-0 space-y-4 rounded-2xl border bg-card p-4 sm:p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <h2 id={`plan-${plan.id}`} className="text-lg font-semibold">{t("currentVersion", { version: plan.version })}</h2>
@@ -496,9 +510,14 @@ export default async function SamplingPlansPage({
                   <span className="mb-1 block text-muted-foreground">{t("timezone")}</span>
                   <input name="timezone" required defaultValue="Asia/Shanghai" maxLength={64} className={fieldClass} />
                 </label>
-                <label className="text-sm">
+                <label className="min-w-0 max-w-full text-sm">
                   <span className="mb-1 block text-muted-foreground">{t("degradeChannel")}</span>
-                  <input name="degradeChannelId" maxLength={64} className={fieldClass} />
+                  <select name="degradeChannelId" defaultValue="" className={fieldClass}>
+                    <option value="">{t("degradeChannelNone")}</option>
+                    {planChannelIds.map((channelId) => (
+                      <option key={channelId} value={channelId}>{channelDisplayName(channelNames, channelId)}</option>
+                    ))}
+                  </select>
                 </label>
                 <label className="text-sm sm:col-span-2">
                   <span className="mb-1 block text-muted-foreground">{t("existingRun")}</span>
@@ -544,7 +563,7 @@ export default async function SamplingPlansPage({
                 {plan.slots.map((slot) => (
                   <tr key={slot.id} className="border-t">
                     <td className="whitespace-nowrap px-4 py-3">{showTime(locale, slot.at)}</td>
-                    <td className="min-w-36 max-w-48 px-4 py-3 [overflow-wrap:anywhere]">{channelNames.get(slot.channelId) ?? slot.channelId}</td>
+                    <td className="min-w-36 max-w-48 px-4 py-3 [overflow-wrap:anywhere]">{channelDisplayName(channelNames, slot.channelId)}</td>
                     <td className="whitespace-nowrap px-4 py-3">{statusLabel[slot.status]}</td>
                     <td className="whitespace-nowrap px-4 py-3">{monitoring(slot.manual ? "consumer_ui" : "model_api")}</td>
                     <td className="whitespace-nowrap px-4 py-3 tabular-nums">{amount(plan.currency, slot.costMinor)}</td>
@@ -617,9 +636,14 @@ export default async function SamplingPlansPage({
               <form action={expireSamplingChannelAction} className="flex flex-wrap items-end gap-3">
                 {returnBrandInput}
                 <input type="hidden" name="planId" value={plan.id} />
-                <label className="text-sm">
-                  <span className="mb-1 block text-muted-foreground">{t("channelId")}</span>
-                  <input name="channelId" required maxLength={64} className={fieldClass} />
+                <label className="min-w-0 max-w-full flex-1 basis-52 text-sm">
+                  <span className="mb-1 block text-muted-foreground">{t("channel")}</span>
+                  <select name="channelId" required defaultValue={planChannelIds[0] ?? ""} className={fieldClass}>
+                    {planChannelIds.length === 0 ? <option value="">{t("chooseChannel")}</option> : null}
+                    {planChannelIds.map((channelId) => (
+                      <option key={channelId} value={channelId}>{channelDisplayName(channelNames, channelId)}</option>
+                    ))}
+                  </select>
                 </label>
                 <label className="min-w-0 flex-1 basis-60 text-sm">
                   <span className="mb-1 block text-muted-foreground">{t("nextAt")}</span>
@@ -630,7 +654,8 @@ export default async function SamplingPlansPage({
             </>
           ) : null}
         </section>
-      ))}
+        );
+      })}
 
       {canWrite && channelGroups.length > 0 ? (
         <form id="new-sampling-plan" aria-labelledby="new-sampling-plan-title" action={createSamplingPlanAction}
