@@ -5,6 +5,7 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import { EvidenceDao } from "../../src/features/evidence/dao.ts";
 import { readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
 import { readWorkspaceHome } from "../../src/features/evidence/workspace-home.ts";
+import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import { analysisRuleVersion, fingerprintAnswer } from "../../src/features/evidence/rules.ts";
 import { functionalMockMarker } from "../../src/features/functional-mock/mode.ts";
 import { OptimizationDao } from "../../src/features/optimization/dao.ts";
@@ -171,9 +172,18 @@ for (const kind of ["sqlite", "postgresql"]) {
     t.after(() => fixture.cleanup());
     const db = fixture.connection;
     const cache = memoryCache();
-    const [emptyOwner, readyOwner, outsider] = await Promise.all([account(db), account(db), account(db)]);
+    const [emptyOwner, readyOwner, secondOwner, outsider] = await Promise.all([
+      account(db), account(db), account(db), account(db),
+    ]);
     const emptyBrand = await brandFor(db, emptyOwner, "空品牌");
     const readyBrand = await brandFor(db, readyOwner, "乙品牌");
+    const grantedEmptyBrand = await brandFor(db, secondOwner, "授权空品牌");
+    await grantBrandMember(db, secondOwner, {
+      userId: emptyOwner,
+      brandId: grantedEmptyBrand,
+      role: "member",
+      expiresAt: null,
+    }, time);
 
     const emptyHome = await readWorkspaceHome(db, emptyOwner, cache);
     assert.equal(emptyHome.state, "ready");
@@ -192,7 +202,23 @@ for (const kind of ["sqlite", "postgresql"]) {
     }
     assert.equal(emptyHome.overview.suggestions.length, 0);
     assert.equal(emptyHome.overview.activeTasks.length, 0);
-    assert.equal(emptyHome.overview.nextActions.some((action) => action.kind === "start_monitoring"), true);
+    assert.equal(
+      emptyHome.overview.nextActions.find((action) => action.kind === "start_monitoring")?.href,
+      `/dashboard/monitoring/new?brandId=${encodeURIComponent(emptyBrand)}`,
+    );
+
+    const grantedEmptyOverview = await readEvidenceOverview(
+      db,
+      emptyOwner,
+      { brandId: grantedEmptyBrand, sourceMode: "model_api" },
+      cache,
+    );
+    assert.equal("error" in grantedEmptyOverview, false);
+    if ("error" in grantedEmptyOverview) return;
+    assert.equal(
+      grantedEmptyOverview.nextActions.find((action) => action.kind === "start_monitoring")?.href,
+      `/dashboard/monitoring/new?brandId=${encodeURIComponent(grantedEmptyBrand)}`,
+    );
 
     const real = observation(readyOwner, readyBrand, {
       questionText: "这个品类里该怎么选？",

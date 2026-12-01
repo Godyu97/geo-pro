@@ -113,7 +113,7 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
           <Link href={protocolsHref} prefetch={false} className={relatedLinkClass}>
             {t("openProtocols")}
           </Link>
-          <Link href="/dashboard/settings#monitoring-capabilities" prefetch={false} className={relatedLinkClass}>
+          <Link href={`/dashboard/settings${brandQuery}#monitoring-capabilities`} prefetch={false} className={relatedLinkClass}>
             {t("openSettings")}
           </Link>
           {registration.kind === "ready" && (

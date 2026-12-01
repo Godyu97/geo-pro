@@ -288,7 +288,11 @@ export async function readEvidenceOverview(
   const tasksHref = `/dashboard/optimization?brandId=${scope.brandId}`;
   const nextActions: Array<{ id: string; kind: "start_monitoring" | "view_answers" | "view_tasks"; href: string }> = [];
   if (metrics.viewStatus === "empty" && !channelSelectionRequired && answers.length === 0) {
-    nextActions.push({ id: "start", kind: "start_monitoring", href: "/dashboard/monitoring/new" });
+    nextActions.push({
+      id: "start",
+      kind: "start_monitoring",
+      href: `/dashboard/monitoring/new?brandId=${encodeURIComponent(scope.brandId)}`,
+    });
   }
   nextActions.push({ id: "answers", kind: "view_answers", href: answerHref });
 

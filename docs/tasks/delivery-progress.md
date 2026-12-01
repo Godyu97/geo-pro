@@ -72,6 +72,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，将通道能力台账编辑器 `src/features/capabilities/editor.tsx`（`CapabilityEditor`）提交通道登记/核验表单时直接调用的 `crypto.randomUUID()` 替换为 `createOperationId()`（`src/lib/operation-id.ts`），并在 `scripts/verify-capabilities.mjs` 补充禁用 `crypto.randomUUID` 的候选通道提交与回读回归。开发环境已在 `http://fedora.local:3000` 实测持久 `admin` 账号（`dev-admin@geopro.test`）提交候选通道（`candidate`）成功并刷新回读，普通 `user`（`dev-owner@geopro.test`）访问页面被拒绝且写接口返回 HTTP 403（`FORBIDDEN`），已有通道记录保持不变。见 [#225 修复通道能力台账登记表单在开发地址下的操作号生成](M0-225-capabilities-operation-id.md)。
 
+2026-12-01，补齐监测概览空态「启动监测」（`readEvidenceOverview` 的 `start_monitoring`）与运行确认页「通道与额度设置」入口的 `?brandId=...` 透传，并将概览缓存规则版本升至 `s-m0-07-v5`；沿用既有 `workspaceBrand` / `authorizeBrandActor` 校验。开发环境已实测多品牌 `reviewer` / `member` 从无回答的品牌 B 概览进入监测确认再进入账户设置均保持同一品牌，`outsider` 带无权或非法 `brandId` 不泄露品牌信息。见 [#227 监测概览空态与运行确认设置入口品牌上下文](M1-227-overview-run-brandid.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

@@ -754,3 +754,15 @@ test("brand details and evidence overview preserve brandId across assistant and 
   const overview = read("../../src/features/evidence/overview-page.tsx");
   assert.match(overview, /\/dashboard\/assistant\$\{brandQuery\}/);
 });
+
+test("empty overview start_monitoring action and run-page settings link propagate brandId", () => {
+  const overviewCommands = read("../../src/features/evidence/overview-commands.ts");
+  assert.match(
+    overviewCommands,
+    /href: `\/dashboard\/monitoring\/new\?brandId=\$\{encodeURIComponent\(scope\.brandId\)\}`/,
+  );
+
+  const runPage = read("../../src/features/capabilities/run-page.tsx");
+  assert.match(runPage, /href=\{`\/dashboard\/settings\$\{brandQuery\}#monitoring-capabilities`\}/);
+  assert.doesNotMatch(runPage, /href="\/dashboard\/settings#monitoring-capabilities"/);
+});
