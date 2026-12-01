@@ -575,7 +575,11 @@ function CreateSheetForm({
           ) : (
             <p className="text-xs leading-5 text-muted-foreground sm:col-span-2">
               {t("noPromptSets")}{" "}
-              <Link href="/dashboard/brands/questions" prefetch={false} className="underline underline-offset-4">
+              <Link
+                href={`/dashboard/brands/questions?brandId=${encodeURIComponent(brandId)}`}
+                prefetch={false}
+                className="underline underline-offset-4"
+              >
                 {t("openQuestions")}
               </Link>
             </p>

@@ -736,3 +736,9 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(approvalPolicy, /const backSettingsHref = `\$\{settingsHref\}\$\{brandQuery\}`/);
   assert.match(approvalPolicy, /href=\{backSettingsHref\}/);
 });
+
+test("assisted capture panel preserves brandId when linking to monitoring questions without frozen prompt sets", () => {
+  const panel = read("../../src/features/assisted-capture/capture-panel.tsx");
+  assert.match(panel, /href=\{`\/dashboard\/brands\/questions\?brandId=\$\{encodeURIComponent\(brandId\)\}`\}/);
+  assert.doesNotMatch(panel, /href="\/dashboard\/brands\/questions"/);
+});
