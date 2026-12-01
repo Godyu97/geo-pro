@@ -35,6 +35,8 @@ const findingRow = z.object({
   createdAt: z.iso.datetime({ precision: 3 }),
 });
 
+const taskFindingRow = findingRow.extend({ originalAnswerId: brandIdSchema.nullable() });
+
 const taskRow = z.object({
   id: brandIdSchema,
   brandId: brandIdSchema,
@@ -271,7 +273,7 @@ export class OptimizationDao {
       : null;
   }
 
-  async listFindingsForTask(taskId: string) {
+  async listFindingsForTask(task: Pick<TaskRow, "id" | "brandId" | "ownerId">) {
     const rows = await queryWithParameters(
       this.db,
       `SELECT f.id, f.brand_id AS "brandId", f.owner_id AS "ownerId", f.gap_type AS "gapType",
@@ -282,14 +284,16 @@ export class OptimizationDao {
               f.completion_criteria AS "completionCriteria", f.retest_method AS "retestMethod",
               f.business_importance AS "businessImportance", f.estimated_effort AS "estimatedEffort",
               f.verified_evidence AS "verifiedEvidence", f.privacy_risk AS "privacyRisk",
-              f.created_at AS "createdAt"
+              f.created_at AS "createdAt", o.id AS "originalAnswerId"
        FROM optimization_task_evidence e
-       JOIN optimization_finding f ON f.id = e.finding_id
-       WHERE e.task_id = ?
+       JOIN optimization_finding f ON f.id = e.finding_id AND f.brand_id = e.brand_id
+       LEFT JOIN answer_observation o
+         ON o.id = f.observation_id AND o.brand_id = f.brand_id AND o.owner_id = f.owner_id
+       WHERE e.task_id = ? AND e.brand_id = ? AND f.owner_id = ?
        ORDER BY e.created_at ASC, f.id ASC`,
-      [taskId],
+      [task.id, task.brandId, task.ownerId],
     );
-    return rows.map((row) => findingRow.parse(row));
+    return rows.map((row) => taskFindingRow.parse(row));
   }
 
   async updateTask(row: TaskRow) {

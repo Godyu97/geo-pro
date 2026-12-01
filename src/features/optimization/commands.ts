@@ -15,7 +15,7 @@ import {
 import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { readObservation } from "../evidence/commands.ts";
+import { canReadOriginalAnswer, readObservation } from "../evidence/commands.ts";
 import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
 import type {
   CheckPagesInput,
@@ -470,9 +470,15 @@ export async function readTaskDetail(
   if (!access || access.ownerId !== identity.ownerId) return denied("NOT_FOUND");
   const task = await dao.getTask(access.ownerId, identity.brandId, taskId);
   if (!task) return denied("NOT_FOUND");
-  const [findings, checks] = await Promise.all([
-    dao.listFindingsForTask(task.id),
+  const [rows, checks] = await Promise.all([
+    dao.listFindingsForTask(task),
     dao.listPageChecks(access.ownerId, task.brandId, task.id),
   ]);
-  return { task, findings, checks };
+  const originalAnswerIds = new Set<string>();
+  const canOpenAnswer = canReadOriginalAnswer(access.role);
+  const findings = rows.map(({ originalAnswerId, ...finding }) => {
+    if (canOpenAnswer && originalAnswerId) originalAnswerIds.add(originalAnswerId);
+    return finding;
+  });
+  return { task, findings, checks, originalAnswerIds };
 }

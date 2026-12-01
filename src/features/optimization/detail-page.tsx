@@ -32,7 +32,7 @@ export default async function OptimizationDetailPage({
   const detail = await readTaskDetail(connection, session.user.id, taskId);
   if ("error" in detail) notFound();
 
-  const { task, findings, checks } = detail;
+  const { task, findings, checks, originalAnswerIds } = detail;
   const canWrite = Boolean(await authorizeBrandActor(connection, session.user.id, task.brandId, "write"));
   const labels = taskDisplayLabels(messages, task);
   const publicStatusLabels = {
@@ -90,6 +90,13 @@ export default async function OptimizationDetailPage({
               <p className="font-medium">{finding.problemStatement}</p>
               <p className="mt-2 text-muted-foreground">{finding.hypothesis}</p>
               <p className="mt-2">{finding.evidenceSummary}</p>
+              {finding.observationId && originalAnswerIds.has(finding.observationId) ? (
+                <Button asChild variant="outline" className={`${actionClass} mt-2`}>
+                  <Link href={`/dashboard/monitoring/evidence/${finding.observationId}`} prefetch={false}>
+                    {t("viewOriginalAnswer")}
+                  </Link>
+                </Button>
+              ) : null}
               <p className="mt-2 text-xs text-muted-foreground">
                 {t("assumption")}: {finding.assumptionLevel}
               </p>

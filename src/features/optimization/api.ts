@@ -62,7 +62,8 @@ export async function optimizationDetailResponse(request: Request, taskId: strin
 
   const result = await readTaskDetail(getConnection(), session.user.id, taskId);
   if ("error" in result) return errorResponse(result.error);
-  return Response.json(result, { headers });
+  const { task, findings, checks } = result;
+  return Response.json({ task, findings, checks }, { headers });
 }
 
 export async function optimizationWriteResponse(request: Request) {

@@ -193,6 +193,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(memberDetail.task.status, "doing");
     assert.equal(memberDetail.findings.length, 2);
     assert.equal(memberDetail.checks.length, 1);
+    assert.deepEqual(memberDetail.originalAnswerIds, new Set([obs1.observation.id, obs2.observation.id]));
 
     const brief = await saveBriefDraft(db, member.id, {
       action: "save-brief-draft",
@@ -259,6 +260,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(roDetail.error, undefined);
     assert.equal(roDetail.task.id, taskId);
     assert.equal(roDetail.checks.length, 1);
+    assert.deepEqual(roDetail.findings, memberDetail.findings);
+    assert.equal(roDetail.originalAnswerIds.size, 0);
 
     const roDrafts = await listActionDrafts(db, readOnly.id, brandId);
     assert.equal(roDrafts.error, undefined);
@@ -382,6 +385,24 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(text.includes(brandFields.name), false);
       assert.equal(text.includes("缺席"), false);
     }
+
+    // A stale association to another brand under the same owner must not produce a link.
+    const otherBrandId = randomUUID();
+    await queryWithParameters(db,
+      "INSERT INTO brand (id, owner_id, status, revision, entity_version, created_at) VALUES (?, ?, 'archived', 1, 1, ?)",
+      [otherBrandId, owner.id, time],
+    );
+    await queryWithParameters(db, "UPDATE answer_observation SET brand_id = ? WHERE id = ?", [
+      otherBrandId, obs2.observation.id,
+    ]);
+    const crossBrand = await readTaskDetail(db, member.id, taskId);
+    assert.deepEqual(crossBrand.originalAnswerIds, new Set([obs1.observation.id]));
+    assert.ok(crossBrand.findings.some((finding) => finding.observationId === obs2.observation.id));
+
+    await queryWithParameters(db, "DELETE FROM answer_observation WHERE id = ?", [obs1.observation.id]);
+    const missing = await readTaskDetail(db, member.id, taskId);
+    assert.equal(missing.originalAnswerIds.size, 0);
+    assert.deepEqual(missing.findings, crossBrand.findings);
 
     // Revoking member grant immediately revokes both read and write access.
     const revoked = await revokeBrandGrant(db, owner.id, memberGrant.grant.id, time);

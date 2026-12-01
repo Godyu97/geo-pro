@@ -771,6 +771,10 @@ export async function reviseAnalysis(
   return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
 }
 
+export function canReadOriginalAnswer(role: BrandScope["role"]) {
+  return role !== "read_only";
+}
+
 export async function readObservation(
   db: DatabaseConnection,
   ownerId: string,
@@ -780,7 +784,7 @@ export async function readObservation(
   const identity = await dao.observationIdentity(observationId);
   if (!identity) return null;
   const adopted = await authorizeBrandActor(db, ownerId, identity.brandId, "read");
-  if (!adopted || adopted.role === "read_only" || adopted.ownerId !== identity.ownerId) return null;
+  if (!adopted || !canReadOriginalAnswer(adopted.role) || adopted.ownerId !== identity.ownerId) return null;
   ownerId = adopted.ownerId;
   const observation = await dao.observationForOwner(ownerId, observationId);
   if (!observation) return null;
@@ -809,7 +813,7 @@ export async function readObservationBySlot(
   slotId: string,
 ) {
   const adopted = await authorizeBrandActor(db, ownerId, brandId, "read");
-  if (!adopted || adopted.role === "read_only") return null;
+  if (!adopted || !canReadOriginalAnswer(adopted.role)) return null;
   ownerId = adopted.ownerId;
   const dao = new EvidenceDao(db);
   const observation = await dao.observationBySlot(ownerId, brandId, slotId);

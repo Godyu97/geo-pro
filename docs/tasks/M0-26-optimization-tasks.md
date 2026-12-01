@@ -28,3 +28,13 @@ Issue [#26](https://github.com/Godyu97/geo-pro/issues/26)｜2026-11-20｜对应 
 | `pnpm build` | 通过 |
 
 隔离验收使用合成样本与 fixture 页面，不代表真实客户站或试点投递结果。
+
+## 2026-12-01 从任务复核同品牌原回答
+
+[Issue #230](https://github.com/Godyu97/geo-pro/issues/230) · 二期证据下钻。在基线 `4742575`，开发 Chrome 从品牌 `674a4755` 的监测概览打开任务 `39ffad8c`，「发现与依据」只有已保存的摘要。
+
+- 有权查看原文的成员可在发现摘要下打开「查看回答原文」。服务端用一条查询核对关联证据与任务的品牌和负责人。只读成员仍可查看摘要。仅关联页面、证据已清除或归属不匹配的发现保留摘要。原文详情继续校验当前会话和品牌授权。
+- 在开发 PostgreSQL 和 Chrome 上，预置 `member` 经监测概览、优化任务列表及任务 `39ffad8c`，用 Tab 聚焦并按 Enter 打开证据 `a9bc8b10`。刷新后将页面原文与证据接口回读逐字核对，确认归属 `674a4755`。中英文界面在 375、768、1440 像素均可操作且无页面横向溢出。
+- 预置 `readonly` 可查看任务摘要，原文入口不显示。`outsider` 无法查看任务和原文。基线和本轮版本的越权直访均显示资源不可用且无私有内容，流式页面返回 HTTP 200，相应 API 返回 404。
+- `pnpm env:check`、`pnpm lint`（0 错误、9 条既有告警）、`pnpm typecheck`、`pnpm build`、`pnpm check:i18n`、`pnpm test:i18n` 和 `python docs/tools/validate_docs.py` 通过。`pnpm test:optimization`（10 项）、`pnpm test:evidence`（50 项）和 `pnpm db:ddl:check` 通过，覆盖 SQLite 与隔离 PostgreSQL。隔离 Chrome 的 `tests/e2e/optimization-entry.spec.ts` 通过。
+- 双库隔离样本各测 1 条和 32 条关联发现。发现读取在改动前后均只执行 1 条 SELECT。SQLite 使用任务关联的品牌索引和发现、原文的主键索引。PostgreSQL 在小样本更新统计后对 32 行采用哈希连接，执行计划耗时 `0.118 ms`。本次读取已有证据，未触发新采样或费用。

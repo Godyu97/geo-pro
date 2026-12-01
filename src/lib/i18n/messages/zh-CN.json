@@ -1505,6 +1505,7 @@
     "backToList": "返回任务列表",
     "targetPage": "目标页面",
     "findings": "发现与依据",
+    "viewOriginalAnswer": "查看回答原文",
     "assumption": "假设级别",
     "completion": "完成标准",
     "retest": "复测方法",
