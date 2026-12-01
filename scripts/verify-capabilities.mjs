@@ -187,11 +187,25 @@ async function verifyIntegration(db, browser) {
     await expect(page.getByRole("heading", { name: "通道能力台账" })).toBeVisible();
     await expect(page.getByText("当前会话无法维护通道能力")).toBeVisible();
     const maintPage = await maintainer.context.newPage();
+    // Chrome omits crypto.randomUUID on plain HTTP LAN origins (e.g. http://fedora.local:3000).
+    await maintPage.addInitScript(() => Object.defineProperty(crypto, "randomUUID", { value: undefined }));
     await maintainer.context.addCookies([{ name: "geo-locale", value: "zh-CN", url: baseURL }]);
     await maintPage.goto("/dashboard/maintenance/capabilities");
     await expect(maintPage.getByRole("heading", { name: "通道能力台账" })).toBeVisible();
     await expect(maintPage.getByText("Operator SOP without secrets").first()).toBeVisible();
     await expect(maintPage.locator("body")).not.toContainText("customer body");
+    await maintPage.locator("#vendorId").fill("acme-candidate");
+    await maintPage.locator("#displayName").fill("Acme Candidate Entry");
+    await maintPage.locator("#productEntry").fill("responses-candidate");
+    await maintPage.locator("#mode").fill("official-api");
+    await maintPage.locator("#availability").fill("synthetic non-secure check");
+    await maintPage.locator("#regionTarget").fill("CN");
+    await maintPage.locator("#limitsSummary").fill("Candidate only");
+    await maintPage.locator("#sopSummary").fill("Non-secure HTTP operationId fallback SOP");
+    await maintPage.getByRole("button", { name: "保存能力版本", exact: true }).click();
+    await expect(maintPage.getByRole("status")).toContainText("能力版本已保存。");
+    await maintPage.reload();
+    await expect(maintPage.getByRole("heading", { name: "Acme Candidate Entry" })).toBeVisible();
     await accessFor(db, maintainer, "revoke", "capabilities.manage");
     await reject(await change(maintainer.context, create), 403, "FORBIDDEN");
     const expiry = Date.now() - 60_000;

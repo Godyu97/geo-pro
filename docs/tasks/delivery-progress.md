@@ -70,6 +70,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，将品牌事实工作台 `src/features/brand-facts/workspace.tsx`（`useDraftId`）与监测问题工作台 `src/features/prompts/workspace.tsx`（`emptyCluster`、`loadProfessional`、`addQuestion`、粘贴行与 `freeze` 提交）中直接调用 `crypto.randomUUID()` 的浏览器端 UUID 生成替换为 `createOperationId()`（`src/lib/operation-id.ts`），并在 `tests/e2e/brand-facts.spec.ts` 与 `tests/e2e/brand-questions.spec.ts` 补齐禁用 `crypto.randomUUID` 的非安全上下文回归。开发环境已在 `http://fedora.local:3000` 实测持久普通用户完成材料粘贴、事实确认、加题与题集冻结及刷新回读，并复核 `read_only` 只读拒绝（HTTP 409 `readOnly`）与 `outsider` 隔离（HTTP 404）。见 [#223 修复品牌事实粘贴与监测题集冻结在开发地址下的操作号生成](M0-223-facts-questions-operation-id.md)。
 
+2026-12-01，将通道能力台账编辑器 `src/features/capabilities/editor.tsx`（`CapabilityEditor`）提交通道登记/核验表单时直接调用的 `crypto.randomUUID()` 替换为 `createOperationId()`（`src/lib/operation-id.ts`），并在 `scripts/verify-capabilities.mjs` 补充禁用 `crypto.randomUUID` 的候选通道提交与回读回归。开发环境已在 `http://fedora.local:3000` 实测持久 `admin` 账号（`dev-admin@geopro.test`）提交候选通道（`candidate`）成功并刷新回读，普通 `user`（`dev-owner@geopro.test`）访问页面被拒绝且写接口返回 HTTP 403（`FORBIDDEN`），已有通道记录保持不变。见 [#225 修复通道能力台账登记表单在开发地址下的操作号生成](M0-225-capabilities-operation-id.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

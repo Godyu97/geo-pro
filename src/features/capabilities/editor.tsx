@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
+import { createOperationId } from "@/lib/operation-id";
 import { capabilityChangeSchema, channelKinds, capabilityStatuses, capabilityReasons, citationCapabilities } from "./contracts";
 
 type Snapshot = {
@@ -56,7 +57,7 @@ export function CapabilityEditor({
     const payload = {
       action: "record" as const,
       actorId,
-      operationId: crypto.randomUUID(),
+      operationId: createOperationId(),
       expectedVersion: selected ? selected.version : null,
       channelId: selected?.channelId ?? null,
       vendorId: String(data.get("vendorId") ?? ""),
