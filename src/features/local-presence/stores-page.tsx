@@ -10,7 +10,6 @@ import { loadOwnedLabels } from "../team-access/commands.ts";
 import { brandStoresUnavailable, listBrandStores, readBrandStoresForBrand } from "./store-commands.ts";
 import { BrandStoresPanel } from "./stores-panel";
 
-const retryHref = "/dashboard/brands/stores";
 const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center";
 const relatedLinkClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 whitespace-normal [overflow-wrap:anywhere] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
@@ -19,10 +18,11 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-function Unavailable({ title, message, reload, back, trace }: {
+function Unavailable({ title, message, reload, retryHref, back, trace }: {
   title: string;
   message: string;
   reload: string;
+  retryHref: string;
   back: string;
   trace: string;
 }) {
@@ -55,6 +55,8 @@ export default async function BrandStoresPage({
   if (Array.isArray(params.brandId)) notFound();
   const requestedBrandId = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
   if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
+  const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
+  const retryHref = `/dashboard/brands/stores${brandQuery}`;
 
   const locale = await getLocale();
   const t = await getTranslator("brandStores");
@@ -71,6 +73,7 @@ export default async function BrandStoresPage({
         title={messages.title}
         message={messages.SERVICE_UNAVAILABLE}
         reload={messages.reload}
+        retryHref={retryHref}
         back={messages.backBrands}
         trace={t("trace", { id: listed.traceId })}
       />
@@ -87,13 +90,13 @@ export default async function BrandStoresPage({
         title={messages.title}
         message={messages.SERVICE_UNAVAILABLE}
         reload={messages.reload}
+        retryHref={retryHref}
         back={messages.backBrands}
         trace={t("trace", { id: failed.traceId })}
       />
     );
   }
 
-  const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
   const brandsHref = requestedBrandId ? `/dashboard/brands/${encodeURIComponent(requestedBrandId)}` : "/dashboard/brands";
   const observationsHref = `/dashboard/brands/local-observations${brandQuery}`;
   const nameFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;

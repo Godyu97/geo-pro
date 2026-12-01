@@ -19,7 +19,9 @@ export type LocalPresenceWriteScope = {
   ownerId: string;
 };
 
+const industryPacksPath = "/dashboard/brands/industry-packs";
 const scopedPaths = new Set([
+  industryPacksPath,
   "/dashboard/brands/stores",
   "/dashboard/brands/local-observations",
   "/dashboard/content/media-reviews",
@@ -72,6 +74,23 @@ export async function readLocalPresenceBrandAccess(
         canWrite: false,
       };
     }
+  }
+  return null;
+}
+
+export async function readIndustryPackBrandAccess(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+): Promise<LocalPresenceBrandScope | null> {
+  const scope = await authorizeBrandActor(db, actorId, brandId, "read");
+  if (scope) {
+    const brand = await new BrandDao(db).owned(scope.ownerId, brandId);
+    if (brand?.status === "active") return { ...scope, canWrite: brandDutyAllows(scope.role, "write") };
+  }
+  if (await authorizePlatformAdmin(db, actorId)) {
+    const brand = await new TeamAccessDao(db).brandActor(actorId, brandId);
+    if (brand?.status === "active" && !brand.frozenAt) return { brandId, ownerId: brand.ownerId, canWrite: false };
   }
   return null;
 }
@@ -135,11 +154,13 @@ export async function localPresenceBrandUnavailable(
   const brandIds = url.searchParams.getAll("brandId");
   if (brandIds.length === 0) return false;
   if (brandIds.length > 1) return true;
-  const raw = brandIds[0]?.trim() ?? "";
-  if (!raw) return false;
+  const isIndustryPacks = url.pathname === industryPacksPath;
+  const raw = isIndustryPacks ? brandIds[0] : brandIds[0]?.trim();
+  if (!raw) return isIndustryPacks;
   if (!brandIdSchema.safeParse(raw).success) return true;
   try {
-    return !(await readLocalPresenceBrandAccess(db, actorId, raw));
+    const readAccess = isIndustryPacks ? readIndustryPackBrandAccess : readLocalPresenceBrandAccess;
+    return !(await readAccess(db, actorId, raw));
   } catch {
     return false;
   }

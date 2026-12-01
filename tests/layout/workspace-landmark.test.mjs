@@ -606,7 +606,7 @@ test("local observations keep the next action, unknown place, and read recovery"
   assert.match(page, /relatedEntries/);
   assert.match(page, /SERVICE_UNAVAILABLE/);
   assert.match(page, /messages\.reload/);
-  assert.match(page, /const retryHref = "\/dashboard\/brands\/local-observations"/);
+  assert.match(page, /const retryHref = `\/dashboard\/brands\/local-observations\$\{brandQuery\}`/);
   assert.match(page, /<a href=\{retryHref\}>/);
   assert.match(page, /t\("trace"/);
   assert.match(page, /listLocalObservations/);
@@ -649,7 +649,7 @@ test("brand stores keep the next action, separate areas, and read recovery", () 
   assert.match(page, /relatedEntries/);
   assert.match(page, /SERVICE_UNAVAILABLE/);
   assert.match(page, /messages\.reload/);
-  assert.match(page, /const retryHref = "\/dashboard\/brands\/stores"/);
+  assert.match(page, /const retryHref = `\/dashboard\/brands\/stores\$\{brandQuery\}`/);
   assert.match(page, /<a href=\{retryHref\}>/);
   assert.match(page, /t\("trace"/);
   assert.match(page, /listBrandStores/);

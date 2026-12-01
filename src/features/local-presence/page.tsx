@@ -10,7 +10,6 @@ import { loadOwnedLabels } from "../team-access/commands.ts";
 import { listLocalObservations, localObservationsUnavailable, readLocalObservationsForBrand } from "./commands.ts";
 import { LocalObservationsPanel } from "./panel";
 
-const retryHref = "/dashboard/brands/local-observations";
 const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center";
 const relatedLinkClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 whitespace-normal [overflow-wrap:anywhere] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
@@ -29,6 +28,8 @@ export default async function LocalObservationsPage({
   if (Array.isArray(params.brandId)) notFound();
   const requestedBrandId = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
   if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
+  const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
+  const retryHref = `/dashboard/brands/local-observations${brandQuery}`;
 
   const locale = await getLocale();
   const t = await getTranslator("localObservations");
@@ -83,7 +84,6 @@ export default async function LocalObservationsPage({
     );
   }
 
-  const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
   const brandsHref = requestedBrandId ? `/dashboard/brands/${encodeURIComponent(requestedBrandId)}` : "/dashboard/brands";
   const storesHref = `/dashboard/brands/stores${brandQuery}`;
   const nameFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;

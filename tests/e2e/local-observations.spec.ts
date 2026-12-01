@@ -406,7 +406,8 @@ test("local observations keep the next action, unknown place, isolation, and rea
         { name: "geo-local-observations-read", value: "slow-unavailable", url: origin },
       ]);
       await page.setViewportSize({ width: 375, height: 800 });
-      const nav = page.goto(entryPath, { waitUntil: "domcontentloaded" });
+      const scopedEntry = `${entryPath}?brandId=${brandId}`;
+      const nav = page.goto(scopedEntry, { waitUntil: "domcontentloaded" });
       await expect(page.getByRole("status", { name: t.loading })).toBeVisible();
       await capture(page, screenshotDir, `loading-${locale}-375.png`);
       await nav;
@@ -419,11 +420,13 @@ test("local observations keep the next action, unknown place, isolation, and rea
       await expect(failed.getByText(t.privateFailure)).toHaveCount(0);
       await expect(failed.getByLabel(t.target)).toHaveCount(0);
       const reload = failed.getByRole("link", { name: t.reload, exact: true });
+      await expect(reload).toHaveAttribute("href", scopedEntry);
       await expect(reload).toBeInViewport();
       await expectNoOverflow(page);
       await capture(page, screenshotDir, `unavailable-${locale}-375.png`);
       await context.clearCookies({ name: "geo-local-observations-read" });
       await activateFromKeyboard(page, reload);
+      await expect(page).toHaveURL(scopedEntry);
       await expect(page.getByRole("main").getByText(brandName, { exact: true }).first()).toBeVisible();
       await expect(page.getByRole("main").getByText(targetLine(locale, askedCity), { exact: true })).toBeVisible();
       await expect(page.getByRole("main").getByText(targetLine(locale, longCity), { exact: true })).toBeVisible();

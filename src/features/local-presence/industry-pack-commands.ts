@@ -6,10 +6,9 @@ import { AiResponseError, createAiResponse, isAiConfigured } from "../../lib/ai/
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { appendPromptCandidates } from "../prompts/service.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
-import { authorizePlatformAdmin } from "../team-access/platform-role.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
+import { readIndustryPackBrandAccess, type LocalPresenceBrandScope } from "./brand-access.ts";
 import {
   canAdoptIndustryPack, draftQuestionBodies, industryPackScopeAllows, industryPackTransitions, isEffectGuarantee,
 } from "./industry-pack.ts";
@@ -92,32 +91,17 @@ function parseModelQuestions(outputText: string) {
   }
 }
 
-type PackAccess = { brandId: string; ownerId: string; canWrite: boolean };
-
-async function packAccess(db: QueryConnection, actorId: string, brandId: string): Promise<PackAccess | null> {
-  const scope = await authorizeBrandActor(db, actorId, brandId, "read");
-  if (scope) {
-    const brand = await new BrandDao(db).owned(scope.ownerId, brandId);
-    if (brand?.status === "active") return { ...scope, canWrite: brandDutyAllows(scope.role, "write") };
-  }
-  if (await authorizePlatformAdmin(db, actorId)) {
-    const brand = await new TeamAccessDao(db).brandActor(actorId, brandId);
-    if (brand?.status === "active" && !brand.frozenAt) return { brandId, ownerId: brand.ownerId, canWrite: false };
-  }
-  return null;
-}
-
 async function lockPackWrite(db: QueryConnection, actorId: string, brandId: string) {
-  const scope = await packAccess(db, actorId, brandId);
+  const scope = await readIndustryPackBrandAccess(db, actorId, brandId);
   if (!scope) return failed("NOT_FOUND");
   if (!scope.canWrite) return failed("FORBIDDEN");
   if (!await new BrandDao(db).lockOwner(scope.ownerId)) return failed("NOT_FOUND");
-  const current = await packAccess(db, actorId, brandId);
+  const current = await readIndustryPackBrandAccess(db, actorId, brandId);
   if (current?.ownerId !== scope.ownerId) return failed("NOT_FOUND");
   return current.canWrite ? current : failed("FORBIDDEN");
 }
 
-async function packList(dao: IndustryPackDao, access: readonly PackAccess[]): Promise<IndustryPackList> {
+async function packList(dao: IndustryPackDao, access: readonly LocalPresenceBrandScope[]): Promise<IndustryPackList> {
   const rows = await dao.packsForBrands(access);
   const questions = await dao.questionsForPacks(rows.map(({ id }) => id));
   const byPack = Map.groupBy(questions, ({ packId }) => packId);
@@ -139,7 +123,7 @@ export async function listIndustryPacks(db: DatabaseConnection, actorId: string)
 
 export async function readIndustryPacksForBrand(db: DatabaseConnection, actorId: string, brandId: string) {
   return db.transaction(async (tx) => {
-    const access = await packAccess(tx, actorId, brandId);
+    const access = await readIndustryPackBrandAccess(tx, actorId, brandId);
     if (!access) return failed("NOT_FOUND");
     return { brandId, ...await packList(new IndustryPackDao(tx), [access]) };
   });
@@ -149,7 +133,7 @@ export async function readIndustryPack(db: DatabaseConnection, actorId: string, 
   return db.transaction(async (tx) => {
     const dao = new IndustryPackDao(tx);
     const brandId = await dao.packBrand(packId);
-    const access = brandId && await packAccess(tx, actorId, brandId);
+    const access = brandId && await readIndustryPackBrandAccess(tx, actorId, brandId);
     if (!access) return failed("NOT_FOUND");
     const pack = await dao.packForBrand(access.ownerId, access.brandId, packId);
     if (!pack) return failed("NOT_FOUND");
@@ -246,7 +230,7 @@ export async function draftIndustryPackQuestions(
 ): Promise<{ pack: IndustryPackView } | { error: IndustryPackError; traceId?: string }> {
   const previewDao = new IndustryPackDao(db);
   const brandId = await previewDao.packBrand(packId);
-  const access = brandId && await packAccess(db, actorId, brandId);
+  const access = brandId && await readIndustryPackBrandAccess(db, actorId, brandId);
   if (!access) return failed("NOT_FOUND");
   if (!access.canWrite) return failed("FORBIDDEN");
   const preview = await previewDao.packForBrand(access.ownerId, access.brandId, packId);

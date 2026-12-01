@@ -173,8 +173,43 @@ test("industry packs can be reviewed and selected questions are adopted as draft
     await expect(main.getByRole("textbox", { name: zh.promptSets.textLabel.replace("{index}", "1"), exact: true })).toHaveValue(question);
     expect(await sql`SELECT id FROM prompt_set WHERE brand_id = ${brandId}`).toHaveLength(0);
 
+    const brandHref = `/dashboard/brands/${brandId}`;
+    const scopedEntry = `${entry}?brandId=${brandId}`;
+    for (const [locale, copy] of [["zh-CN", zh], ["en", en]] as const) {
+      await context.addCookies([
+        { name: "geo-locale", value: locale, url: origin },
+        { name: "geo-workspace-read", value: "industry-packs", url: origin },
+      ]);
+      await page.goto(scopedEntry);
+      await expect(main.getByRole("alert")).toHaveText(copy.industryPacks.SERVICE_UNAVAILABLE);
+      const back = action(copy.industryPacks.backBrands);
+      const reload = action(copy.common.retry);
+      await expect(back).toHaveAttribute("href", brandHref);
+      await expect(reload).toHaveAttribute("href", scopedEntry);
+      await context.clearCookies({ name: "geo-workspace-read" });
+      await activate(page, reload);
+      await expect(page).toHaveURL(scopedEntry);
+      await expect(main.getByText(question, { exact: true })).toBeVisible();
+      await activate(page, back);
+      await expect(page).toHaveURL(brandHref);
+    }
+    expect(modelCalls).toBe(1);
+
     accounts.push(await register(guest));
     await guest.addCookies([{ name: "geo-locale", value: "en", url: origin }]);
+    for (const [client, path] of [
+      [guest, scopedEntry],
+      [context, `${entry}?brandId=invalid`],
+      [context, `${entry}?brandId=`],
+      [context, `${entry}?brandId=%20${brandId}`],
+      [context, `${scopedEntry}&brandId=${brandId}`],
+    ] as const) {
+      const denied = await client.request.get(path, { maxRedirects: 0 });
+      expect(denied.status()).toBe(404);
+      const body = await denied.text();
+      expect(body).not.toContain("合成行业题包品牌");
+      expect(body).not.toContain(scope);
+    }
     const other = await guest.newPage();
     await other.goto(entry);
     await expect(other.getByText(en.industryPacks.noBrands)).toBeVisible();

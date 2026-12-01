@@ -253,6 +253,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       // Outsider receives NOT_FOUND everywhere and layout helper blocks ?brandId=...
       assert.equal(await readLocalPresenceBrandAccess(db, outsider, brandId), null);
       for (const route of [
+        `/dashboard/brands/industry-packs?brandId=${brandId}`,
         `/dashboard/brands/stores?brandId=${brandId}`,
         `/dashboard/brands/local-observations?brandId=${brandId}`,
         `/dashboard/content/media-reviews?brandId=${brandId}`,
@@ -299,6 +300,15 @@ for (const kind of ["sqlite", "postgresql"]) {
         { error: "NOT_FOUND" },
       );
       assert.equal(await localPresenceBrandUnavailable(db, member, `/dashboard/content/media-reviews?brandId=${brandId}`), true);
+
+      const industryPacksPath = `/dashboard/brands/industry-packs?brandId=${brandId}`;
+      assert.equal(await localPresenceBrandUnavailable(db, member, industryPacksPath), true);
+      const currentBrand = await brands.owned(owner, brandId);
+      assert.ok(currentBrand);
+      assert.ok(await brands.updateBrand(owner, currentBrand, "archived", currentBrand.entityVersion));
+      assert.ok(await readLocalPresenceBrandAccess(db, owner, brandId));
+      assert.equal(await localPresenceBrandUnavailable(db, owner, industryPacksPath), true);
+      assert.equal(await localPresenceBrandUnavailable(db, admin, industryPacksPath), true);
     } finally {
       await fixture.cleanup();
     }

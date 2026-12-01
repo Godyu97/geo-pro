@@ -28,7 +28,9 @@ export default async function IndustryPacksPage({ searchParams }: {
   if (selected && !selected.success) notFound();
   const locale = await getLocale();
   const messages = getMessages(locale).industryPacks;
-  const returnPath = selected ? `${entry}?brandId=${selected.data}` : entry;
+  const selectedBrandId = selected ? encodeURIComponent(selected.data) : null;
+  const returnPath = selectedBrandId ? `${entry}?brandId=${selectedBrandId}` : entry;
+  const backHref = selectedBrandId ? `${brandsHref}/${selectedBrandId}` : brandsHref;
   let loaded;
   try {
     const db = getConnection();
@@ -41,7 +43,7 @@ export default async function IndustryPacksPage({ searchParams }: {
     }
   } catch {
     return <WorkspaceReadError title={messages.title} message={messages.SERVICE_UNAVAILABLE} reloadHref={returnPath}
-      backHref={brandsHref} backLabel={messages.backBrands} logEvent="industry-packs-page-unavailable" />;
+      backHref={backHref} backLabel={messages.backBrands} logEvent="industry-packs-page-unavailable" />;
   }
   if (!loaded) notFound();
 
@@ -68,7 +70,7 @@ export default async function IndustryPacksPage({ searchParams }: {
           {hasPacks && canRegister && <Button asChild variant="outline" className={workspaceActionClass}>{enterScope}</Button>}
           {hasBrands && (
             <Button asChild variant="outline" className={workspaceActionClass}>
-              <Link href={brandsHref} prefetch={false}>{messages.backBrands}</Link>
+              <Link href={backHref} prefetch={false}>{messages.backBrands}</Link>
             </Button>
           )}
         </div>

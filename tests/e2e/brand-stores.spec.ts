@@ -488,7 +488,8 @@ test("brand stores keep separate service areas, the next action, and read recove
         { name: "geo-brand-stores-read", value: "slow-unavailable", url: origin },
       ]);
       await page.setViewportSize({ width: 375, height: 800 });
-      const nav = page.goto(entryPath, { waitUntil: "domcontentloaded" });
+      const scopedEntry = `${entryPath}?brandId=${brandId}`;
+      const nav = page.goto(scopedEntry, { waitUntil: "domcontentloaded" });
       await expect(page.getByRole("status", { name: t.loading })).toBeVisible();
       await capture(page, screenshotDir, `loading-${locale}-375.png`);
       await nav;
@@ -503,11 +504,13 @@ test("brand stores keep separate service areas, the next action, and read recove
       await expect(failed.getByText(t.privateFailure)).toHaveCount(0);
       await expect(failed.getByLabel(t.storeName)).toHaveCount(0);
       const reload = failed.getByRole("link", { name: t.reload, exact: true });
+      await expect(reload).toHaveAttribute("href", scopedEntry);
       await expect(reload).toBeInViewport();
       await expectNoOverflow(page);
       await capture(page, screenshotDir, `unavailable-${locale}-375.png`);
       await context.clearCookies({ name: "geo-brand-stores-read" });
       await activateFromKeyboard(page, reload);
+      await expect(page).toHaveURL(scopedEntry);
       await expect(page.getByRole("main").getByText(brandName, { exact: true }).first()).toBeVisible();
       await expect(page.getByRole("main").getByText(areaLine(locale, westArea), { exact: true })).toBeVisible();
       await expect(page.getByRole("main").getByText(areaLine(locale, riverArea), { exact: true })).toBeVisible();
