@@ -115,6 +115,8 @@ const versionRow = z.object({
   factVersionIdsJson: z.string().min(2),
   createdAt: z.iso.datetime({ precision: 3 }),
   updatedAt: z.iso.datetime({ precision: 3 }),
+  authorId: z.string().min(1).nullable().optional(),
+  submittedBy: z.string().min(1).nullable().optional(),
 });
 
 const briefContentVersionRow = versionRow.pick({ id: true, title: true, briefVersionId: true, createdAt: true }).extend({
@@ -360,7 +362,8 @@ const versionColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", brief_
   claims_json AS "claimsJson", status, fingerprint, target_channel AS "targetChannel",
   labeling_profile_version AS "labelingProfileVersion", labeling_profile_status AS "labelingProfileStatus",
   image_asset_ids_json AS "imageAssetIdsJson", fact_version_ids_json AS "factVersionIdsJson",
-  created_at AS "createdAt", updated_at AS "updatedAt"`;
+  created_at AS "createdAt", updated_at AS "updatedAt",
+  author_id AS "authorId", submitted_by AS "submittedBy"`;
 
 const approvalColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", content_version_id AS "contentVersionId",
   content_fingerprint AS "contentFingerprint", fact_version_ids_json AS "factVersionIdsJson",
@@ -794,13 +797,15 @@ export class ContentDao {
         id, brand_id, owner_id, brief_id, brief_version_id, batch_unit_id,
         template_kind, title, body_markdown, claims_json, status, fingerprint,
         target_channel, labeling_profile_version, labeling_profile_status,
-        image_asset_ids_json, fact_version_ids_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        image_asset_ids_json, fact_version_ids_json, created_at, updated_at,
+        author_id, submitted_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id, row.brandId, row.ownerId, row.briefId, row.briefVersionId, row.batchUnitId,
         row.templateKind, row.title, row.bodyMarkdown, row.claimsJson, row.status,
         row.fingerprint, row.targetChannel, row.labelingProfileVersion, row.labelingProfileStatus,
         row.imageAssetIdsJson, row.factVersionIdsJson, row.createdAt, row.updatedAt,
+        row.authorId ?? null, row.submittedBy ?? null,
       ],
     );
   }
@@ -892,19 +897,28 @@ export class ContentDao {
     );
   }
 
+  async markContentVersionInReview(id: string, submittedBy: string, updatedAt: string) {
+    await this.query(
+      `UPDATE content_version SET status = 'in_review', submitted_by = ?, updated_at = ? WHERE id = ?`,
+      [submittedBy, updatedAt, id],
+    );
+  }
+
   async updateContentVersionVariant(
     row: Pick<ContentVersionRow,
       "id" | "title" | "bodyMarkdown" | "targetChannel" | "labelingProfileVersion"
-      | "labelingProfileStatus" | "imageAssetIdsJson" | "status" | "updatedAt">,
+      | "labelingProfileStatus" | "imageAssetIdsJson" | "status" | "updatedAt" | "authorId" | "submittedBy">,
   ) {
     await this.query(
       `UPDATE content_version SET
         title = ?, body_markdown = ?, target_channel = ?, labeling_profile_version = ?,
-        labeling_profile_status = ?, image_asset_ids_json = ?, status = ?, updated_at = ?
+        labeling_profile_status = ?, image_asset_ids_json = ?, status = ?, updated_at = ?,
+        author_id = ?, submitted_by = ?
        WHERE id = ?`,
       [
         row.title, row.bodyMarkdown, row.targetChannel, row.labelingProfileVersion,
-        row.labelingProfileStatus, row.imageAssetIdsJson, row.status, row.updatedAt, row.id,
+        row.labelingProfileStatus, row.imageAssetIdsJson, row.status, row.updatedAt,
+        row.authorId ?? null, row.submittedBy ?? null, row.id,
       ],
     );
   }

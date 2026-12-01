@@ -15,6 +15,7 @@ import { authorizeBrandActor, authorizeBrandViewer } from "../../src/features/te
 import { changePlatformRole, ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
+import { migrateSqlite } from "../../src/lib/db/migrate-sqlite.ts";
 import { migrateThrough, structure, testDatabase } from "../maintenance/helpers.mjs";
 
 const time = "2026-12-01T10:00:00.000Z";
@@ -376,6 +377,7 @@ test("sqlite: upgrade from migration 0103 creates admin_brand_audit cleanly", as
   try {
     await migrateThrough(fixture.connection, "0103_sleepy_purple_man");
     await migrateThrough(fixture.connection, "0104_mushy_ma_gnuci");
+    await migrateSqlite(fixture.connection);
     const ddl = await testDatabase("sqlite", { ddl: true });
     try {
       assert.deepEqual(await structure(fixture.connection), await structure(ddl.connection));

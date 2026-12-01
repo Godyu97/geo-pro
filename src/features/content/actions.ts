@@ -212,23 +212,25 @@ export async function reviewVersionAction(formData: FormData): Promise<void> {
     operationId: randomUUID(),
   };
   const db = getConnection();
+  let error: string | undefined;
   if (base.action === "submit-review") {
     const parsed = submitReviewSchema.safeParse(base);
-    if (parsed.success) await submitReview(db, session.user.id, parsed.data);
+    const result = parsed.success ? await submitReview(db, session.user.id, parsed.data) : { error: "INVALID_INPUT" as const };
+    if ("error" in result) error = result.error;
   } else if (base.action === "approve-content") {
     const parsed = approveContentSchema.safeParse(base);
     const result = parsed.success ? await approveContent(db, session.user.id, parsed.data) : { error: "INVALID_INPUT" as const };
-    if ("error" in result && base.versionId) {
-      revalidatePath("/dashboard/content");
-      revalidatePath(versionPath(base.versionId));
-      redirect(`${versionPath(base.versionId)}?reviewError=${result.error}`);
-    }
+    if ("error" in result) error = result.error;
   } else if (base.action === "reject-content") {
     const parsed = rejectContentSchema.safeParse(base);
-    if (parsed.success) await rejectContent(db, session.user.id, parsed.data);
+    const result = parsed.success ? await rejectContent(db, session.user.id, parsed.data) : { error: "INVALID_INPUT" as const };
+    if ("error" in result) error = result.error;
   }
   revalidatePath("/dashboard/content");
   revalidatePath(versionPath(base.versionId));
+  if (error && base.versionId) {
+    redirect(`${versionPath(base.versionId)}?reviewError=${error}`);
+  }
 }
 
 export async function updateVariantAction(formData: FormData): Promise<void> {
@@ -363,7 +365,7 @@ export async function submitPublicationAction(formData: FormData): Promise<void>
     ...(predecessorId ? { predecessorId } : {}),
     targetAccount: String(formData.get("targetAccount") ?? ""),
     pageUrl: String(formData.get("pageUrl") ?? ""),
-    publisherId: String(formData.get("publisherId") ?? session.user.id),
+    publisherId: session.user.id,
     claimedPublishedAt: String(formData.get("claimedPublishedAt") ?? ""),
     channelDeclaration: String(formData.get("channelDeclaration") ?? ""),
   });

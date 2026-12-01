@@ -557,3 +557,12 @@ export function parseSelectedBatchBriefIds(
   if (fromCheckboxes.length > 0) return fromCheckboxes;
   return [...new Set(fallbackText.split(/[\s,]+/).map((value) => value.trim()).filter(Boolean))];
 }
+
+/** Format an operator identity for version and publication history display. */
+export function formatContentActor(
+  actors: Record<string, { name: string; email: string }>,
+  actorId: string,
+): string {
+  const actor = actors[actorId];
+  return actor ? `${actor.name} (${actor.email})` : actorId;
+}

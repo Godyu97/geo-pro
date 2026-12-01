@@ -31,6 +31,8 @@ const brandGateRow = z.object({
 const contentGateRow = z.object({
   id: brandIdSchema,
   ownerId: z.string().min(1).max(128),
+  authorId: z.string().min(1).max(128).nullable(),
+  submittedBy: z.string().min(1).max(128).nullable(),
   status: z.enum(["draft", "in_review", "approved", "rejected", "invalidated"]),
   title: z.string(),
   bodyMarkdown: z.string(),
@@ -60,7 +62,8 @@ export type ApprovalDutyRecord = z.infer<typeof dutyRow>;
 export type ApprovalContentGate = z.infer<typeof contentGateRow>;
 export type EligibleBrandMemberRecord = z.infer<typeof eligibleMemberRow>;
 
-const contentColumns = `id, owner_id AS "ownerId", status, title, body_markdown AS "bodyMarkdown",
+const contentColumns = `id, owner_id AS "ownerId", author_id AS "authorId", submitted_by AS "submittedBy",
+  status, title, body_markdown AS "bodyMarkdown",
   claims_json AS "claimsJson", target_channel AS "targetChannel",
   labeling_profile_version AS "labelingProfileVersion",
   labeling_profile_status AS "labelingProfileStatus",

@@ -94,6 +94,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-02，交付平台管理员跨组管理后台（`/dashboard/admin`、`/dashboard/admin/brands/[id]`、`/api/admin/brands/*`）与跨组审计表 `admin_brand_audit`（PG `0105` / SQLite `0104`），支持按用户或 group 查找全部品牌、跨组编辑品牌资料与归属成员并记录实际管理员、目标与动作；并在 `authorizeBrandViewer` / `workspaceBrandViewer` 统一接入平台管理员对监测原文、内容与报告快照的跨组只读透视（不暴露密码与会话密钥，不授予未经授权的写或外部发布权限）。开发环境 Chrome 使用持久 `admin` 账号（`dev-admin@geopro.test`）查到两个不同 group 的品牌（`674a4755` 与 `16234aa9`），打开品牌 A 监测原文、内容与报告快照并更新品牌 B 资料后刷新回读实际操作管理员审计记录；普通 `user` 访问管理页面与接口均被拒绝（403）。见 [#191 管理员跨组品牌管理](M1-191-admin-brand-console.md)。
 
+2026-12-02，补齐内容稿件编辑/提审实际操作者追踪（`content_version.author_id`、`submitted_by`，PG `0106` / SQLite `0105`），将 `/dashboard/content/versions/[versionId]`、`/dashboard/content/publications/[publicationId]` 及其命令/接口接入品牌动作与双人审核授权（单人按写权限开放审核与回填，双人按提交/作者主体与 `contentApprover` 职责分离校验；`read_only` 隐藏截图下载并拒绝写请求，组外/撤销成员返回 404），并在详情页展示最近编辑人、提交审核人、审批操作者、发布回填人与核验操作者。开发环境已用持久 `member`、`reviewer`、`readonly`、`outsider` 与 `admin` 在单人品牌 `674a4755` 与双人品牌 `16234aa9` 实测全部读写与隔离路径。见 [#179 组内成员完成编辑、审核和发布核验](M1-179-member-content-workflow.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

@@ -320,6 +320,8 @@ export async function draftContentFromBrief(
           factVersionIdsJson: JSON.stringify(factVersionIds),
           createdAt: now,
           updatedAt: now,
+          authorId: actorId,
+          submittedBy: null,
         });
         return { id: contentVersionId };
       },

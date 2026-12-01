@@ -1955,7 +1955,13 @@
     "selectApprovedFacts": "Select approved facts",
     "noApprovedFacts": "No approved facts yet. Confirm a brand fact first.",
     "startRetestMonitoring": "Set up monitoring for a retest",
-    "openReportsLink": "Open retests & reports"
+    "openReportsLink": "Open retests & reports",
+    "lastEditedBy": "Last edited by",
+    "submittedBy": "Submitted by",
+    "operator": "Operator",
+    "publisher": "Recorded by",
+    "checkedBy": "Checked by",
+    "publicationReadOnlyGrant": "You have read-only access to this brand."
   },
   "reports": {
     "businessQualificationBreakdown": "Disqualified {disqualified} · Qualification unknown {unknown}",

@@ -150,19 +150,20 @@ async function setup(t, kind, beforeUpgrade) {
     env: { ...process.env, ...fixture.env },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  if (!beforeUpgrade) migrate();
   const [owner, outsider] = await Promise.all([account(db), account(db)]);
   const brands = new BrandDao(db);
   const brandId = randomUUID();
   await brands.insertBrand(owner, brandId, time);
   await brands.insertVersion(brandId, 1, brandFields, time);
   const factId = await approveFact(db, owner, brandId);
-  const ctx = { db, owner, outsider, brandId, factId, claimText, ...await approveVersion(db, owner, brandId, factId) };
   if (beforeUpgrade) {
-    await beforeUpgrade(ctx);
+    await beforeUpgrade({ db, owner, outsider, brandId, factId, claimText });
     migrate();
+    const version = await approveVersion(db, owner, brandId, factId);
+    return { db, owner, outsider, brandId, factId, claimText, ...version };
   }
-  return ctx;
+  migrate();
+  return { db, owner, outsider, brandId, factId, claimText, ...await approveVersion(db, owner, brandId, factId) };
 }
 
 const pageUrl = "https://wu.example.com/pricing";
@@ -322,14 +323,43 @@ for (const kind of ["sqlite", "postgresql"]) {
   test(`${kind}: migration keeps historical links and new manual replacements keep their evidence grade`, async (t) => {
     const historicalId = randomUUID();
     const previousId = randomUUID();
-    const ctx = await setup(t, kind, async ({ db, owner, brandId, versionId, approvalId, contentFingerprint }) => {
+    const seededApprovalId = randomUUID();
+    const ctx = await setup(t, kind, async ({ db, owner, brandId, factId }) => {
+      const [briefId, briefVersionId, batchId, unitId, seededVersionId] = Array.from({ length: 5 }, () => randomUUID());
+      const factsJson = JSON.stringify([factId]);
+      await queryWithParameters(db,
+        `INSERT INTO content_brief (id, brand_id, owner_id, status, created_at, updated_at) VALUES (?, ?, ?, 'confirmed', ?, ?)`,
+        [briefId, brandId, owner, time, time]);
+      await queryWithParameters(db,
+        `INSERT INTO content_brief_version (id, brief_id, brand_id, revision, audience, target_gap,
+          applicable_boundary, primary_page, conversion_action, template_kind, title_candidates_json,
+          fact_version_ids_json, created_at) VALUES (?, ?, ?, 1, 'a', 'g', 'b', ?, 'c', 'fact_faq', '["t"]', ?, ?)`,
+        [briefVersionId, briefId, brandId, pageUrl, factsJson, time]);
+      await queryWithParameters(db,
+        `INSERT INTO content_batch (id, brand_id, owner_id, status, operation_id, cost_ledger_json, created_at, updated_at)
+         VALUES (?, ?, ?, 'completed', ?, '{}', ?, ?)`,
+        [batchId, brandId, owner, randomUUID(), time, time]);
+      await queryWithParameters(db,
+        `INSERT INTO content_batch_unit (id, batch_id, brief_id, brand_id, status, attempt_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'succeeded', 1, ?, ?)`,
+        [unitId, batchId, briefId, brandId, time, time]);
+      await queryWithParameters(db,
+        `INSERT INTO content_version (id, brand_id, owner_id, brief_id, brief_version_id, batch_unit_id,
+          template_kind, title, body_markdown, claims_json, status, fingerprint, created_at, updated_at,
+          target_channel, labeling_profile_version, labeling_profile_status, image_asset_ids_json, fact_version_ids_json)
+         VALUES (?, ?, ?, ?, ?, ?, 'fact_faq', '历史版本', '正文', ?, 'approved', 'fp', ?, ?, 'primary_page', 'verified', 'verified', '[]', ?)`,
+        [seededVersionId, brandId, owner, briefId, briefVersionId, unitId, JSON.stringify([claimText]), time, time, factsJson]);
+      await queryWithParameters(db,
+        `INSERT INTO content_approval (id, brand_id, owner_id, content_version_id, content_fingerprint,
+          fact_version_ids_json, decision, actor_id, created_at) VALUES (?, ?, ?, ?, 'fp', ?, 'approved', ?, ?)`,
+        [seededApprovalId, brandId, owner, seededVersionId, factsJson, owner, time]);
       for (const [id, supersededBy] of [[previousId, null], [historicalId, previousId]]) {
         await queryWithParameters(db,
           `INSERT INTO content_publication (id, brand_id, owner_id, content_version_id, approval_id,
             content_fingerprint, target_account, page_url, publisher_id, claimed_published_at, channel_declaration,
             status, effective_at, evidence_grade, superseded_by, operation_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified_public', ?, 'public', ?, ?, ?, ?)`,
-          [id, brandId, owner, versionId, approvalId, contentFingerprint, "site", pageUrl, owner,
+          [id, brandId, owner, seededVersionId, seededApprovalId, "fp", "site", pageUrl, owner,
             time, "primary_page", time, supersededBy, randomUUID(), time, time]);
       }
     });

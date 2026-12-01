@@ -20,6 +20,7 @@ import { readContentVersion, readExportJob, readRegisteredAsset } from "./comman
 import { exportUiError, MAX_VERSION_IMAGES, type ContentVersionImageOption, type VersionStatus } from "./contracts";
 import { ImageExportBlockers } from "./image-export-blockers";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
+import { formatContentActor } from "./rules";
 import { VersionImagePicker, type VersionImagePickerItem } from "./version-image-picker";
 
 export async function generateMetadata() {
@@ -28,9 +29,9 @@ export async function generateMetadata() {
 }
 
 const assetErrorCodes = ["ASSET_TYPE_REJECTED", "ASSET_TOO_LARGE", "ASSET_UNREVIEWED", "IMAGE_RIGHTS_INVALID", "INVALID_INPUT", "NOT_FOUND", "SERVICE_UNAVAILABLE"] as const;
-const reviewErrorCodes = ["SEPARATION", "DUTY", "FACT_INVALID", "INVALID_INPUT", "OPERATION_CONFLICT", "NOT_FOUND"] as const;
+const reviewErrorCodes = ["SEPARATION", "DUTY", "FORBIDDEN", "FACT_INVALID", "INVALID_INPUT", "OPERATION_CONFLICT", "NOT_FOUND"] as const;
 const publicationErrorCodes = [
-  "INVALID_INPUT", "NOT_FOUND", "APPROVAL_REQUIRED", "APPROVAL_INVALID", "OPERATION_CONFLICT", "PUBLICATION_PREDECESSOR_CONFLICT",
+  "INVALID_INPUT", "FORBIDDEN", "NOT_FOUND", "APPROVAL_REQUIRED", "APPROVAL_INVALID", "OPERATION_CONFLICT", "PUBLICATION_PREDECESSOR_CONFLICT",
 ] as const;
 
 function assetErrorCode(value: string | string[] | undefined) {
@@ -214,7 +215,7 @@ export default async function ContentVersionPage({
   }
 
   const db = getConnection();
-  const { version, approvals, packages, assets, imageUses, imageOptions, publications, publicationPredecessors, approvalCurrent, readOnly, readOnlyReason } = detail;
+  const { version, approvals, actors, packages, assets, imageUses, imageOptions, publications, publicationPredecessors, approvalCurrent, readOnly, readOnlyReason } = detail;
   const canAccessDelivery = readOnlyReason !== "grant";
   const operationId = typeof query.op === "string" ? query.op : null;
   const exportError = exportUiError(query.exportError);
@@ -282,6 +283,12 @@ export default async function ContentVersionPage({
         <p className="[overflow-wrap:anywhere]">{t("labelingVersion")}: {version.labelingProfileVersion}</p>
         <p>{t("labelingStatus")}: {t(version.labelingProfileStatus)}</p>
         {canAccessDelivery ? <p>{t("imagesAttached")}: {imageIds.length}</p> : null}
+        {version.authorId ? (
+          <p className="[overflow-wrap:anywhere]">{t("lastEditedBy")}: {formatContentActor(actors, version.authorId)}</p>
+        ) : null}
+        {version.submittedBy ? (
+          <p className="[overflow-wrap:anywhere]">{t("submittedBy")}: {formatContentActor(actors, version.submittedBy)}</p>
+        ) : null}
         <p className="[overflow-wrap:anywhere] text-xs leading-5 text-muted-foreground">{t("fingerprint")}: {detail.currentFingerprint}</p>
         {canEdit && status === "in_review" ? (
           <div className="pt-2">
@@ -431,6 +438,9 @@ export default async function ContentVersionPage({
                   <span className="text-xs text-muted-foreground">{approval.createdAt}</span>
                 </div>
                 <p className="mt-2 [overflow-wrap:anywhere] text-xs leading-5 text-muted-foreground">
+                  {t("operator")}: {formatContentActor(actors, approval.actorId)}
+                </p>
+                <p className="mt-1 [overflow-wrap:anywhere] text-xs leading-5 text-muted-foreground">
                   {t("fingerprint")}: {approval.contentFingerprint}
                 </p>
               </li>
@@ -548,7 +558,7 @@ export default async function ContentVersionPage({
             ))}
           </ul>
         )}
-        {canEdit && version.ownerId === session.user.id && version.status === "approved" && approvalCurrent ? (
+        {canEdit && version.status === "approved" && approvalCurrent ? (
           <form id="publication-backfill" action={submitPublicationAction} className="mt-4 grid min-w-0 gap-3 sm:grid-cols-2">
             <input type="hidden" name="brandId" value={version.brandId} />
             <input type="hidden" name="versionId" value={version.id} />

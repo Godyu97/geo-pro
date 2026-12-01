@@ -1421,6 +1421,8 @@ CREATE TABLE `content_version` (
 	`image_asset_ids_json` text DEFAULT '[]' NOT NULL,
 	`fact_version_ids_json` text DEFAULT '[]' NOT NULL,
 	`updated_at` text NOT NULL,
+	`author_id` text,
+	`submitted_by` text,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`brief_id`) REFERENCES `content_brief`(`id`) ON UPDATE no action ON DELETE restrict,
 	FOREIGN KEY (`brief_version_id`) REFERENCES `content_brief_version`(`id`) ON UPDATE no action ON DELETE restrict,

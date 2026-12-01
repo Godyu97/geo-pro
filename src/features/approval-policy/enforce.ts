@@ -53,6 +53,14 @@ export async function delegatedOwnerId(
   return scope.brandOwnerId;
 }
 
+export function effectiveContentAuthorId(
+  version: { ownerId: string; authorId?: string | null; submittedBy?: string | null },
+  actorId: string,
+) {
+  if (version.authorId === actorId || version.submittedBy === actorId) return actorId;
+  return version.authorId ?? version.submittedBy ?? version.ownerId;
+}
+
 export async function rejectIfSeparated(
   db: QueryConnection,
   input: {

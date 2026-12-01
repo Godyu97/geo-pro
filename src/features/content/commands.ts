@@ -8,9 +8,17 @@ import {
   type PublicPageFetcher,
 } from "../../lib/http/public-page-fetch.ts";
 import { containsExecutableInstruction } from "../../lib/http/public-page-policy.ts";
-import { delegatedOwnerId, openApprovalScope, rejectIfSeparated } from "../approval-policy/enforce.ts";
+import {
+  delegatedOwnerId,
+  effectiveContentAuthorId,
+  openApprovalScope,
+  rejectIfSeparated,
+  type ApprovalScope,
+} from "../approval-policy/enforce.ts";
+import { ApprovalPolicyDao } from "../approval-policy/dao.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import type { BrandAccessAction } from "../team-access/rules.ts";
 import { FactDao } from "../brand-facts/dao.ts";
 import { usableFactVersions, withEligibleFacts } from "../brand-facts/service.ts";
@@ -136,6 +144,62 @@ async function adoptOwner(
 ) {
   const scope = await authorizeBrandActor(db, actorId, brandId, action, now);
   return scope?.ownerId ?? null;
+}
+
+async function resolveContentAccess(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+  action: BrandAccessAction,
+  now = new Date().toISOString(),
+): Promise<{ ok: true; ownerId: string; role: "owner" | "member" | "read_only" } | { ok: false; error: "FORBIDDEN" | "NOT_FOUND" }> {
+  const scope = await authorizeBrandActor(db, actorId, brandId, action, now);
+  if (scope) return { ok: true, ownerId: scope.ownerId, role: scope.role };
+  if (action !== "read") {
+    const readScope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+    if (readScope?.role === "read_only") return { ok: false, error: "FORBIDDEN" };
+  }
+  return { ok: false, error: "NOT_FOUND" };
+}
+
+async function resolveContentApprovalAccess(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+  now = new Date().toISOString(),
+): Promise<{ ok: true; ownerId: string; scope: ApprovalScope } | { ok: false; error: "FORBIDDEN" | "NOT_FOUND" }> {
+  const scope = await openApprovalScope(db, actorId, brandId, "content");
+  if (!("error" in scope)) {
+    return { ok: true, ownerId: scope.brandOwnerId, scope };
+  }
+  const writeScope = await authorizeBrandActor(db, actorId, brandId, "write", now);
+  if (!writeScope) {
+    const readScope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+    return { ok: false, error: readScope?.role === "read_only" ? "FORBIDDEN" : "NOT_FOUND" };
+  }
+  const policy = await new ApprovalPolicyDao(db).policy(brandId);
+  const dual = policy?.dualControl === 1;
+  return {
+    ok: true,
+    ownerId: writeScope.ownerId,
+    scope: {
+      brandOwnerId: writeScope.ownerId,
+      dual,
+      actorIsOwner: writeScope.role === "owner",
+      matchingDuty: !dual,
+    },
+  };
+}
+
+async function resolveActorLabels(db: QueryConnection, ids: readonly (string | null | undefined)[]) {
+  const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+  if (unique.length === 0) return {} as Record<string, { name: string; email: string }>;
+  const map = await new TeamAccessDao(db).userIdentities(unique);
+  const result: Record<string, { name: string; email: string }> = {};
+  for (const [id, item] of map) {
+    result[id] = { name: item.name, email: item.email };
+  }
+  return result;
 }
 
 function parseFields(version: BriefVersionRow): BriefDraftFields {
@@ -391,6 +455,7 @@ async function settleGeneration(
 async function generateOneUnit(params: {
   db: DatabaseConnection;
   ownerId: string;
+  authorId: string;
   brandId: string;
   unit: UnitRow;
   version: BriefVersionRow;
@@ -404,7 +469,7 @@ async function generateOneUnit(params: {
   ledger: CostLedger;
 }) {
   const {
-    db, ownerId, brandId, unit, version, fields, failSet, reservationId,
+    db, ownerId, authorId, brandId, unit, version, fields, failSet, reservationId,
     useQuota, upperMinor, currency, clock, ledger,
   } = params;
   const dao = new ContentDao(db);
@@ -508,6 +573,8 @@ async function generateOneUnit(params: {
         factVersionIdsJson: JSON.stringify(fields.factVersionIds),
         createdAt: draftTime,
         updatedAt: draftTime,
+        authorId,
+        submittedBy: null,
       });
       return filled;
     },
@@ -576,13 +643,13 @@ async function generateOneUnit(params: {
 
 export async function generateBatch(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: GenerateBatchInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
-  const adopted = await adoptOwner(db, ownerId, input.brandId, "write", clock());
+  const adopted = await adoptOwner(db, actorId, input.brandId, "write", clock());
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const ownerId = adopted;
   const brands = new BrandDao(db);
   const brand = await brands.owned(ownerId, input.brandId);
   if (!brand || brand.status !== "active") return denied("NOT_FOUND");
@@ -685,6 +752,7 @@ export async function generateBatch(
     const result = await generateOneUnit({
       db,
       ownerId,
+      authorId: actorId,
       brandId: input.brandId,
       unit,
       version: item.version,
@@ -790,13 +858,13 @@ export async function cancelBatch(
 
 export async function resumeBatch(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: BatchControlInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
-  const adopted = await adoptOwner(db, ownerId, input.brandId, "write", clock());
+  const adopted = await adoptOwner(db, actorId, input.brandId, "write", clock());
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const ownerId = adopted;
   const brands = new BrandDao(db);
   const brand = await brands.owned(ownerId, input.brandId);
   if (!brand || brand.status !== "active") return denied("NOT_FOUND");
@@ -837,6 +905,7 @@ export async function resumeBatch(
     const result = await generateOneUnit({
       db,
       ownerId,
+      authorId: actorId,
       brandId: input.brandId,
       unit: { ...unit, contentVersionId: null },
       version,
@@ -869,13 +938,13 @@ export async function resumeBatch(
 
 export async function retryFailed(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: BatchControlInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
-  const adopted = await adoptOwner(db, ownerId, input.brandId, "write", clock());
+  const adopted = await adoptOwner(db, actorId, input.brandId, "write", clock());
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const ownerId = adopted;
   const brands = new BrandDao(db);
   const brand = await brands.owned(ownerId, input.brandId);
   if (!brand || brand.status !== "active") return denied("NOT_FOUND");
@@ -914,6 +983,7 @@ export async function retryFailed(
     const result = await generateOneUnit({
       db,
       ownerId,
+      authorId: actorId,
       brandId: input.brandId,
       unit,
       version,
@@ -1192,7 +1262,7 @@ export async function readContentVersion(
     restricted ? [] : dao.listPackagesForVersion(ownerId, version.id),
     restricted ? [] : dao.getAssetsByIds(ownerId, version.brandId, attachedContentIds),
     dao.listPublicationsForVersion(ownerId, version.id),
-    actorId === ownerId && brand.status === "active" && version.status === "approved"
+    loadEditableImages && version.status === "approved"
       ? dao.listPublicationPredecessors(ownerId, version.brandId, 30)
       : [],
     restricted ? [] : activeImageUses(db, ownerId, version.brandId, [version.id]),
@@ -1223,9 +1293,15 @@ export async function readContentVersion(
     })
     : [];
   const currentFingerprint = versionFingerprint(version);
+  const actors = await resolveActorLabels(db, [
+    ...approvals.map((item) => item.actorId),
+    version.authorId,
+    version.submittedBy,
+  ]);
   return {
     version: restricted ? { ...version, imageAssetIdsJson: "[]" } : version,
     approvals,
+    actors,
     packages: packageRows.map(summarizePackage),
     assets,
     imageUses,
@@ -1418,14 +1494,16 @@ function catchMaintenance<T>(work: Promise<T>): Promise<T | Failure> {
 
 export async function submitReview(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: SubmitReviewInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
-  const adopted = await adoptOwner(db, ownerId, input.brandId, "write", clock());
+  const now = clock();
+  const adopted = await adoptOwner(db, actorId, input.brandId, "write", now);
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const ownerId = adopted;
   return locked(db, ownerId, async (transaction) => {
+    if (await adoptOwner(transaction, actorId, input.brandId, "write", now) !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
@@ -1434,7 +1512,7 @@ export async function submitReview(
       return { versionId: version.id, status: "in_review" as const, replayed: true };
     }
     if (version.status === "approved") return denied("INVALID_INPUT");
-    await dao.updateContentVersionStatus(version.id, "in_review", clock());
+    await dao.markContentVersionInReview(version.id, actorId, clock());
     return { versionId: version.id, status: "in_review" as const, replayed: false };
   });
 }
@@ -1445,19 +1523,17 @@ export async function approveContent(
   input: ApproveContentInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
-  const scope = await openApprovalScope(db, actorId, input.brandId, "content");
-  if ("error" in scope) return denied(scope.error);
-  const dao = new ContentDao(db);
-  const version = scope.dual
-    ? await dao.getContentVersionInBrand(input.brandId, input.versionId)
-    : await ownedVersion(dao, actorId, input.brandId, input.versionId);
-  if (!version || version.brandId !== input.brandId) return denied("NOT_FOUND");
-  if (!scope.dual && version.ownerId !== actorId) return denied("NOT_FOUND");
   const now = clock();
+  const access = await resolveContentApprovalAccess(db, actorId, input.brandId, now);
+  if (!access.ok) return denied(access.error);
+  const { scope, ownerId } = access;
+  const dao = new ContentDao(db);
+  const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
+  if (!version) return denied("NOT_FOUND");
   if (scope.dual && !scope.matchingDuty) {
     const rejected = await rejectIfSeparated(db, {
       scope, brandId: input.brandId, versionId: version.id, kind: "content",
-      authorId: version.ownerId, actorId, now,
+      authorId: effectiveContentAuthorId(version, actorId), actorId, now,
     });
     return denied(rejected.ok ? "DUTY" : rejected.error);
   }
@@ -1472,7 +1548,7 @@ export async function approveContent(
   if (version.status !== "in_review") return denied("INVALID_INPUT");
   const separated = await rejectIfSeparated(db, {
     scope, brandId: input.brandId, versionId: version.id, kind: "content",
-    authorId: version.ownerId, actorId, now,
+    authorId: effectiveContentAuthorId(version, actorId), actorId, now,
   });
   if (!separated.ok) return denied(separated.error);
   const factVersionIds = parseIds(version.factVersionIdsJson);
@@ -1481,17 +1557,20 @@ export async function approveContent(
   // Facts are rechecked under the owner lock so a concurrent revoke cannot slip through.
   const gate = await withEligibleFacts(
     db,
-    { ownerId: scope.brandOwnerId, brandId: input.brandId },
+    { ownerId, brandId: input.brandId },
     { factVersionIds, contentVersionId: version.id, stage: "review" },
     async (transaction) => {
+      const currentAccess = await resolveContentApprovalAccess(transaction, actorId, input.brandId, now);
+      if (!currentAccess.ok) return { outcome: "denied" as const, error: currentAccess.error };
+      if (currentAccess.ownerId !== ownerId) return { outcome: "denied" as const, error: "NOT_FOUND" as const };
+      const txDao = new ContentDao(transaction);
+      const current = await txDao.getContentVersion(ownerId, input.versionId);
+      if (!current || current.brandId !== input.brandId || current.status !== "in_review") return null;
       const separatedNow = await rejectIfSeparated(transaction, {
-        scope, brandId: input.brandId, versionId: version.id, kind: "content",
-        authorId: version.ownerId, actorId, now,
+        scope: currentAccess.scope, brandId: input.brandId, versionId: version.id, kind: "content",
+        authorId: effectiveContentAuthorId(current, actorId), actorId, now,
       });
       if (!separatedNow.ok) return { outcome: "denied" as const, error: separatedNow.error };
-      const txDao = new ContentDao(transaction);
-      const current = await txDao.getContentVersion(version.ownerId, input.versionId);
-      if (!current || current.brandId !== input.brandId || current.status !== "in_review") return null;
       const fingerprint = versionFingerprint(current);
       const approvalId = randomUUID();
       await txDao.insertApproval({
@@ -1525,17 +1604,33 @@ export async function approveContent(
 
 export async function rejectContent(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: RejectContentInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
+  const now = clock();
+  const access = await resolveContentApprovalAccess(db, actorId, input.brandId, now);
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
   return locked(db, ownerId, async (transaction) => {
+    const currentAccess = await resolveContentApprovalAccess(transaction, actorId, input.brandId, now);
+    if (!currentAccess.ok) return denied(currentAccess.error);
+    if (currentAccess.ownerId !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
     if (!version) return denied("NOT_FOUND");
     if (version.status !== "in_review") return denied("INVALID_INPUT");
-    const now = clock();
+    const separated = await rejectIfSeparated(transaction, {
+      scope: currentAccess.scope,
+      brandId: input.brandId,
+      versionId: version.id,
+      kind: "content",
+      authorId: effectiveContentAuthorId(version, actorId),
+      actorId,
+      now,
+    });
+    if (!separated.ok) return denied(separated.error);
     const approvalId = randomUUID();
     await dao.insertApproval({
       id: approvalId,
@@ -1545,7 +1640,7 @@ export async function rejectContent(
       contentFingerprint: versionFingerprint(version),
       factVersionIdsJson: version.factVersionIdsJson,
       decision: "rejected",
-      actorId: ownerId,
+      actorId,
       createdAt: now,
     });
     await dao.updateContentVersionStatus(version.id, "rejected", now);
@@ -1555,14 +1650,16 @@ export async function rejectContent(
 
 export async function updateVariant(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: UpdateVariantInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
-  const adopted = await adoptOwner(db, ownerId, input.brandId, "write", clock());
+  const now = clock();
+  const adopted = await adoptOwner(db, actorId, input.brandId, "write", now);
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const ownerId = adopted;
   return locked(db, ownerId, async (transaction) => {
+    if (await adoptOwner(transaction, actorId, input.brandId, "write", now) !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
@@ -1571,7 +1668,7 @@ export async function updateVariant(
     let imageAssetIds = parseIds(version.imageAssetIdsJson);
     let removedImageUses: string[] = [];
     let addedImageUses = 0;
-    const now = clock();
+    const updatedAt = clock();
     if (input.imageAssetIds) {
       const selected = [...new Set(input.imageAssetIds)];
       const [assets, ledger, current] = await Promise.all([
@@ -1590,12 +1687,12 @@ export async function updateVariant(
       for (const asset of newUses) {
         await insertImageAssetUse(transaction, {
           id: randomUUID(), assetId: asset.id, brandId: input.brandId,
-          contentVersionId: version.id, assetVersion: asset.version, createdAt: now,
+          contentVersionId: version.id, assetVersion: asset.version, createdAt: updatedAt,
         });
       }
       addedImageUses = newUses.length;
       removedImageUses = current.filter((asset) => !selected.includes(asset.id)).map((asset) => asset.id);
-      await supersedeImageUses(transaction, input.brandId, version.id, removedImageUses, now);
+      await supersedeImageUses(transaction, input.brandId, version.id, removedImageUses, updatedAt);
       imageAssetIds = selected.filter((id) => contentIds.has(id));
     }
     const imageUsesChanged = addedImageUses > 0 || removedImageUses.length > 0;
@@ -1615,9 +1712,15 @@ export async function updateVariant(
     // Any variant change voids an approval; old approvals and packages stay readable.
     const invalidated = version.status === "approved";
     const status = invalidated ? "invalidated" as const : version.status;
-    await dao.updateContentVersionVariant({ ...next, status, updatedAt: now });
+    await dao.updateContentVersionVariant({
+      ...next,
+      status,
+      updatedAt,
+      authorId: actorId,
+      submittedBy: null,
+    });
     if (next.imageAssetIdsJson !== version.imageAssetIdsJson || imageUsesChanged) {
-      await dao.invalidateChannelApprovalsForVersion(ownerId, version.id, now);
+      await dao.invalidateChannelApprovalsForVersion(ownerId, version.id, updatedAt);
     }
     await dao.markPackagesDoNotReuse(ownerId, version.id, null);
     return { versionId: version.id, status, changed: true, invalidated };
@@ -1652,14 +1755,15 @@ function assetFingerprint(input: RegisterAssetInput, storedObjectId: string | nu
 
 export async function registerAsset(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: RegisterAssetInput,
   clock: Clock = () => new Date().toISOString(),
   options: RegisterAssetOptions = {},
 ) {
-  const adopted = await adoptOwner(db, ownerId, input.brandId, "write", clock());
+  const now = clock();
+  const adopted = await adoptOwner(db, actorId, input.brandId, "write", now);
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const ownerId = adopted;
   if (!await activeBrand(db, ownerId, input.brandId)) return denied("NOT_FOUND");
   const file = options.file;
   const internal = input.visibility === "internal";
@@ -1702,6 +1806,7 @@ export async function registerAsset(
     createdAt: clock(),
   };
   return locked(db, ownerId, async (transaction) => {
+    if (await adoptOwner(transaction, actorId, input.brandId, "write", clock()) !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     await new ContentDao(transaction).insertAsset(asset);
     if (file && fileName && !internal) {
@@ -1881,14 +1986,16 @@ function sameSelection(a: ExportSelection, b: ExportSelection) {
 
 export async function exportPreflight(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: ExportPreflightInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
-  const adopted = await adoptOwner(db, ownerId, input.brandId, "download", clock());
+  const checkedAt = clock();
+  const adopted = await adoptOwner(db, actorId, input.brandId, "download", checkedAt);
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const ownerId = adopted;
   return locked(db, ownerId, async (transaction) => {
+    if (await adoptOwner(transaction, actorId, input.brandId, "download", checkedAt) !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const found = await dao.getContentVersionsByIds(ownerId, input.brandId, input.versionIds);
@@ -2181,15 +2288,17 @@ async function assemblePackage(
 
 export async function exportConfirm(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: ExportConfirmInput,
   clock: Clock = () => new Date().toISOString(),
   options: ObjectCommandOptions = {},
 ) {
-  const adopted = await adoptOwner(db, ownerId, input.brandId, "download", clock());
+  const checkedAt = clock();
+  const adopted = await adoptOwner(db, actorId, input.brandId, "download", checkedAt);
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const ownerId = adopted;
   return locked(db, ownerId, async (transaction) => {
+    if (await adoptOwner(transaction, actorId, input.brandId, "download", checkedAt) !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const job = await dao.getExportJobByOperation(ownerId, input.brandId, input.operationId);
@@ -2441,6 +2550,7 @@ async function applyPublicCheck(
   fixture: FixturePage | undefined,
   checkedAt: string,
   fetchPage: PublicPageFetcher,
+  actorId: string,
 ) {
   const { id: publicationId, brandId, ownerId } = publication;
   const observed = await observePublicationPage(fixture, publication.pageUrl, fetchPage);
@@ -2461,7 +2571,7 @@ async function applyPublicCheck(
         matches: [],
         claimedPublishedAt: publication.claimedPublishedAt,
       }),
-      actorId: ownerId,
+      actorId,
       checkedAt,
       notes: observed.code,
     });
@@ -2512,7 +2622,7 @@ async function applyPublicCheck(
       containsExecutableInstructions: instructionMarked,
       claimedPublishedAt: publication.claimedPublishedAt,
     }),
-    actorId: ownerId,
+    actorId,
     checkedAt,
     notes: instructionMarked ? `${result.reason}; instruction_marked` : result.reason,
   });
@@ -2557,11 +2667,18 @@ async function applyPublicCheck(
 
 export async function submitPublication(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: SubmitPublicationInput & { fixturePage?: FixturePage },
   clock: Clock = () => new Date().toISOString(),
 ) {
+  const now = clock();
+  const access = await resolveContentAccess(db, actorId, input.brandId, "write", now);
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
   return catchMaintenance(locked(db, ownerId, async (transaction) => {
+    const currentAccess = await resolveContentAccess(transaction, actorId, input.brandId, "write", now);
+    if (!currentAccess.ok) return denied(currentAccess.error);
+    if (currentAccess.ownerId !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const existing = await dao.getPublicationByOperation(ownerId, input.brandId, input.operationId);
@@ -2590,7 +2707,7 @@ export async function submitPublication(
       return denied("PUBLICATION_PREDECESSOR_CONFLICT");
     }
 
-    const now = clock();
+    const recordedAt = clock();
     const publicationId = randomUUID();
     const publication: PublicationRow = {
       id: publicationId,
@@ -2601,7 +2718,7 @@ export async function submitPublication(
       contentFingerprint: fingerprint,
       targetAccount: input.targetAccount,
       pageUrl: input.pageUrl,
-      publisherId: input.publisherId,
+      publisherId: actorId,
       claimedPublishedAt: input.claimedPublishedAt,
       channelDeclaration: input.channelDeclaration,
       status: input.fixturePage ? "pending_check" : "submitted",
@@ -2610,8 +2727,8 @@ export async function submitPublication(
       supersededBy: null,
       predecessorId,
       operationId: input.operationId,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: recordedAt,
+      updatedAt: recordedAt,
     };
     await dao.insertPublication(publication);
 
@@ -2627,7 +2744,7 @@ export async function submitPublication(
     }
 
     const checked = await applyPublicCheck(
-      dao, transaction, publication, version, input.fixturePage, now, fetchPublicPage,
+      dao, transaction, publication, version, input.fixturePage, recordedAt, fetchPublicPage, actorId,
     );
     return { ...checked, replayed: false };
   }));
@@ -2635,12 +2752,19 @@ export async function submitPublication(
 
 export async function verifyPublication(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: VerifyPublicationInput & { fixturePage?: FixturePage },
   clock: Clock = () => new Date().toISOString(),
   fetchPage: PublicPageFetcher = fetchPublicPage,
 ) {
+  const now = clock();
+  const access = await resolveContentAccess(db, actorId, input.brandId, "write", now);
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
   return catchMaintenance(locked(db, ownerId, async (transaction) => {
+    const currentAccess = await resolveContentAccess(transaction, actorId, input.brandId, "write", now);
+    if (!currentAccess.ok) return denied(currentAccess.error);
+    if (currentAccess.ownerId !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const publication = await dao.getPublication(ownerId, input.publicationId);
@@ -2656,7 +2780,7 @@ export async function verifyPublication(
     }
 
     const checked = await applyPublicCheck(
-      dao, transaction, publication, version, input.fixturePage, clock(), fetchPage,
+      dao, transaction, publication, version, input.fixturePage, clock(), fetchPage, actorId,
     );
     return { ...checked, replayed: false };
   }));
@@ -2675,11 +2799,15 @@ export async function submitManualEvidence(
   clock: Clock = () => new Date().toISOString(),
   options: ManualEvidenceOptions = {},
 ) {
-  const scope = await openApprovalScope(db, actorId, input.brandId, "content");
-  if ("error" in scope) return denied(scope.error);
-  const ownerId = scope.brandOwnerId;
+  const now = clock();
+  const access = await resolveContentApprovalAccess(db, actorId, input.brandId, now);
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
   return catchMaintenance(db.transaction(async (transaction) => {
     if (!await new BrandDao(transaction).lockOwner(ownerId)) return denied("NOT_FOUND");
+    const currentAccess = await resolveContentApprovalAccess(transaction, actorId, input.brandId, now);
+    if (!currentAccess.ok) return denied(currentAccess.error);
+    if (currentAccess.ownerId !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const publication = await dao.getPublication(ownerId, input.publicationId);
@@ -2697,9 +2825,8 @@ export async function submitManualEvidence(
       return denied("PUBLICATION_PREDECESSOR_CONFLICT");
     }
 
-    const now = clock();
     const separated = await rejectIfSeparated(transaction, {
-      scope,
+      scope: currentAccess.scope,
       brandId: input.brandId,
       versionId: publication.id,
       kind: "content",
@@ -2846,14 +2973,18 @@ export async function submitManualEvidence(
 
 export async function readPublicationEvidence(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   publicationId: string,
   objectId: string,
   options: ObjectCommandOptions = {},
 ) {
   const dao = new ContentDao(db);
-  const publication = await dao.getPublication(ownerId, publicationId);
+  const publication = await dao.getPublicationById(publicationId);
   if (!publication) return denied("NOT_FOUND");
+  const access = await resolveContentAccess(db, actorId, publication.brandId, "download");
+  if (!access.ok) return denied(access.error);
+  const ownerId = access.ownerId;
+  if (ownerId !== publication.ownerId) return denied("NOT_FOUND");
   if (!await activeBrand(db, ownerId, publication.brandId)) return denied("NOT_FOUND");
   const checks = await dao.listPublicationChecks(ownerId, publication.id);
   const linked = checks
@@ -2895,16 +3026,23 @@ export async function readPublicationEvidence(
 
 export async function markPublicationRemoved(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: MarkPublicationRemovedInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
+  const now = clock();
+  const access = await resolveContentAccess(db, actorId, input.brandId, "write", now);
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
   return catchMaintenance(locked(db, ownerId, async (transaction) => {
+    const currentAccess = await resolveContentAccess(transaction, actorId, input.brandId, "write", now);
+    if (!currentAccess.ok) return denied(currentAccess.error);
+    if (currentAccess.ownerId !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const publication = await dao.getPublication(ownerId, input.publicationId);
     if (!publication || publication.brandId !== input.brandId) return denied("NOT_FOUND");
-    const now = clock();
+    const checkedAt = clock();
     await dao.insertPublicationCheck({
       id: randomUUID(),
       publicationId: publication.id,
@@ -2913,8 +3051,8 @@ export async function markPublicationRemoved(
       method: "public_fetch",
       resultStatus: "removed",
       evidenceJson: JSON.stringify({ reason: input.reason, claimedPublishedAt: publication.claimedPublishedAt }),
-      actorId: ownerId,
-      checkedAt: now,
+      actorId,
+      checkedAt,
       notes: input.reason,
     });
     await dao.updatePublicationOutcome({
@@ -2922,7 +3060,7 @@ export async function markPublicationRemoved(
       status: "removed",
       effectiveAt: publication.effectiveAt,
       evidenceGrade: publication.evidenceGrade,
-      updatedAt: now,
+      updatedAt: checkedAt,
     });
     await dao.insertPublicationAction({
       id: randomUUID(),
@@ -2932,11 +3070,11 @@ export async function markPublicationRemoved(
       kind: "confirm_removal",
       status: "open",
       reason: input.reason,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: checkedAt,
+      updatedAt: checkedAt,
     });
     await openLinkedPublicationMaintenance(
-      transaction, ownerId, input.brandId, publication.contentVersionId, "removed", now,
+      transaction, ownerId, input.brandId, publication.contentVersionId, "removed", checkedAt,
     );
     return {
       publicationId: publication.id,
@@ -2953,17 +3091,12 @@ export async function readPublication(
   publicationId: string,
 ) {
   const dao = new ContentDao(db);
-  const owned = await dao.getPublication(actorId, publicationId);
-  const publication = owned ?? await dao.getPublicationById(publicationId);
+  const publication = await dao.getPublicationById(publicationId);
   if (!publication) return denied("NOT_FOUND");
-  let ownerId = actorId;
-  let viewerScope: Awaited<ReturnType<typeof authorizeBrandViewer>> = null;
-  if (!owned) {
-    viewerScope = await authorizeBrandViewer(db, actorId, publication.brandId);
-    const resolvedOwner = viewerScope?.ownerId ?? await delegatedOwnerId(db, actorId, publication.brandId, "content");
-    if (!resolvedOwner || resolvedOwner !== publication.ownerId) return denied("NOT_FOUND");
-    ownerId = publication.ownerId;
-  }
+  const viewerScope = await authorizeBrandViewer(db, actorId, publication.brandId);
+  const resolvedOwner = viewerScope?.ownerId ?? await delegatedOwnerId(db, actorId, publication.brandId, "content");
+  if (!resolvedOwner || resolvedOwner !== publication.ownerId) return denied("NOT_FOUND");
+  const ownerId = publication.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, publication.brandId);
   if (!brand) return denied("NOT_FOUND");
   const [checks, actions, version] = await Promise.all([
@@ -2975,12 +3108,22 @@ export async function readPublication(
   const readOnly = brand.status !== "active"
     || Boolean(viewerScope?.isPlatformAdmin)
     || viewerScope?.role === "read_only";
+  const actors = await resolveActorLabels(db, [
+    publication.publisherId,
+    ...checks.map((item) => item.actorId),
+  ]);
   return {
     publication,
     checks,
     actions,
+    actors,
     version: { id: version.id, title: version.title, status: version.status },
     readOnly,
+    readOnlyReason: viewerScope?.role === "read_only" || viewerScope?.isPlatformAdmin
+      ? ("grant" as const)
+      : brand.status !== "active"
+        ? ("archived" as const)
+        : null,
   };
 }
 

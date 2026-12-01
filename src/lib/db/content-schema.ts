@@ -135,6 +135,8 @@ export const contentVersion = pgTable("content_version", {
   imageAssetIdsJson: text("image_asset_ids_json").notNull().default("[]"),
   factVersionIdsJson: text("fact_version_ids_json").notNull().default("[]"),
   updatedAt: text("updated_at").notNull(),
+  authorId: text("author_id"),
+  submittedBy: text("submitted_by"),
 }, (table) => [
   foreignKey({
     name: "content_version_brief_fk",

@@ -1213,6 +1213,8 @@ CREATE TABLE "content_version" (
 	"image_asset_ids_json" text DEFAULT '[]' NOT NULL,
 	"fact_version_ids_json" text DEFAULT '[]' NOT NULL,
 	"updated_at" text NOT NULL,
+	"author_id" text,
+	"submitted_by" text,
 	CONSTRAINT "content_version_state_check" CHECK ("content_version"."status" in ('draft', 'in_review', 'approved', 'rejected', 'invalidated')
     and "content_version"."labeling_profile_status" in ('verified', 'unverified')
     and length("content_version"."target_channel") > 0

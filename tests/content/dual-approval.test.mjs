@@ -208,7 +208,11 @@ for (const kind of ["sqlite", "postgresql"]) {
       const single = await approveContent(db, owner, approve(brand, laterId), clock);
       assert.equal(single.status, "approved");
       assert.equal((await approvalRows(db, laterId))[0].actorId, owner);
-      assert.deepEqual(await approveContent(db, reviewer, approve(brand, laterId), clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await approveContent(db, stranger, approve(brand, laterId), clock), { error: "NOT_FOUND" });
+      const memberDraftId = await seedVersion(db, brand, owner, factId);
+      const memberSingle = await approveContent(db, reviewer, approve(brand, memberDraftId), clock);
+      assert.equal(memberSingle.status, "approved");
+      assert.equal((await approvalRows(db, memberDraftId))[0].actorId, reviewer);
       assert.deepEqual(await approvalRows(db, historicalId), before);
     } finally {
       await fixture.cleanup();

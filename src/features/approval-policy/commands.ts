@@ -30,7 +30,7 @@ import {
   type ApprovalPolicyRecord,
   type EligibleBrandMemberRecord,
 } from "./dao.ts";
-import { openApprovalScope } from "./enforce.ts";
+import { effectiveContentAuthorId, openApprovalScope } from "./enforce.ts";
 
 function clock() {
   return new Date().toISOString();
@@ -288,7 +288,7 @@ async function decideContent(
   const decision = approveSeparated({
     dualControl: true,
     kind: "content",
-    authorId: version.ownerId,
+    authorId: effectiveContentAuthorId(version, actorId),
     actorId,
     actorFactApprover,
     actorContentApprover,
@@ -345,7 +345,7 @@ async function writeContentApproval(
   const decision = approveSeparated({
     dualControl: true,
     kind: "content",
-    authorId: current.ownerId,
+    authorId: effectiveContentAuthorId(current, actorId),
     actorId,
     actorFactApprover: actorId === ownerId || duty?.factApprover === 1,
     actorContentApprover: actorId === ownerId || duty?.contentApprover === 1,

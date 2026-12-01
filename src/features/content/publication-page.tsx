@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { submitManualEvidenceAction, verifyPublicationAction } from "./actions";
 import { readPublication } from "./commands";
 import type { PublicationStatus } from "./contracts";
+import { formatContentActor } from "./rules";
 import { manualScreenshotSummary } from "./verify";
 
 export async function generateMetadata() {
@@ -34,6 +35,7 @@ const evidenceErrorCodes = [
   "PUBLICATION_PREDECESSOR_CONFLICT",
   "APPROVAL_REQUIRED",
   "APPROVAL_INVALID",
+  "FORBIDDEN",
   "SEPARATION",
   "DUTY",
 ] as const;
@@ -80,8 +82,13 @@ function PublicationCanvas({
   );
 }
 
-function taskCopy(t: Translate, status: PublicationStatus, readOnly: boolean) {
-  if (readOnly) return t("readOnly");
+function taskCopy(
+  t: Translate,
+  status: PublicationStatus,
+  readOnly: boolean,
+  readOnlyReason: "grant" | "archived" | null,
+) {
+  if (readOnly) return readOnlyReason === "grant" ? t("publicationReadOnlyGrant") : t("readOnly");
   if (status === "prepared" || status === "submitted" || status === "pending_check") return t("publicationTaskCheck");
   if (status === "draft_only") return t("publicationTaskDraft");
   if (status === "access_limited") return t("publicationTaskLimited");
@@ -204,7 +211,7 @@ export default async function ContentPublicationPage({
     );
   }
 
-  const { publication, checks, actions, version, readOnly } = detail;
+  const { publication, checks, actions, actors, version, readOnly, readOnlyReason } = detail;
   const canEdit = !readOnly;
   const status = publication.status;
   const action = headerAction(status, readOnly);
@@ -236,7 +243,7 @@ export default async function ContentPublicationPage({
       summary={(
         <div className="max-w-2xl space-y-3">
           <p role="status" className="break-words text-sm leading-7 text-muted-foreground">
-            {taskCopy(t, status, readOnly)}
+            {taskCopy(t, status, readOnly, readOnlyReason)}
           </p>
           <Badge variant="secondary">{status}</Badge>
           <p className="[overflow-wrap:anywhere] text-xs leading-5 text-muted-foreground">{publication.id}</p>
@@ -256,6 +263,7 @@ export default async function ContentPublicationPage({
         <p>{t("effectiveAt")}: <span className="[overflow-wrap:anywhere]">{publication.effectiveAt ?? t("noEffectiveAt")}</span></p>
         <p>{t("evidenceGrade")}: <span>{publication.evidenceGrade ?? t("none")}</span></p>
         <p>{t("channelDeclaration")}: <span className="[overflow-wrap:anywhere]">{publication.channelDeclaration}</span></p>
+        <p>{t("publisher")}: <span className="[overflow-wrap:anywhere]">{formatContentActor(actors, publication.publisherId)}</span></p>
         <p>{t("contentVersion")}: <span className="[overflow-wrap:anywhere]">{version.title}</span></p>
         <p>{t("publicationApproval")}: <span className="[overflow-wrap:anywhere]">{publication.approvalId}</span></p>
       </section>
@@ -269,8 +277,11 @@ export default async function ContentPublicationPage({
               return (
                 <li key={check.id} className="min-w-0 rounded-md border px-3 py-2">
                   <p className="[overflow-wrap:anywhere]">{check.checkedAt} · {check.method} · {check.resultStatus}</p>
+                  <p className="[overflow-wrap:anywhere] text-xs text-muted-foreground">
+                    {t("checkedBy")}: {formatContentActor(actors, check.actorId)}
+                  </p>
                   {check.notes ? <p className="break-words text-muted-foreground">{check.notes}</p> : null}
-                  {screenshot ? (
+                  {screenshot && canEdit ? (
                     <p className="mt-1 break-words">
                       <a
                         href={`/api/content/publications/${publication.id}?evidence=${screenshot.objectId}`}
