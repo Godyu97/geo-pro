@@ -308,7 +308,17 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(await readManualEvidenceContext(db, readOnly.id, brandA), null);
     assert.equal(await readManualEvidenceContext(db, outsider.id, brandA), null);
     assert.equal((await readManualEvidenceContext(db, member.id, brandA))?.brandId, brandA);
-    assert.equal((await readObservation(db, member.id, ingested.observation.id))?.observation.answerText, originalOfficialAnswer);
+    const memberRead = await readObservation(db, member.id, ingested.observation.id);
+    assert.equal(memberRead?.observation.answerText, originalOfficialAnswer);
+    assert.equal(memberRead?.observation.capturedAt, time);
+    assert.deepEqual(memberRead?.source, {
+      runId: run.id,
+      slotId,
+      attemptId: ingested.observation.attemptId,
+      channelId: channel.channelId,
+      channelVersion: 2,
+      channelDisplayName: "Acme API",
+    });
     assert.equal((await readObservationBySlot(db, member.id, brandA, slotId))?.observation.id, ingested.observation.id);
 
     // Reference links: member appends search_candidate without changing native citations or answer text.

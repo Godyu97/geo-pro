@@ -168,6 +168,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const unchanged = await readObservation(db, owner, draft.observation.id);
     assert.equal(unchanged.observation.answerText, "甲可考虑；乙不适合本需求。");
     assert.equal(unchanged.analyses.length, 1);
+    assert.equal(unchanged.source, null);
     assert.equal(await readObservation(db, outsider, draft.observation.id), null);
 
     const contested = await submitManualEvidence(db, owner, manual(brand, {

@@ -175,6 +175,16 @@ const attemptCostRow = z.object({
   currency: z.string().length(3).nullable(),
 });
 
+const observationSourceRow = z.object({
+  runId: brandIdSchema,
+  slotId: brandIdSchema,
+  attemptId: brandIdSchema,
+  channelId: z.string().min(1).max(64),
+  channelVersion: z.coerce.number().int().positive(),
+  channelDisplayName: z.string().min(1).nullable(),
+});
+export type ObservationSourceRow = z.infer<typeof observationSourceRow>;
+
 const adoptedPromptSchema = z.object({
   slotId: brandIdSchema,
   questionId: brandIdSchema,
@@ -451,6 +461,44 @@ export class EvidenceDao {
       [ownerId, attemptId],
     );
     return row ? attemptCostRow.parse(row) : null;
+  }
+
+  async observationSource(
+    ownerId: string,
+    brandId: string,
+    slotId: string,
+    attemptId: string,
+    sourceMode: ObservationRow["sourceMode"],
+  ): Promise<ObservationSourceRow | null> {
+    const [row] = await this.query(
+      `SELECT r.id AS "runId",
+              s.id AS "slotId",
+              a.id AS "attemptId",
+              s.channel_id AS "channelId",
+              s.channel_version AS "channelVersion",
+              cv.display_name AS "channelDisplayName"
+       FROM monitoring_slot s
+       JOIN monitoring_attempt a
+         ON a.id = s.adopted_attempt_id
+        AND a.slot_id = s.id
+        AND a.run_id = s.run_id
+        AND a.brand_id = s.brand_id
+       JOIN monitoring_run r
+         ON r.id = s.run_id
+        AND r.brand_id = s.brand_id
+        AND r.owner_id = ?
+        AND r.track = ?
+       LEFT JOIN capability_version cv
+         ON cv.channel_id = s.channel_id
+        AND cv.version = s.channel_version
+       WHERE s.id = ?
+         AND s.brand_id = ?
+         AND s.status = 'succeeded'
+         AND a.id = ?
+         AND a.disposition = 'adopted'`,
+      [ownerId, sourceMode, slotId, brandId, attemptId],
+    );
+    return row ? observationSourceRow.parse(row) : null;
   }
 
   async updateDraftObservation(row: ObservationRow) {

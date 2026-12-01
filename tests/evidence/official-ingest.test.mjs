@@ -241,6 +241,15 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(completeRead.capture.costState, "known");
     assert.equal(completeRead.capture.actualMinor, 3);
     assert.equal(completeRead.capture.currency, "CNY");
+    assert.equal(completeRead.observation.capturedAt, time);
+    assert.deepEqual(completeRead.source, {
+      runId: accepted.id,
+      slotId: complete.observation.slotId,
+      attemptId: complete.observation.attemptId,
+      channelId: verified.channelId,
+      channelVersion: 2,
+      channelDisplayName: "Acme API",
+    });
 
     const empty = saved.get("empty");
     assert.equal(empty.observation.networkTrigger, "not_triggered");

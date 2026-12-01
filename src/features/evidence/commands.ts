@@ -788,11 +788,20 @@ export async function readObservation(
   ownerId = adopted.ownerId;
   const observation = await dao.observationForOwner(ownerId, observationId);
   if (!observation) return null;
-  const [citations, analyses, drafts, cost] = await Promise.all([
+  const [citations, analyses, drafts, cost, source] = await Promise.all([
     dao.citationsFor(observation.id),
     dao.analysesFor(observation.id),
     dao.openAnalysisDrafts(ownerId, observation.id),
     observation.attemptId ? dao.attemptCost(ownerId, observation.attemptId) : Promise.resolve(null),
+    observation.slotId && observation.attemptId
+      ? dao.observationSource(
+          ownerId,
+          observation.brandId,
+          observation.slotId,
+          observation.attemptId,
+          observation.sourceMode,
+        )
+      : Promise.resolve(null),
   ]);
   const known = cost?.costState === "known" && cost.actualMinor !== null && cost.currency;
   return {
@@ -803,6 +812,7 @@ export async function readObservation(
       actualMinor: known ? cost.actualMinor : null,
       currency: known ? cost.currency : null,
     },
+    source,
   };
 }
 

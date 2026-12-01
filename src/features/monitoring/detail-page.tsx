@@ -232,7 +232,7 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
               {result.slots.map((slot) => {
                 const attempts = attemptsBySlot.get(slot.id) ?? [];
                 return (
-                  <tr key={slot.id} className="border-b align-top">
+                  <tr key={slot.id} id={`slot-${slot.id}`} className="border-b align-top scroll-mt-16">
                     <td className="py-2 pr-3 wrap-anywhere">{slot.questionText}</td>
                     <td className="py-2 pr-3">{formatNumber(locale, slot.channelVersion)}</td>
                     <td className="py-2 pr-3">{formatNumber(locale, slot.repeatIndex)}</td>

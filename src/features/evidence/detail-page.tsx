@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
+import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import { formatMinorUnits } from "../monitoring/format";
 import { Button } from "@/components/ui/button";
 import { listActionDrafts } from "../optimization/action-drafts";
@@ -51,7 +52,7 @@ export default async function EvidenceDetailPage({
   }
   if (!detail) notFound();
 
-  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture } = detail;
+  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source } = detail;
   const evidenceMessages = getMessages(locale).evidence;
   const [actionDrafts, writeScope] = await Promise.all([
     listActionDrafts(getConnection(), session.user.id, observation.brandId, observation.id),
@@ -88,6 +89,10 @@ export default async function EvidenceDetailPage({
     : capture.costState === "none"
       ? t("costNone")
       : t("costPending");
+  const capturedDate = new Date(observation.capturedAt);
+  const capturedAtText = Number.isNaN(capturedDate.getTime())
+    ? observation.capturedAt
+    : formatDateTime(locale, capturedDate);
 
   return (
     <div className="min-w-0 space-y-6">
@@ -154,6 +159,33 @@ export default async function EvidenceDetailPage({
             <dt className="text-muted-foreground">{t("captureCost")}</dt>
             <dd>{costText}</dd>
           </div>
+          <div>
+            <dt className="text-muted-foreground">{t("capturedAt")}</dt>
+            <dd><time dateTime={observation.capturedAt}>{capturedAtText}</time></dd>
+          </div>
+          {source ? (
+            <>
+              <div>
+                <dt className="text-muted-foreground">{t("channelVersion")}</dt>
+                <dd>{t("channelVersionValue", {
+                  name: source.channelDisplayName ?? source.channelId,
+                  version: formatNumber(locale, source.channelVersion),
+                })}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">{t("sourceRun")}</dt>
+                <dd>
+                  <Link
+                    className="underline underline-offset-4"
+                    href={`/dashboard/monitoring/runs/${encodeURIComponent(source.runId)}#slot-${encodeURIComponent(source.slotId)}`}
+                    prefetch={false}
+                  >
+                    {t("openSourceRun", { id: source.runId })}
+                  </Link>
+                </dd>
+              </div>
+            </>
+          ) : null}
           {observation.collectorId ? (
             <div>
               <dt className="text-muted-foreground">{t("manualCollector")}</dt>
