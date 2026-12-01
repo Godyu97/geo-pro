@@ -3901,6 +3901,7 @@
     "title": "白标分享",
     "description": "从已授权品牌的报告快照创建受控白标预览，沿用已有品牌授权。预览保留轨道、样本量和限制说明。",
     "backReports": "返回报告",
+    "backSettings": "返回账户设置",
     "backShares": "返回白标分享",
     "openBrands": "前往品牌资料",
     "openReports": "前往复测与报告",

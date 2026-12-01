@@ -64,6 +64,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，`draftContentFromBrief`（`POST /api/content` `action: "draft-from-facts"`）已接入 `authorizeBrandActor` 品牌写授权与事务重验，写入保持原负责人 `ownerId` 归属、事实绑定（`withEligibleFacts`）与 `operationId` 幂等重放，并将浏览器端 `FactDraftButton` 操作号切换为 `createOperationId()`。开发环境已实测持久 `member` 从 `/dashboard/content?brandId=674a4755` 打开已确认 Brief `cb7c7b49` 生成待审草稿并由 `owner` 共享回读，`read_only` 页面不展示生成按钮且写接口返回 `403`，`outsider` 返回 `404`。见 [#220 组内成员按品牌写权限生成事实绑定内容草稿](M1-220-member-fact-drafts.md)。
 
+2026-12-01，补齐品牌就绪面板（`BrandMonitoringReadiness`）跳转 `/dashboard/settings?brandId=...`、商业交付签收 `/dashboard/commercial/deliveries` 单品牌 `brandId` 过滤/表单预选/404 门禁，以及 `/dashboard/settings` 校验可选 `brandId` 读权限后向商业、审批策略、数据连接、同步授权、通知端点与白标分享子页双向透传 `?brandId=...`，并在布局预检中对非法、重复或无权 `brandId` 返回真实 HTTP `404`。开发环境已实测持久多品牌 `member` 从非默认品牌就绪面板往返全部 7 个子页保持同一 `brandId` 与品牌名称，`readonly` 仅只读查看，`outsider` 在设置页不获透传且直达子页返回 `404`。见 [#221 商业交付签收 brandId 过滤与设置页跨页上下文透传](M2-221-delivery-settings-brandid.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

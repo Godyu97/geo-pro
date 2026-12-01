@@ -11,11 +11,17 @@ import { DataExportPanel } from "@/features/data-exports/settings-panel";
 import { MonitoringCapabilityPanel } from "@/features/capabilities/settings-panel";
 import { notificationSettingsHref } from "@/features/notification-endpoints/contracts";
 import { PilotQuotaPanel } from "@/features/quotas/settings-panel";
+import { authorizeBrandActor } from "@/features/team-access/brand-scope";
 import { requireSession } from "@/lib/auth/session";
+import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { ProfileForm } from "./profile-form";
 import { accountAccessPath } from "./email/contracts";
 import { hasVerifiedEmail } from "@/lib/auth/verified-email";
+
+function withBrandQuery(path: string, brandId?: string) {
+  return brandId ? `${path}?brandId=${encodeURIComponent(brandId)}` : path;
+}
 
 export async function generateMetadata() {
   const t = await getTranslator("common");
@@ -36,7 +42,19 @@ export default async function AccountSettingsPage({
   const email = await getTranslator("accountEmail");
   const brandManagementAvailable = brandIntakeDecision(await headers(), user.email).state === "open";
   const emailVerified = hasVerifiedEmail(user);
-  const notificationBrand = brandIdSchema.safeParse((await searchParams).brandId);
+  const rawBrandId = (await searchParams).brandId;
+  const parsedBrandId = typeof rawBrandId === "string" && rawBrandId.trim()
+    ? brandIdSchema.safeParse(rawBrandId.trim())
+    : null;
+  let scopedBrandId: string | undefined;
+  if (parsedBrandId?.success) {
+    try {
+      const scope = await authorizeBrandActor(getConnection(), user.id, parsedBrandId.data, "read");
+      if (scope) scopedBrandId = scope.brandId;
+    } catch {
+      scopedBrandId = undefined;
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -86,7 +104,7 @@ export default async function AccountSettingsPage({
           <section id="monitoring-capabilities" aria-labelledby="capability-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="capability-heading" className="font-medium">{capabilities("title")}</h2>
             <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">{capabilities("loading")}</p>}>
-              <MonitoringCapabilityPanel locale={locale} />
+              <MonitoringCapabilityPanel locale={locale} brandId={scopedBrandId} />
             </Suspense>
           </section>
           <section id="pilot-quotas" aria-labelledby="quota-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
@@ -101,7 +119,7 @@ export default async function AccountSettingsPage({
           </section>
           <section id="approval-policy" aria-labelledby="approval-policy-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="approval-policy-heading" className="font-medium">{t("approvalPolicy")}</h2>
-            <Link href="/dashboard/settings/approval-policy" prefetch={false} className="text-sm underline underline-offset-4">{t("openApprovalPolicy")}</Link>
+            <Link href={withBrandQuery("/dashboard/settings/approval-policy", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openApprovalPolicy")}</Link>
           </section>
           <section id="external-connections" aria-labelledby="external-connections-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="external-connections-heading" className="font-medium">{t("externalConnections")}</h2>
@@ -109,15 +127,15 @@ export default async function AccountSettingsPage({
           </section>
           <section id="data-connections" aria-labelledby="data-connections-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="data-connections-heading" className="font-medium">{t("dataConnections")}</h2>
-            <Link href="/dashboard/settings/data-connections" prefetch={false} className="text-sm underline underline-offset-4">{t("openDataConnections")}</Link>
+            <Link href={withBrandQuery("/dashboard/settings/data-connections", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openDataConnections")}</Link>
           </section>
           <section id="sync-authorizations" aria-labelledby="sync-authorizations-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="sync-authorizations-heading" className="font-medium">{t("syncAuthorizations")}</h2>
-            <Link href="/dashboard/settings/sync-authorizations" prefetch={false} className="text-sm underline underline-offset-4">{t("openSyncAuthorizations")}</Link>
+            <Link href={withBrandQuery("/dashboard/settings/sync-authorizations", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openSyncAuthorizations")}</Link>
           </section>
           <section id="notification-endpoints" aria-labelledby="notification-endpoints-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="notification-endpoints-heading" className="font-medium">{t("notificationEndpoints")}</h2>
-            <Link href={notificationSettingsHref(notificationBrand.data)} prefetch={false} className="text-sm underline underline-offset-4">{t("openNotificationEndpoints")}</Link>
+            <Link href={notificationSettingsHref(scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openNotificationEndpoints")}</Link>
           </section>
           <section id="delegations" aria-labelledby="delegations-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="delegations-heading" className="font-medium">{t("delegations")}</h2>
@@ -125,19 +143,19 @@ export default async function AccountSettingsPage({
           </section>
           <section id="service-orders" aria-labelledby="service-orders-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="service-orders-heading" className="font-medium">{t("serviceOrders")}</h2>
-            <Link href="/dashboard/commercial/orders" prefetch={false} className="text-sm underline underline-offset-4">{t("openServiceOrders")}</Link>
+            <Link href={withBrandQuery("/dashboard/commercial/orders", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openServiceOrders")}</Link>
           </section>
           <section id="brand-deliveries" aria-labelledby="brand-deliveries-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="brand-deliveries-heading" className="font-medium">{t("deliveries")}</h2>
-            <Link href="/dashboard/commercial/deliveries" prefetch={false} className="text-sm underline underline-offset-4">{t("openDeliveries")}</Link>
+            <Link href={withBrandQuery("/dashboard/commercial/deliveries", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openDeliveries")}</Link>
           </section>
           <section id="service-entitlements" aria-labelledby="service-entitlements-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="service-entitlements-heading" className="font-medium">{t("entitlements")}</h2>
-            <Link href="/dashboard/commercial/entitlements" prefetch={false} className="text-sm underline underline-offset-4">{t("openEntitlements")}</Link>
+            <Link href={withBrandQuery("/dashboard/commercial/entitlements", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openEntitlements")}</Link>
           </section>
           <section id="whitelabel-shares" aria-labelledby="whitelabel-shares-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="whitelabel-shares-heading" className="font-medium">{t("whitelabelShares")}</h2>
-            <Link href="/dashboard/reports/shares" prefetch={false} className="text-sm underline underline-offset-4">{t("openWhitelabelShares")}</Link>
+            <Link href={withBrandQuery("/dashboard/reports/shares", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openWhitelabelShares")}</Link>
           </section>
           <section id="data-management" aria-labelledby="data-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="data-heading" className="font-medium">{t("dataManagement")}</h2>

@@ -698,3 +698,41 @@ test("monitoring/new, connector-events, crawler-visits and share preview preserv
   assert.match(sharePreviewPage, /href=\{`\/dashboard\/reports\/shares\$\{brandQuery\}`\}/);
   assert.match(sharePreviewPage, /href=\{`\/dashboard\/reports\$\{brandQuery\}`\}/);
 });
+
+test("brand readiness, settings, commercial, approval policy, data connections, and shares preserve authorized brandId round-trips", () => {
+  const readiness = read("../../src/features/monitoring/brand-readiness.tsx");
+  const settings = read("../../src/features/account/settings-page.tsx");
+  const capabilitiesPanel = read("../../src/features/capabilities/settings-panel.tsx");
+  const deliveries = read("../../src/features/commercial/deliveries-page.tsx");
+  const orders = read("../../src/features/commercial/orders-page.tsx");
+  const entitlements = read("../../src/features/commercial/entitlements-page.tsx");
+  const approvalPolicy = read("../../src/features/approval-policy/approval-policy-page.tsx");
+  const dataConnections = read("../../src/features/data-connections/preview-page.tsx");
+  const syncAuthorizations = read("../../src/features/data-connections/revocation-page.tsx");
+  const shares = read("../../src/features/commercial/shares-page.tsx");
+
+  assert.match(readiness, /\/dashboard\/settings\$\{brandQuery\}#pilot-quotas/);
+  assert.match(readiness, /\/dashboard\/settings\$\{brandQuery\}#monitoring-capabilities/);
+  assert.match(readiness, /\/dashboard\/settings\?brandId=\$\{encodeURIComponent\(brand\.id\)\}#monitoring-capabilities/);
+  assert.match(readiness, /\/dashboard\/settings\?brandId=\$\{encodeURIComponent\(brand\.id\)\}#pilot-quotas/);
+
+  assert.match(settings, /authorizeBrandActor\(getConnection\(\), user\.id, parsedBrandId\.data, "read"\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/approval-policy", scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/data-connections", scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/sync-authorizations", scopedBrandId\)/);
+  assert.match(settings, /notificationSettingsHref\(scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/orders", scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/deliveries", scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/entitlements", scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/reports\/shares", scopedBrandId\)/);
+  assert.match(settings, /href="\/dashboard\/settings\/connections"/);
+  assert.match(settings, /href="\/dashboard\/settings\/delegations"/);
+  assert.match(capabilitiesPanel, /brandId \? `\/dashboard\/monitoring\/new\?brandId=\$\{encodeURIComponent\(brandId\)\}` : "\/dashboard\/monitoring\/new"/);
+
+  for (const page of [deliveries, orders, entitlements, dataConnections, syncAuthorizations, shares]) {
+    assert.match(page, /const settingsHref = `\/dashboard\/settings\$\{brandQuery\}`/);
+    assert.match(page, /href=\{settingsHref\}/);
+  }
+  assert.match(approvalPolicy, /const backSettingsHref = `\$\{settingsHref\}\$\{brandQuery\}`/);
+  assert.match(approvalPolicy, /href=\{backSettingsHref\}/);
+});

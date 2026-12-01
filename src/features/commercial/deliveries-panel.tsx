@@ -39,7 +39,7 @@ function errorFrom(payload: unknown): DeliveryError {
   return Object.hasOwn(deliveryErrors, error.code) ? error.code as DeliveryError : "SERVICE_UNAVAILABLE";
 }
 
-async function writeDelivery(path: string, body: object): Promise<DeliveryError | null> {
+async function writeDelivery(path: string, body: object, returnPath: string): Promise<DeliveryError | null> {
   try {
     const response = await fetch(path, {
       method: "POST",
@@ -48,7 +48,7 @@ async function writeDelivery(path: string, body: object): Promise<DeliveryError 
     });
     if (response.ok) return null;
     if (response.status === 401) {
-      window.location.replace(loginPath("/dashboard/commercial/deliveries", "session-required"));
+      window.location.replace(loginPath(returnPath, "session-required"));
       return "SESSION_REQUIRED";
     }
     return errorFrom(await response.json());
@@ -96,10 +96,21 @@ function OperationNotice({ notice, t }: { notice: Notice | null; t: Translator }
   );
 }
 
-export function DeliveriesPanel({ workspace, messages }: { workspace: DeliveryWorkspace; messages: Copy }) {
+export function DeliveriesPanel({
+  workspace,
+  messages,
+  selectedBrandId,
+}: {
+  workspace: DeliveryWorkspace;
+  messages: Copy;
+  selectedBrandId?: string;
+}) {
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
   const writableSet = new Set(workspace.writableBrandIds);
+  const returnPath = selectedBrandId
+    ? `/dashboard/commercial/deliveries?brandId=${encodeURIComponent(selectedBrandId)}`
+    : "/dashboard/commercial/deliveries";
   return (
     <div className="min-w-0 space-y-6">
       {workspace.brands.length === 0 ? (
@@ -108,11 +119,14 @@ export function DeliveriesPanel({ workspace, messages }: { workspace: DeliveryWo
         </p>
       ) : (
         <RegisterForm
+          key={selectedBrandId ?? "all"}
           t={t}
           locale={locale}
           brands={workspace.brands}
           snapshots={workspace.snapshots}
           exportJobs={workspace.exportJobs}
+          selectedBrandId={selectedBrandId}
+          returnPath={returnPath}
         />
       )}
       <section className="space-y-3" aria-labelledby="brand-deliveries-list-heading">
@@ -125,6 +139,7 @@ export function DeliveriesPanel({ workspace, messages }: { workspace: DeliveryWo
                 delivery={delivery}
                 brandName={workspace.brandNames[delivery.brandId] ?? delivery.brandId}
                 canWrite={writableSet.has(delivery.brandId)}
+                returnPath={returnPath}
                 t={t}
                 locale={locale}
               />
@@ -140,18 +155,25 @@ function RegisterForm({
   brands,
   snapshots,
   exportJobs,
+  selectedBrandId,
+  returnPath,
   locale,
   t,
 }: {
   brands: DeliveryWorkspace["brands"];
   snapshots: DeliverySnapshotOption[];
   exportJobs: DeliveryExportJobOption[];
+  selectedBrandId?: string;
+  returnPath: string;
   locale: Locale;
   t: Translator;
 }) {
   const router = useRouter();
   const requestInFlight = useRef(false);
-  const [brandId, setBrandId] = useState(brands[0]?.id ?? "");
+  const defaultBrandId = selectedBrandId && brands.some((brand) => brand.id === selectedBrandId)
+    ? selectedBrandId
+    : (brands[0]?.id ?? "");
+  const [brandId, setBrandId] = useState(defaultBrandId);
   const [snapshotId, setSnapshotId] = useState("");
   const [exportJobId, setExportJobId] = useState("");
   const [pending, setPending] = useState(false);
@@ -188,7 +210,7 @@ function RegisterForm({
         title,
         ...(chosenSnapshot ? { snapshotId: chosenSnapshot } : {}),
         ...(chosenExportJob ? { exportJobId: chosenExportJob } : {}),
-      });
+      }, returnPath);
       if (error) {
         setNotice(error);
         return;
@@ -273,10 +295,11 @@ function RegisterForm({
 
 type Resolution = { status: "accepted"; disputeReason: null } | { status: "disputed"; disputeReason: string };
 
-function DeliveryCard({ delivery, brandName, canWrite, locale, t }: {
+function DeliveryCard({ delivery, brandName, canWrite, returnPath, locale, t }: {
   delivery: DeliveryView;
   brandName: string;
   canWrite: boolean;
+  returnPath: string;
   locale: Locale;
   t: Translator;
 }) {
@@ -301,6 +324,7 @@ function DeliveryCard({ delivery, brandName, canWrite, locale, t }: {
       const error = await writeDelivery(
         `/api/commercial/deliveries/${delivery.id}/${action}`,
         outcome.status === "disputed" ? { reason: outcome.disputeReason } : {},
+        returnPath,
       );
       if (error) {
         setNotice(error);

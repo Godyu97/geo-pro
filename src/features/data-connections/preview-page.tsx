@@ -56,11 +56,18 @@ export default async function DataConnectionsPage({
   const leadBrandQuery = brandQuery
     || (workspace?.readableBrandIds.length === 1 ? `?brandId=${encodeURIComponent(workspace.readableBrandIds[0])}` : "");
   const reloadHref = `${connectionsPath}${brandQuery}`;
+  const settingsHref = `/dashboard/settings${brandQuery}`;
+  const selectedBrandName = requestedBrandId
+    ? (workspace?.labels.find((label) => label.brandId === requestedBrandId)?.name ?? requestedBrandId)
+    : undefined;
 
   return (
     <div className="min-w-0 space-y-6">
       <header className="space-y-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t("title")}</h1>
+        {selectedBrandName ? (
+          <p className="text-sm font-medium [overflow-wrap:anywhere]">{selectedBrandName}</p>
+        ) : null}
         {workspace ? (
           <p className={summaryClass}>{t(canRegister ? "fixtureNote" : hasReadable ? "readOnlyNotice" : "noBrands")}</p>
         ) : (
@@ -99,7 +106,7 @@ export default async function DataConnectionsPage({
             </>
           )}
           <Button asChild variant="outline" className={actionClass}>
-            <Link href="/dashboard/settings" prefetch={false}>{t("backSettings")}</Link>
+            <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
           </Button>
         </div>
         {workspace && (hasReadable || workspace.connections.length > 0) ? (

@@ -44,6 +44,7 @@ export default async function EntitlementsPage({
 
   const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
   const reloadHref = `${path}${brandQuery}`;
+  const settingsHref = `/dashboard/settings${brandQuery}`;
   const selectedBrandName = requestedBrandId ? (workspace?.brandNames[requestedBrandId] ?? requestedBrandId) : undefined;
   const canRegister = Boolean(workspace?.brands.length);
   const hasReadableBrands = Boolean(workspace && Object.keys(workspace.brandNames).length > 0);
@@ -84,7 +85,7 @@ export default async function EntitlementsPage({
             <Button asChild className={actionClass}><a href={reloadHref}>{t("reload")}</a></Button>
           )}
           <Button asChild variant="ghost" className={actionClass}>
-            <Link href="/dashboard/settings" prefetch={false}>{t("backSettings")}</Link>
+            <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
           </Button>
         </div>
       </header>

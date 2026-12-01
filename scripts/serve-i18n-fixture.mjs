@@ -389,7 +389,9 @@ await writeFile(ordersPage, ordersSource.replace(ordersRead, `${ordersRead}
 
 const deliveriesPage = path.join(fixture, "src/features/commercial/deliveries-page.tsx");
 const deliveriesSource = await readFile(deliveriesPage, "utf8");
-const deliveriesRead = "    workspace = await loadDeliveryWorkspace(getConnection(), user.id);";
+const deliveriesRead = `    workspace = requestedBrandId
+      ? await loadDeliveryWorkspaceForBrand(getConnection(), user.id, requestedBrandId)
+      : await loadDeliveryWorkspace(getConnection(), user.id);`;
 assert.ok(deliveriesSource.includes(deliveriesRead));
 await writeFile(deliveriesPage, deliveriesSource.replace(deliveriesRead, `    const probe = (await (await import("next/headers")).cookies()).get("geo-deliveries-read")?.value;
     if (probe === "slow") await new Promise(resolve => setTimeout(resolve, 1800));

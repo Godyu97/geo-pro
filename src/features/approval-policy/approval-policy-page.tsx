@@ -31,7 +31,9 @@ export default async function ApprovalPolicyPage({
   if (Array.isArray(rawBrandId)) notFound();
   const requestedBrandId = typeof rawBrandId === "string" ? rawBrandId : undefined;
   if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
-  const returnPath = requestedBrandId ? `${entry}?brandId=${requestedBrandId}` : entry;
+  const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
+  const returnPath = `${entry}${brandQuery}`;
+  const backSettingsHref = `${settingsHref}${brandQuery}`;
   const locale = await getLocale();
   const messages = getMessages(locale).approvalPolicy;
   let loaded;
@@ -42,7 +44,7 @@ export default async function ApprovalPolicyPage({
     loaded = { result, labels };
   } catch {
     return <WorkspaceReadError title={messages.title} message={messages.SERVICE_UNAVAILABLE} reloadHref={returnPath}
-      backHref={settingsHref} backLabel={messages.backSettings} logEvent="approval-policy-page-unavailable" />;
+      backHref={backSettingsHref} backLabel={messages.backSettings} logEvent="approval-policy-page-unavailable" />;
   }
 
   if (!loaded.result) notFound();
@@ -66,7 +68,7 @@ export default async function ApprovalPolicyPage({
             </Button>
           )}
           <Button asChild variant="outline" className={workspaceActionClass}>
-            <Link href={settingsHref} prefetch={false}>{messages.backSettings}</Link>
+            <Link href={backSettingsHref} prefetch={false}>{messages.backSettings}</Link>
           </Button>
         </div>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{messages.fixtureNote}</p>

@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { QueryConnection } from "../../lib/db/connection.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { TeamAccessDao } from "./dao.ts";
 import { brandDutyAllows, type BrandAccessAction } from "./rules.ts";
 import type { TeamRole } from "./contracts.ts";
@@ -73,4 +74,34 @@ export async function workspaceBrand(
   const own = allowed.find((row) => row.ownerId === actorId && row.role === "owner");
   const chosen = own ?? allowed[0];
   return chosen ? { ownerId: chosen.ownerId, brandId: chosen.brandId, role: chosen.role } : null;
+}
+
+const brandScopedWorkspacePaths = new Set([
+  "/dashboard/commercial/deliveries",
+  "/dashboard/commercial/orders",
+  "/dashboard/commercial/entitlements",
+  "/dashboard/settings/approval-policy",
+  "/dashboard/reports/shares",
+]);
+
+export async function scopedWorkspaceBrandUnavailable(
+  db: QueryConnection,
+  actorId: string,
+  requestPath: string | null,
+  now = new Date().toISOString(),
+) {
+  if (!requestPath) return false;
+  const url = new URL(requestPath, "http://localhost");
+  if (!brandScopedWorkspacePaths.has(url.pathname)) return false;
+  const brandIds = url.searchParams.getAll("brandId");
+  if (brandIds.length === 0) return false;
+  if (brandIds.length > 1) return true;
+  const raw = brandIds[0]?.trim() ?? "";
+  if (!raw) return url.pathname === "/dashboard/settings/approval-policy";
+  if (!brandIdSchema.safeParse(raw).success) return true;
+  try {
+    return !(await authorizeBrandActor(db, actorId, raw, "read", now));
+  } catch {
+    return false;
+  }
 }

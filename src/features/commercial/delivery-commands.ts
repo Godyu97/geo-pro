@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { QueryConnection } from "../../lib/db/connection.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
@@ -32,6 +33,36 @@ export async function listBrandDeliveries(db: QueryConnection, actorId: string, 
   return { deliveries };
 }
 
+async function buildDeliveryWorkspace(
+  db: QueryConnection,
+  readableBrandIds: readonly string[],
+  writableBrandIds: readonly string[],
+  activeLabelIds: readonly string[],
+): Promise<DeliveryWorkspace> {
+  const dao = new DeliveryDao(db);
+  const accessDao = new TeamAccessDao(db);
+  const [labels, deliveries, snapshots, exportJobs] = await Promise.all([
+    accessDao.brandLabels(activeLabelIds),
+    dao.deliveriesForBrands(readableBrandIds),
+    dao.snapshotsForBrands(writableBrandIds),
+    dao.exportJobsForBrands(writableBrandIds),
+  ]);
+
+  const activeNameMap = new Map(labels.map((row) => [row.brandId, row.name]));
+  const brands = writableBrandIds.map((id) => ({ id, name: activeNameMap.get(id) ?? id }));
+  const brandNames: Record<string, string> = {};
+  for (const label of labels) brandNames[label.brandId] = label.name;
+
+  return {
+    deliveries,
+    brands,
+    writableBrandIds: [...writableBrandIds],
+    brandNames,
+    snapshots,
+    exportJobs,
+  };
+}
+
 export async function loadDeliveryWorkspace(
   db: QueryConnection,
   actorId: string,
@@ -46,31 +77,29 @@ export async function loadDeliveryWorkspace(
   const writableBrandIds = accessible
     .filter((row) => brandDutyAllows(row.role, "write"))
     .map((row) => row.brandId);
+  const activeLabelIds = accessible.map((row) => row.brandId);
   const readableBrandIds = [...new Set([
-    ...accessible.map((row) => row.brandId),
+    ...activeLabelIds,
     ...archivedOwned.map((row) => row.id),
   ])];
 
-  const [labels, deliveries, snapshots, exportJobs] = await Promise.all([
-    accessDao.brandLabels(accessible.map((row) => row.brandId)),
-    dao.deliveriesForBrands(readableBrandIds),
-    dao.snapshotsForBrands(writableBrandIds),
-    dao.exportJobsForBrands(writableBrandIds),
-  ]);
+  return buildDeliveryWorkspace(db, readableBrandIds, writableBrandIds, activeLabelIds);
+}
 
-  const activeNameMap = new Map(labels.map((row) => [row.brandId, row.name]));
-  const brands = writableBrandIds.map((id) => ({ id, name: activeNameMap.get(id) ?? id }));
-  const brandNames: Record<string, string> = {};
-  for (const label of labels) brandNames[label.brandId] = label.name;
-
-  return {
-    deliveries,
-    brands,
-    writableBrandIds,
-    brandNames,
-    snapshots,
-    exportJobs,
-  };
+export async function loadDeliveryWorkspaceForBrand(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+  now = clock(),
+): Promise<DeliveryWorkspace | null> {
+  if (!brandIdSchema.safeParse(brandId).success) return null;
+  const readScope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+  if (!readScope) return null;
+  const writeScope = brandDutyAllows(readScope.role, "write")
+    ? await authorizeBrandActor(db, actorId, brandId, "write", now)
+    : null;
+  const writableBrandIds = writeScope ? [brandId] : [];
+  return buildDeliveryWorkspace(db, [brandId], writableBrandIds, [brandId]);
 }
 
 export async function readBrandDelivery(

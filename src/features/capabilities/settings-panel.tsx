@@ -11,7 +11,7 @@ import { mockVendorId } from "@/features/functional-mock/channels";
 import { CapabilityRetryButton } from "./retry-button";
 import { readUserCapabilities } from "./service";
 
-export async function MonitoringCapabilityPanel({ locale }: { locale: Locale }) {
+export async function MonitoringCapabilityPanel({ locale, brandId }: { locale: Locale; brandId?: string }) {
   const [t, result, intake] = await Promise.all([
     getTranslator("capabilities"),
     readUserCapabilities(),
@@ -65,7 +65,13 @@ export async function MonitoringCapabilityPanel({ locale }: { locale: Locale }) 
         ))}
       </div>
       <p>
-        <Link href="/dashboard/monitoring/new" prefetch={false} className="underline underline-offset-4">{t("runConfirm")}</Link>
+        <Link
+          href={brandId ? `/dashboard/monitoring/new?brandId=${encodeURIComponent(brandId)}` : "/dashboard/monitoring/new"}
+          prefetch={false}
+          className="underline underline-offset-4"
+        >
+          {t("runConfirm")}
+        </Link>
       </p>
     </div>
   );

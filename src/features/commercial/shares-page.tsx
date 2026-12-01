@@ -43,6 +43,7 @@ export default async function SharesPage({
 
   const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
   const reportsHref = `/dashboard/reports${brandQuery}`;
+  const settingsHref = `/dashboard/settings${brandQuery}`;
   const reloadHref = `/dashboard/reports/shares${brandQuery}`;
   const selectedBrandName = requestedBrandId ? (workspace?.brandNames[requestedBrandId] ?? requestedBrandId) : undefined;
   const hasBrands = Boolean(workspace?.brands.length);
@@ -90,6 +91,9 @@ export default async function SharesPage({
               <Link href={reloadHref} prefetch={false}>{t("reload")}</Link>
             </Button>
           )}
+          <Button asChild variant="outline" className={actionClass}>
+            <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
+          </Button>
           <Button asChild variant="ghost" className={actionClass}>
             <Link href={reportsHref} prefetch={false}>{t("backReports")}</Link>
           </Button>

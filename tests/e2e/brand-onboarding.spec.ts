@@ -148,7 +148,7 @@ for (const locale of ["zh-CN", "en"] as const) {
       await button(page, translated.create).click();
       await expect(page.getByRole("heading", { name: synthetic, exact: true })).toBeVisible();
       await expect(page.getByText(translated.noWebsite, { exact: true })).toBeVisible();
-      await expect(page.getByRole("link", { name: translated.noChannels, exact: true })).toHaveAttribute("href", "/dashboard/settings#monitoring-capabilities");
+      await expect(page.getByRole("link", { name: translated.noChannels, exact: true })).toHaveAttribute("href", /^\/dashboard\/settings\?brandId=[^#]+#monitoring-capabilities$/);
       await expect(page.getByText("What might a synthetic visitor ask?", { exact: true })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await expectTextContrast(page);

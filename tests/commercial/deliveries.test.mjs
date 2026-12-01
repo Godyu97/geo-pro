@@ -19,9 +19,11 @@ import {
   disputeBrandDelivery,
   listBrandDeliveries,
   loadDeliveryWorkspace,
+  loadDeliveryWorkspaceForBrand,
   readBrandDelivery,
   registerBrandDelivery,
 } from "../../src/features/commercial/delivery-commands.ts";
+import { scopedWorkspaceBrandUnavailable } from "../../src/features/team-access/brand-scope.ts";
 import {
   brandDeliveriesForBrandsQuery,
   brandDeliveriesQuery,
@@ -358,16 +360,70 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.deepEqual(await registerBrandDelivery(db, memberA, { brandId: brandA, title: titleA }, later), { error: "NOT_FOUND" });
       assert.deepEqual(await readBrandDelivery(db, memberA, memberCreated.delivery.id, later), { error: "NOT_FOUND" });
       assert.equal((await loadDeliveryWorkspace(db, memberA, later)).deliveries.length, 0);
+      assert.equal(await loadDeliveryWorkspaceForBrand(db, memberA, brandA, later), null);
+
+      // single-brand scoped workspace filters deliveries, brands, snapshots, and export jobs; rejects unauthorized/invalid
+      const multiMember = randomUUID();
+      await addUser(db, multiMember);
+      await addGrant(db, { userId: ownerB, brandId: brandB, role: "owner" });
+      await addGrant(db, { userId: multiMember, brandId: brandA, role: "member" });
+      await addGrant(db, { userId: multiMember, brandId: brandB, role: "read_only" });
+      const secret = await registerBrandDelivery(db, ownerB, { brandId: brandB, title: secretTitle }, time);
+      const secretDispute = await disputeBrandDelivery(db, ownerB, secret.delivery.id, secretReason);
+      assert.equal(secretDispute.delivery.status, "disputed");
+      assert.equal(await countOf(db, "brand_delivery"), 3);
+
+      const scopedA = await loadDeliveryWorkspaceForBrand(db, multiMember, brandA, later);
+      assert.equal(scopedA?.brands.length, 1);
+      assert.equal(scopedA?.brands[0].id, brandA);
+      assert.equal(scopedA?.brands[0].name, nameA);
+      assert.deepEqual(scopedA?.writableBrandIds, [brandA]);
+      assert.equal(scopedA?.brandNames[brandA], nameA);
+      assert.equal(scopedA?.deliveries.length, 2);
+      assert.equal(scopedA?.deliveries.every((item) => item.brandId === brandA), true);
+      assert.equal(scopedA?.snapshots.length, 1);
+      assert.equal(scopedA?.snapshots.every((item) => item.brandId === brandA), true);
+      assert.equal(scopedA?.exportJobs.length, 1);
+      assert.equal(scopedA?.exportJobs.every((item) => item.brandId === brandA), true);
+      hidden(scopedA, [factA, secretTitle, secretReason, nameB, brandB]);
+
+      const scopedB = await loadDeliveryWorkspaceForBrand(db, multiMember, brandB, later);
+      assert.equal(scopedB?.brands.length, 0);
+      assert.deepEqual(scopedB?.writableBrandIds, []);
+      assert.equal(scopedB?.brandNames[brandB], nameB);
+      assert.equal(scopedB?.deliveries.length, 1);
+      assert.equal(scopedB?.deliveries[0].brandId, brandB);
+      assert.equal(scopedB?.snapshots.length, 0);
+      assert.equal(scopedB?.exportJobs.length, 0);
+      hidden(scopedB, [factA, nameA, brandA, titleA, titleB, titleMember]);
+
+      assert.equal(await loadDeliveryWorkspaceForBrand(db, ownerA, brandB, later), null);
+      assert.equal(await loadDeliveryWorkspaceForBrand(db, outsider, brandA, later), null);
+      assert.equal(await loadDeliveryWorkspaceForBrand(db, ownerA, frozen, later), null);
+      assert.equal(await loadDeliveryWorkspaceForBrand(db, ownerA, "not-a-uuid", later), null);
+
+      // layout 404 precheck across commercial & scoped settings paths
+      for (const route of [
+        "/dashboard/commercial/deliveries",
+        "/dashboard/commercial/orders",
+        "/dashboard/commercial/entitlements",
+        "/dashboard/settings/approval-policy",
+        "/dashboard/reports/shares",
+      ]) {
+        assert.equal(await scopedWorkspaceBrandUnavailable(db, outsider, route, later), false);
+        assert.equal(await scopedWorkspaceBrandUnavailable(db, multiMember, `${route}?brandId=${brandA}`, later), false);
+        assert.equal(await scopedWorkspaceBrandUnavailable(db, multiMember, `${route}?brandId=${brandB}`, later), false);
+        assert.equal(await scopedWorkspaceBrandUnavailable(db, outsider, `${route}?brandId=${brandA}`, later), true);
+        assert.equal(await scopedWorkspaceBrandUnavailable(db, ownerA, `${route}?brandId=not-a-uuid`, later), true);
+        assert.equal(await scopedWorkspaceBrandUnavailable(db, ownerA, `${route}?brandId=${brandA}&brandId=${brandA}`, later), true);
+        assert.equal(await scopedWorkspaceBrandUnavailable(db, ownerA, `${route}?brandId=${frozen}`, later), true);
+      }
 
       // foreign / frozen brands are isolated
       const foreignBrand = await registerBrandDelivery(db, ownerA, { brandId: brandB, title: secretTitle }, time);
       assert.equal(foreignBrand.error, "NOT_FOUND");
       const frozenBrand = await registerBrandDelivery(db, ownerA, { brandId: frozen, title: titleA }, time);
       assert.equal(frozenBrand.error, "NOT_FOUND");
-      const secret = await registerBrandDelivery(db, ownerB, { brandId: brandB, title: secretTitle }, time);
-      const secretDispute = await disputeBrandDelivery(db, ownerB, secret.delivery.id, secretReason);
-      assert.equal(secretDispute.delivery.status, "disputed");
-      assert.equal(await countOf(db, "brand_delivery"), 3);
 
       const missed = await readBrandDelivery(db, ownerA, secret.delivery.id);
       assert.deepEqual(missed, { error: "NOT_FOUND" });

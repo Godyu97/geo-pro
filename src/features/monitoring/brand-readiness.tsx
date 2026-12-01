@@ -81,10 +81,11 @@ export function canPreviewMonitoringScope(historical: boolean, result: BrandRead
 }
 
 export function readinessStepHref(brandId: string, step: ReadinessNext) {
+  const brandQuery = `?brandId=${encodeURIComponent(brandId)}`;
   if (step === "add-questions" || step === "review-inactive") return `/dashboard/brands/${brandId}/questions`;
-  if (step === "request-quota") return "/dashboard/settings#pilot-quotas";
+  if (step === "request-quota") return `/dashboard/settings${brandQuery}#pilot-quotas`;
   if (step === "archived") return `/dashboard/brands/${brandId}`;
-  return "/dashboard/settings#monitoring-capabilities";
+  return `/dashboard/settings${brandQuery}#monitoring-capabilities`;
 }
 
 export function readinessStepLabel(step: ReadinessNext) {
@@ -192,8 +193,8 @@ export async function BrandMonitoringReadiness({
       )}
       <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-2">
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href={`/dashboard/brands/${brand.id}/facts`} prefetch={false}>{t("readinessOpenFacts")}</Link>
-        <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href="/dashboard/settings#monitoring-capabilities" prefetch={false}>{t("readinessOpenChannels")}</Link>
-        <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href="/dashboard/settings#pilot-quotas" prefetch={false}>{t("readinessOpenQuota")}</Link>
+        <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href={`/dashboard/settings?brandId=${encodeURIComponent(brand.id)}#monitoring-capabilities`} prefetch={false}>{t("readinessOpenChannels")}</Link>
+        <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href={`/dashboard/settings?brandId=${encodeURIComponent(brand.id)}#pilot-quotas`} prefetch={false}>{t("readinessOpenQuota")}</Link>
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href={`/dashboard/settings/usage?brandId=${brand.id}`} prefetch={false}>{quotas("openUsage")}</Link>
         <Link className="underline underline-offset-4 [overflow-wrap:anywhere]" href={`/dashboard/monitoring/protocols?brandId=${brand.id}`} prefetch={false}>{t("readinessOpenProtocols")}</Link>
       </div>

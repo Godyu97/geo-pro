@@ -3901,6 +3901,7 @@
     "title": "White-label shares",
     "description": "Create a controlled white-label preview from a report snapshot for an authorized brand. Access follows existing brand authorization, and every preview keeps the track, sample size, and limitations.",
     "backReports": "Back to reports",
+    "backSettings": "Back to account settings",
     "backShares": "Back to white-label shares",
     "openBrands": "Go to Brand Profile",
     "openReports": "Go to Retest & Reports",

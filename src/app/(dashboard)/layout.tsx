@@ -27,6 +27,7 @@ import { entityBrandUnavailable } from "@/features/entity-accuracy/access";
 import { retestBrandUnavailable } from "@/features/formal-retest/workspace";
 import { localPresenceBrandUnavailable } from "@/features/local-presence/brand-access";
 import { questionEntryBrandUnavailable } from "@/features/prompts/service";
+import { scopedWorkspaceBrandUnavailable } from "@/features/team-access/brand-scope";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslator("common");
@@ -51,7 +52,8 @@ export default async function DashboardLayout({
     || await entityBrandUnavailable(user.id, requestPath)
     || await retestBrandUnavailable(user.id, requestPath)
     || await feedbackBrandUnavailable(user.id, requestPath)
-    || await calendarBrandUnavailable(user.id, requestPath)) notFound();
+    || await calendarBrandUnavailable(user.id, requestPath)
+    || await scopedWorkspaceBrandUnavailable(connection, user.id, requestPath)) notFound();
   const locale = await getLocale();
   const messages = getMessages(locale);
   const t = await getTranslator("common");
