@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
+import { PromptDao } from "../../src/features/prompts/dao.ts";
 import {
   appendFormalConfounder,
   createFormalObservation,
@@ -40,7 +41,43 @@ async function account(db, name) {
 async function brand(db, owner) {
   const id = randomUUID();
   const group = await ensurePersonalGroup(db, owner, at);
-  await new BrandDao(db).insertBrand(owner, id, at, group);
+  const brands = new BrandDao(db);
+  await brands.insertBrand(owner, id, at, group);
+  await brands.insertVersion(id, 1, {
+    name: "Test brand", description: "Fixture", website: "https://example.com",
+    aliases: [], region: "CN", language: "zh-CN", competitors: [], questions: [],
+  }, at);
+  return id;
+}
+
+async function seedFrozenSet(db, brandId, id = randomUUID()) {
+  const clusterId = randomUUID();
+  await new PromptDao(db, brandId).insertSet({
+    id,
+    setId: randomUUID(),
+    version: 1,
+    entityVersion: 1,
+    region: "CN",
+    language: "zh-CN",
+    content: {
+      clusters: [{ id: clusterId, audience: "Buyers", intent: "Compare", primaryPage: "", conversionAction: "" }],
+      questions: Array.from({ length: 3 }, (_, index) => ({
+        id: randomUUID(),
+        clusterId,
+        text: `Synthetic non-brand question ${index + 1}?`,
+        source: "manual",
+        sourceNote: "",
+        type: "discovery",
+        stage: "consider",
+        region: "CN",
+        language: "zh-CN",
+        status: "confirmed",
+        acceptSimilar: false,
+        primary: true,
+      })),
+    },
+    createdAt: at,
+  });
   return id;
 }
 
@@ -67,10 +104,18 @@ for (const kind of ["sqlite", "postgresql"]) {
       userId: member, brandId: otherBrandId, role: "member", expiresAt: null,
     }, at)).grant);
 
-    const input = { brandId, frozenSetId: "frozen-set", frozenNonBrandCount: 30, effectiveOn: "2026-11-17" };
+    const frozenSetId = await seedFrozenSet(db, brandId);
+    const otherFrozenSetId = await seedFrozenSet(db, otherBrandId);
+    const input = { brandId, frozenSetId, frozenNonBrandCount: 30, effectiveOn: "2026-11-17" };
     const { observation } = await createFormalObservation(db, owner, input, clock);
     const observationId = observation.id;
-    const { observation: otherObservation } = await createFormalObservation(db, member, { ...input, brandId: otherBrandId }, clock);
+    const { observation: otherObservation } = await createFormalObservation(db, member, {
+      ...input,
+      brandId: otherBrandId,
+      frozenSetId: otherFrozenSetId,
+    }, clock);
+    assert.deepEqual(await createFormalObservation(db, owner, { ...input, frozenSetId: otherFrozenSetId }, clock),
+      { error: "INVALID_INPUT" });
     assert.deepEqual(await listFormalObservations(db, otherOwner, otherBrandId), { observations: [otherObservation] });
     const { batch } = await createInterventionBatch(db, member, { brandId }, clock);
     const batchId = batch.id;

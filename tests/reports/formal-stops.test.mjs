@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { EvidenceDao } from "../../src/features/evidence/dao.ts";
+import { PromptDao } from "../../src/features/prompts/dao.ts";
 import {
   createFormalObservation,
   readFormalObservation,
@@ -140,6 +141,38 @@ async function checkpointRows(db, observationId) {
   );
 }
 
+async function seedFrozenSet(db, brandId, version = 1) {
+  const id = randomUUID();
+  const clusterId = randomUUID();
+  await new PromptDao(db, brandId).insertSet({
+    id,
+    setId: randomUUID(),
+    version,
+    entityVersion: 1,
+    region: "CN",
+    language: "zh-CN",
+    content: {
+      clusters: [{ id: clusterId, audience: "Buyers", intent: "Compare", primaryPage: "", conversionAction: "" }],
+      questions: [{
+        id: randomUUID(),
+        clusterId,
+        text: "Synthetic stop question?",
+        source: "manual",
+        sourceNote: "",
+        type: "discovery",
+        stage: "consider",
+        region: "CN",
+        language: "zh-CN",
+        status: "confirmed",
+        acceptSimilar: false,
+        primary: true,
+      }],
+    },
+    createdAt: time,
+  });
+  return id;
+}
+
 for (const kind of ["sqlite", "postgresql"]) {
   test(`${kind}: stopping keeps the exploratory checkpoint and slot ids, then blocks a new formal conclusion`, async () => {
     const fixture = await testDatabase(kind);
@@ -150,18 +183,25 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.deepEqual(await structure(db), await structure(ddl.connection));
         const [owner, outsider] = await Promise.all([account(db), account(db)]);
         const brand = randomUUID();
-        await new BrandDao(db).insertBrand(owner, brand, time);
+        const brands = new BrandDao(db);
+        await brands.insertBrand(owner, brand, time);
+        await brands.insertVersion(brand, 1, {
+          name: "Stop brand", description: "Fixture", website: "https://example.com",
+          aliases: [], region: "CN", language: "zh-CN", competitors: [], questions: [],
+        }, time);
+        const stopSetId = await seedFrozenSet(db, brand, 1);
+        const openSetId = await seedFrozenSet(db, brand, 2);
         const created = await createFormalObservation(db, owner, {
           brandId: brand,
-          frozenSetId: "frozen-stop",
+          frozenSetId: stopSetId,
           effectiveOn: "2026-10-01",
           frozenNonBrandCount: 1,
         }, () => "2026-05-01T00:00:00.000Z");
         const observationId = created.observation.id;
         assert.equal(created.observation.status, "observing");
         assert.equal(created.observation.stopReason, null);
-        const beforeSlot = await seedWindowRun(db, { owner, brand, frozenSetId: "frozen-stop", at: "2026-09-20T12:00:00.000Z" });
-        const afterSlot = await seedWindowRun(db, { owner, brand, frozenSetId: "frozen-stop", at: "2026-10-05T12:00:00.000Z" });
+        const beforeSlot = await seedWindowRun(db, { owner, brand, frozenSetId: stopSetId, at: "2026-09-20T12:00:00.000Z" });
+        const afterSlot = await seedWindowRun(db, { owner, brand, frozenSetId: stopSetId, at: "2026-10-05T12:00:00.000Z" });
         const exploratory = await recordFormalCheckpoint(db, owner, observationId, {
           checkpoint: "d14",
           today: "2026-11-22",
@@ -210,7 +250,7 @@ for (const kind of ["sqlite", "postgresql"]) {
 
         const open = await createFormalObservation(db, owner, {
           brandId: brand,
-          frozenSetId: "frozen-open",
+          frozenSetId: openSetId,
           effectiveOn: "2026-10-02",
           frozenNonBrandCount: 1,
         }, () => "2026-05-05T00:00:00.000Z");

@@ -4,9 +4,12 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/auth/session";
 import { Button } from "@/components/ui/button";
 import { getConnection } from "@/lib/db/connection";
-import { getTranslator } from "@/lib/i18n/server";
+import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
+import { primaryTypes } from "../prompts/contracts";
+import { PromptDao } from "../prompts/dao";
 import { appendFormalConfounderAction, createFormalObservationAction, recordFormalCheckpointAction, registerFormalControlAction, stopFormalObservationAction } from "./actions";
 import { listFormalObservations, type FormalObservationView } from "./commands";
+import { ObservationCreateFields, type FrozenPromptSetOption } from "./observation-create-fields";
 import { observationsPath, readRetestWorkspace, reportsPath, retestHref } from "./workspace";
 
 const knownErrors = ["NOT_FOUND", "FORBIDDEN", "INVALID_INPUT", "THRESHOLD_REJECTED", "CHECKPOINT_EXISTS", "OBSERVATION_STOPPED"] as const;
@@ -42,9 +45,22 @@ async function readWorkspace(actorId: string, brandParam: string | string[] | un
   try {
     const workspace = await readRetestWorkspace(actorId, brandParam);
     if (workspace.kind !== "ready") return workspace;
-    const listed = await listFormalObservations(getConnection(), actorId, workspace.brand.id);
+    const db = getConnection();
+    const [listed, promptSets] = await Promise.all([
+      listFormalObservations(db, actorId, workspace.brand.id),
+      workspace.canWrite ? new PromptDao(db, workspace.brand.id).versions() : Promise.resolve([]),
+    ]);
     if ("error" in listed) return { kind: "notFound" } as const;
-    return { ...workspace, observations: listed.observations };
+    const frozenSets: FrozenPromptSetOption[] = promptSets.slice(0, 20).map((set) => ({
+      id: set.id,
+      version: set.version,
+      region: set.region,
+      language: set.language,
+      nonBrandCount: set.content.questions.filter(
+        (question) => question.status === "confirmed" && question.primary && primaryTypes.has(question.type),
+      ).length,
+    }));
+    return { ...workspace, observations: listed.observations, frozenSets };
   } catch {
     console.error("formal-observations-read-failed");
     return { kind: "error" } as const;
@@ -105,27 +121,6 @@ function ObservationCanvas({
       </header>
       {children}
     </div>
-  );
-}
-
-function CreateFields({ t, form }: { t: Translate; form?: string }) {
-  return (
-    <>
-      <h2 className="text-lg font-semibold sm:col-span-2">{t("createTitle")}</h2>
-      <label className="min-w-0 space-y-2 text-sm break-words">
-        <span>{t("frozenSetId")}</span>
-        <input name="frozenSetId" required maxLength={64} className={inputClass} {...associated(form)} />
-      </label>
-      <label className="min-w-0 space-y-2 text-sm break-words sm:col-span-2">
-        <span>{t("effectiveOn")}</span>
-        <input name="effectiveOn" type="date" required className={inputClass} {...associated(form)} />
-        <span className="block text-muted-foreground">{t("createBaselineHint")}</span>
-      </label>
-      <label className="min-w-0 space-y-2 text-sm break-words">
-        <span>{t("frozenCount")}</span>
-        <input name="frozenNonBrandCount" type="number" required min={1} max={500} inputMode="numeric" className={`${inputClass} tabular-nums`} {...associated(form)} />
-      </label>
-    </>
   );
 }
 
@@ -208,6 +203,7 @@ export default async function FormalObservationsPage({
 }) {
   const session = await requireSession();
   const params = await searchParams;
+  const locale = await getLocale();
   const t = await getTranslator("formalObservations");
   const errorCode = typeof params.error === "string" ? params.error : undefined;
   const related = (brandId?: string) => [{ href: retestHref(reportsPath, brandId), label: t("backReports") }];
@@ -235,9 +231,28 @@ export default async function FormalObservationsPage({
     );
   }
 
-  const { brand, canWrite, observations } = result;
+  const { brand, canWrite, observations, frozenSets } = result;
   const brandId = brand.id;
   const brandField = <input type="hidden" name="brandId" value={brandId} />;
+  const hasFrozenSets = frozenSets.length > 0;
+  const questionsHref = `/dashboard/brands/${encodeURIComponent(brandId)}/questions`;
+  const {
+    createTitle,
+    frozenSetLabel,
+    frozenSetOption,
+    effectiveOn,
+    createBaselineHint,
+    frozenCount,
+  } = getMessages(locale).formalObservations;
+  const createFieldMessages = {
+    createTitle,
+    frozenSetLabel,
+    frozenSetOption,
+    effectiveOn,
+    createBaselineHint,
+    frozenCount,
+  };
+  const createFieldKey = `${brandId}:${frozenSets.map((item) => `${item.id}:${item.nonBrandCount}`).join(",")}`;
   const next = nextObservation(observations);
   const taskKey = {
     empty: "taskEmpty",
@@ -263,10 +278,16 @@ export default async function FormalObservationsPage({
   const factorLabel = { model: t("factorModel"), marketing: t("factorMarketing"), price: t("factorPrice") } as const;
   const statusLabel = { observing: t("statusObserving"), checkpoint_due: t("statusCheckpointDue"), stopped: t("statusStopped") } as const;
   const primary = canWrite && next.kind === "empty" ? (
-    <form id={createFormId} action={createFormalObservationAction}>
-      {brandField}
-      <Button type="submit" className={actionClass}>{t("create")}</Button>
-    </form>
+    hasFrozenSets ? (
+      <form id={createFormId} action={createFormalObservationAction}>
+        {brandField}
+        <Button type="submit" className={actionClass}>{t("create")}</Button>
+      </form>
+    ) : (
+      <Button asChild className={actionClass}>
+        <Link href={questionsHref} prefetch={false}>{t("openQuestions")}</Link>
+      </Button>
+    )
   ) : next.kind === "stopped" && next.observation ? (
     <Button asChild className={actionClass}>
       <Link href={`#stopped-${next.observation.id}`} prefetch={false}>{t("viewStopped")}</Link>
@@ -301,7 +322,9 @@ export default async function FormalObservationsPage({
                 end: next.observation.baseline.end,
                 date: next.observation.baseline.rescheduleOn,
               })
-              : t(canWrite ? taskKey[next.kind] : "readOnly")}
+              : canWrite && next.kind === "empty" && !hasFrozenSets
+                ? t("taskNoFrozenSets")
+                : t(canWrite ? taskKey[next.kind] : "readOnly")}
           </p>
           <p className="break-words text-sm leading-7 text-muted-foreground">{t("description")}</p>
         </div>
@@ -312,14 +335,36 @@ export default async function FormalObservationsPage({
     >
       <p className="[overflow-wrap:anywhere] text-sm text-muted-foreground">{brand.name}</p>
 
-      {canWrite && (next.kind === "empty" ? (
+      {canWrite && (!hasFrozenSets ? (
+        <div className={emptyClass}>
+          <p>{t("noFrozenSets")}</p>
+          {next.kind !== "empty" ? (
+            <Button asChild variant="outline" className={`${actionClass} mt-3`}>
+              <Link href={questionsHref} prefetch={false}>{t("openQuestions")}</Link>
+            </Button>
+          ) : null}
+        </div>
+      ) : next.kind === "empty" ? (
         <div className="grid min-w-0 gap-4 rounded-2xl border bg-card p-5 sm:grid-cols-2">
-          <CreateFields t={t} form={createFormId} />
+          <ObservationCreateFields
+            key={createFieldKey}
+            frozenSets={frozenSets}
+            locale={locale}
+            messages={createFieldMessages}
+            inputClass={inputClass}
+            form={createFormId}
+          />
         </div>
       ) : (
         <form action={createFormalObservationAction} className="grid min-w-0 gap-4 rounded-2xl border bg-card p-5 sm:grid-cols-2">
           {brandField}
-          <CreateFields t={t} />
+          <ObservationCreateFields
+            key={createFieldKey}
+            frozenSets={frozenSets}
+            locale={locale}
+            messages={createFieldMessages}
+            inputClass={inputClass}
+          />
           <div className="flex items-end">
             <Button type="submit" className={actionClass}>{t("create")}</Button>
           </div>

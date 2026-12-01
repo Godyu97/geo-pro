@@ -8,6 +8,7 @@ import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import { authorizeRetestWrite, type RetestResourceRef } from "./brand-access.ts";
 import { SamplingProtocolDao } from "../monitoring/protocol-dao.ts";
 import { draftContent, primaryTypes } from "../prompts/contracts.ts";
+import { PromptDao } from "../prompts/dao.ts";
 import { isTimeZone } from "../sampling-plans/due-window.ts";
 import {
   appendFormalConfounderSchema,
@@ -371,13 +372,15 @@ export async function createFormalObservation(
     const access = await authorizeRetestWrite(tx, actorId, input.brandId);
     if ("error" in access) return access;
     const { ownerId } = access;
+    const frozenSet = await new PromptDao(tx, input.brandId).version(input.frozenSetId);
+    if (!frozenSet) return { error: "INVALID_INPUT" as const };
     const now = clock();
     const baseline = baselineFor(await loadBaselineContext(tx, ownerId, input.brandId), input.effectiveOn);
     const observation: FormalObservationRecord = {
       id: randomUUID(),
       brandId: input.brandId,
       ownerId,
-      frozenSetId: input.frozenSetId,
+      frozenSetId: frozenSet.id,
       effectiveOn: input.effectiveOn,
       frozenNonBrandCount: input.frozenNonBrandCount,
       status: "observing",

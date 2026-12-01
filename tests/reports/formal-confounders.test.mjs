@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { EvidenceDao } from "../../src/features/evidence/dao.ts";
+import { PromptDao } from "../../src/features/prompts/dao.ts";
 import { MonitoringDao } from "../../src/features/monitoring/dao.ts";
 import {
   appendFormalConfounder,
@@ -138,6 +139,38 @@ async function seedFormalSamples(db, owner, brand, frozenSetId) {
   }
 }
 
+async function seedFrozenSet(db, brandId) {
+  const id = randomUUID();
+  const clusterId = randomUUID();
+  await new PromptDao(db, brandId).insertSet({
+    id,
+    setId: randomUUID(),
+    version: 1,
+    entityVersion: 1,
+    region: "CN",
+    language: "zh-CN",
+    content: {
+      clusters: [{ id: clusterId, audience: "Buyers", intent: "Compare", primaryPage: "", conversionAction: "" }],
+      questions: Array.from({ length: 3 }, (_, index) => ({
+        id: randomUUID(),
+        clusterId,
+        text: `Synthetic confounder question ${index + 1}?`,
+        source: "manual",
+        sourceNote: "",
+        type: "discovery",
+        stage: "consider",
+        region: "CN",
+        language: "zh-CN",
+        status: "confirmed",
+        acceptSimilar: false,
+        primary: true,
+      })),
+    },
+    createdAt: time,
+  });
+  return id;
+}
+
 for (const kind of ["sqlite", "postgresql"]) {
   test(`${kind}: confounders append in a stable order without rewriting checkpoints or thresholds`, async () => {
     const fixture = await testDatabase(kind);
@@ -148,11 +181,17 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.deepEqual(await structure(db), await structure(ddl.connection));
         const [owner, outsider] = await Promise.all([account(db), account(db)]);
         const brand = randomUUID();
-        await new BrandDao(db).insertBrand(owner, brand, time);
-        await seedFormalSamples(db, owner, brand, "frozen-core");
+        const brands = new BrandDao(db);
+        await brands.insertBrand(owner, brand, time);
+        await brands.insertVersion(brand, 1, {
+          name: "Confounder brand", description: "Fixture", website: "https://example.com",
+          aliases: [], region: "CN", language: "zh-CN", competitors: [], questions: [],
+        }, time);
+        const frozenSetId = await seedFrozenSet(db, brand);
+        await seedFormalSamples(db, owner, brand, frozenSetId);
         const created = await createFormalObservation(db, owner, {
           brandId: brand,
-          frozenSetId: "frozen-core",
+          frozenSetId,
           effectiveOn: "2026-10-01",
           frozenNonBrandCount: 30,
         }, () => "2026-05-01T00:00:00.000Z");

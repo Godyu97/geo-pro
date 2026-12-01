@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { EvidenceDao } from "../../src/features/evidence/dao.ts";
+import { PromptDao } from "../../src/features/prompts/dao.ts";
 import {
   createFormalObservation,
   listFormalObservations,
@@ -172,6 +173,50 @@ async function seedWindowRun(db, {
   return slots;
 }
 
+async function seedBrandWithFrozenSet(db, owner, versionCount = 1) {
+  const brand = randomUUID();
+  const brands = new BrandDao(db);
+  await brands.insertBrand(owner, brand, time);
+  await brands.insertVersion(brand, 1, {
+    name: "Observation fixture brand", description: "Fixture", website: "https://example.com",
+    aliases: [], region: "CN", language: "zh-CN", competitors: [], questions: [],
+  }, time);
+  const prompts = new PromptDao(db, brand);
+  const clusterId = randomUUID();
+  const ids = [];
+  for (let version = 1; version <= versionCount; version += 1) {
+    const id = randomUUID();
+    await prompts.insertSet({
+      id,
+      setId: randomUUID(),
+      version,
+      entityVersion: 1,
+      region: "CN",
+      language: "zh-CN",
+      content: {
+        clusters: [{ id: clusterId, audience: "Buyers", intent: "Compare", primaryPage: "", conversionAction: "" }],
+        questions: Array.from({ length: 30 }, (_, index) => ({
+          id: randomUUID(),
+          clusterId,
+          text: `Synthetic question ${version}-${index + 1}?`,
+          source: "manual",
+          sourceNote: "",
+          type: "discovery",
+          stage: "consider",
+          region: "CN",
+          language: "zh-CN",
+          status: "confirmed",
+          acceptSimilar: false,
+          primary: true,
+        })),
+      },
+      createdAt: time,
+    });
+    ids.push(id);
+  }
+  return { brand, setIds: ids };
+}
+
 for (const kind of ["sqlite", "postgresql"]) {
   test(`${kind}: checkpoints use saved brand+set slots, reject manual override, and never rewrite rows`, async () => {
     const fixture = await testDatabase(kind);
@@ -181,11 +226,8 @@ for (const kind of ["sqlite", "postgresql"]) {
         const db = fixture.connection;
         assert.deepEqual(await structure(db), await structure(ddl.connection));
         const [owner, outsider] = await Promise.all([account(db), account(db)]);
-        const brand = randomUUID();
-        const otherBrand = randomUUID();
-        const brands = new BrandDao(db);
-        await brands.insertBrand(owner, brand, time);
-        await brands.insertBrand(outsider, otherBrand, time);
+        const { brand, setIds: [coreSetId, partialSet] } = await seedBrandWithFrozenSet(db, owner, 2);
+        const { brand: otherBrand, setIds: [otherSetId] } = await seedBrandWithFrozenSet(db, outsider, 1);
         const clock = clockFrom([
           "2026-12-31T00:00:00.000Z",
           "2026-01-01T00:00:00.000Z",
@@ -196,29 +238,41 @@ for (const kind of ["sqlite", "postgresql"]) {
           "2026-01-06T00:00:00.000Z",
         ]);
 
-        const hidden = await createFormalObservation(db, outsider, {
+        const hiddenWatch = watch(db);
+        const hidden = await createFormalObservation(hiddenWatch.connection, outsider, {
           brandId: brand,
-          frozenSetId: "frozen-core",
+          frozenSetId: coreSetId,
           effectiveOn: "2026-11-22",
           frozenNonBrandCount: 30,
         }, clock);
         assert.deepEqual(hidden, { error: "NOT_FOUND" });
-        assert.equal(JSON.stringify(hidden).includes("frozen-core"), false);
+        assert.equal(JSON.stringify(hidden).includes(coreSetId), false);
+        assert.equal(hiddenWatch.captured.some((item) => /prompt_set/i.test(item.sql)), false);
 
-        // Outsider owns full passing runs on the same frozenSetId; they must never enter owner's calculation.
-        await seedWindowRun(db, { owner: outsider, brand: otherBrand, frozenSetId: "frozen-core", at: "2026-09-20T12:00:00.000Z" });
-        await seedWindowRun(db, { owner: outsider, brand: otherBrand, frozenSetId: "frozen-core", at: "2026-10-05T12:00:00.000Z" });
+        const crossBrand = await createFormalObservation(db, owner, {
+          brandId: brand,
+          frozenSetId: otherSetId,
+          effectiveOn: "2026-11-22",
+          frozenNonBrandCount: 30,
+        }, clock);
+        assert.deepEqual(crossBrand, { error: "INVALID_INPUT" });
+        assert.equal(JSON.stringify(crossBrand).includes(otherSetId), false);
+        assert.deepEqual(await listFormalObservations(db, owner, brand), { observations: [] });
+
+        // Outsider owns full passing runs on a matching frozen set; they must never enter owner's calculation.
+        await seedWindowRun(db, { owner: outsider, brand: otherBrand, frozenSetId: otherSetId, at: "2026-09-20T12:00:00.000Z" });
+        await seedWindowRun(db, { owner: outsider, brand: otherBrand, frozenSetId: otherSetId, at: "2026-10-05T12:00:00.000Z" });
 
         const earlyWatch = watch(db);
         const early = await createFormalObservation(earlyWatch.connection, owner, {
           brandId: brand,
-          frozenSetId: "frozen-core",
+          frozenSetId: coreSetId,
           effectiveOn: "2026-11-22",
           frozenNonBrandCount: 30,
         }, clock);
-        assert.equal(early.observation.frozenSetId, "frozen-core");
+        assert.equal(early.observation.frozenSetId, coreSetId);
         assert.equal(early.observation.status, "observing");
-        assert.equal(earlyWatch.captured.some((item) => /prompt_set|monitoring_run/.test(item.sql)), false);
+        assert.equal(earlyWatch.captured.some((item) => /(?:INSERT\s+INTO|UPDATE)\s+prompt_set|monitoring_run/i.test(item.sql)), false);
         const earlyPoint = await recordFormalCheckpoint(
           db,
           owner,
@@ -241,12 +295,12 @@ for (const kind of ["sqlite", "postgresql"]) {
           clock,
         );
         assert.deepEqual(deniedPoint, { error: "NOT_FOUND" });
-        assert.equal(JSON.stringify(deniedPoint).includes("frozen-core"), false);
+        assert.equal(JSON.stringify(deniedPoint).includes(coreSetId), false);
 
         // Due observation with NO matching slots for owner -> manual comparableQuestions=30 cannot make it formal!
         const baseline = await createFormalObservation(db, owner, {
           brandId: brand,
-          frozenSetId: "frozen-core",
+          frozenSetId: coreSetId,
           effectiveOn: "2026-10-01",
           frozenNonBrandCount: 30,
         }, clock);
@@ -267,7 +321,6 @@ for (const kind of ["sqlite", "postgresql"]) {
 
         // Now seed owner's saved slots for an observation where only 23/30 are comparable on recommendation
         // and citation Jc/E is below 80%.
-        const partialSet = "frozen-partial-metrics";
         const partialObs = await createFormalObservation(db, owner, {
           brandId: brand,
           frozenSetId: partialSet,
@@ -301,10 +354,10 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.equal(insufficient.checkpoint.evaluation?.metrics.citation.after.jcOverC, 1);
         assert.deepEqual(insufficient.checkpoint.excluded, excluded);
 
-        // Now seed owner's saved slots for baseline ("frozen-core") meeting all coverage + 3 metric gates,
+        // Now seed owner's saved slots for baseline (coreSetId) meeting all coverage + 3 metric gates,
         // plus 2 failing exploration slots (natural_question = 0) that must NOT block formal.
-        await seedWindowRun(db, { owner, brand, frozenSetId: "frozen-core", at: "2026-09-20T12:00:00.000Z", exploreCount: 2 });
-        await seedWindowRun(db, { owner, brand, frozenSetId: "frozen-core", at: "2026-10-05T12:00:00.000Z", exploreCount: 2 });
+        await seedWindowRun(db, { owner, brand, frozenSetId: coreSetId, at: "2026-09-20T12:00:00.000Z", exploreCount: 2 });
+        await seedWindowRun(db, { owner, brand, frozenSetId: coreSetId, at: "2026-10-05T12:00:00.000Z", exploreCount: 2 });
         const formal = await recordFormalCheckpoint(
           db,
           owner,
@@ -434,7 +487,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         const explain = db.kind === "postgresql" ? "EXPLAIN (COSTS OFF) " : "EXPLAIN QUERY PLAN ";
         const listQuery = formalObservationListQuery(owner, brand);
         const pointQuery = formalCheckpointListQuery(owner, [baseline.observation.id]);
-        const slotsQuery = formalSavedSlotsQuery(owner, brand, "frozen-core");
+        const slotsQuery = formalSavedSlotsQuery(owner, brand, coreSetId);
         const listPlan = JSON.stringify(await queryWithParameters(db, explain + listQuery.sql, listQuery.values));
         const pointPlan = JSON.stringify(await queryWithParameters(db, explain + pointQuery.sql, pointQuery.values));
         const slotsPlan = JSON.stringify(await queryWithParameters(db, explain + slotsQuery.sql, slotsQuery.values));
@@ -462,11 +515,8 @@ for (const kind of ["sqlite", "postgresql"]) {
       const outsider = await account(db);
       const cleanOwner = await account(db);
       const zonedOwner = await account(db);
-      const brand = randomUUID();
-      const otherBrand = randomUUID();
-      const brands = new BrandDao(db);
-      await brands.insertBrand(owner, brand, time);
-      await brands.insertBrand(outsider, otherBrand, time);
+      const { brand, setIds: [baselineSetId] } = await seedBrandWithFrozenSet(db, owner, 1);
+      const { brand: otherBrand } = await seedBrandWithFrozenSet(db, outsider, 1);
       const stamp = "2026-11-10T04:00:00.000Z";
       await queryWithParameters(db, `INSERT INTO intervention_batch (
         id, brand_id, owner_id, status, effective_at, created_at, updated_at
@@ -480,7 +530,7 @@ for (const kind of ["sqlite", "postgresql"]) {
 
       const created = await createFormalObservation(db, owner, {
         brandId: brand,
-        frozenSetId: "frozen-baseline",
+        frozenSetId: baselineSetId,
         effectiveOn: "2026-11-17",
         frozenNonBrandCount: 30,
       }, () => "2026-11-26T00:00:00.000Z");
@@ -493,8 +543,8 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(created.observation.baseline.publicationCount, 0);
       assert.equal(created.observation.baseline.rescheduleOn, "2026-11-25");
 
-      await seedWindowRun(db, { owner, brand, frozenSetId: "frozen-baseline", at: "2026-11-10T04:00:00.000Z" });
-      await seedWindowRun(db, { owner, brand, frozenSetId: "frozen-baseline", at: "2026-11-20T04:00:00.000Z" });
+      await seedWindowRun(db, { owner, brand, frozenSetId: baselineSetId, at: "2026-11-10T04:00:00.000Z" });
+      await seedWindowRun(db, { owner, brand, frozenSetId: baselineSetId, at: "2026-11-20T04:00:00.000Z" });
       const blocked = await recordFormalCheckpoint(
         db,
         owner,
@@ -513,22 +563,20 @@ for (const kind of ["sqlite", "postgresql"]) {
       );
       assert.equal(stored[0].effectiveOn, "2026-11-17");
 
-      const cleanBrand = randomUUID();
-      await brands.insertBrand(cleanOwner, cleanBrand, time);
+      const { brand: cleanBrand, setIds: [cleanSetId] } = await seedBrandWithFrozenSet(db, cleanOwner, 1);
       await queryWithParameters(db, `INSERT INTO intervention_batch (
         id, brand_id, owner_id, status, effective_at, created_at, updated_at
       ) VALUES (?, ?, ?, 'effective', ?, ?, ?)`, [randomUUID(), cleanBrand, cleanOwner, "2026-11-17T07:30:00.000Z", time, time]);
       const clean = await createFormalObservation(db, cleanOwner, {
         brandId: cleanBrand,
-        frozenSetId: "frozen-clean",
+        frozenSetId: cleanSetId,
         effectiveOn: "2026-11-17",
         frozenNonBrandCount: 30,
       }, () => "2026-11-26T01:00:00.000Z");
       assert.equal(clean.observation.baseline.timeZone, "Asia/Shanghai");
       assert.equal(clean.observation.baseline.compliant, true);
 
-      const zonedBrand = randomUUID();
-      await brands.insertBrand(zonedOwner, zonedBrand, time);
+      const { brand: zonedBrand, setIds: [zonedSetId] } = await seedBrandWithFrozenSet(db, zonedOwner, 1);
       await queryWithParameters(db, `INSERT INTO sampling_protocol (
         id, protocol_id, brand_id, owner_id, version, new_session_required, search_required,
         target_region, timezone, status, fingerprint, operation_id, created_at
@@ -540,7 +588,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       ) VALUES (?, ?, ?, 'effective', ?, ?, ?)`, [randomUUID(), zonedBrand, zonedOwner, "2026-11-17T07:30:00.000Z", time, time]);
       const zoned = await createFormalObservation(db, zonedOwner, {
         brandId: zonedBrand,
-        frozenSetId: "frozen-zoned",
+        frozenSetId: zonedSetId,
         effectiveOn: "2026-11-17",
         frozenNonBrandCount: 30,
       }, () => "2026-11-26T02:00:00.000Z");

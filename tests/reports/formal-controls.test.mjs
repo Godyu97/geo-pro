@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { BrandDao } from "../../src/features/brands/dao.ts";
+import { PromptDao } from "../../src/features/prompts/dao.ts";
 import {
   createFormalObservation,
   listFormalControls,
@@ -95,6 +96,38 @@ async function controlRows(db, observationId) {
   );
 }
 
+async function seedFrozenSet(db, brandId, version = 1) {
+  const id = randomUUID();
+  const clusterId = randomUUID();
+  await new PromptDao(db, brandId).insertSet({
+    id,
+    setId: randomUUID(),
+    version,
+    entityVersion: 1,
+    region: "CN",
+    language: "zh-CN",
+    content: {
+      clusters: [{ id: clusterId, audience: "Buyers", intent: "Compare", primaryPage: "", conversionAction: "" }],
+      questions: Array.from({ length: 3 }, (_, index) => ({
+        id: randomUUID(),
+        clusterId,
+        text: `Synthetic control question ${index + 1}?`,
+        source: "manual",
+        sourceNote: "",
+        type: "discovery",
+        stage: "consider",
+        region: "CN",
+        language: "zh-CN",
+        status: "confirmed",
+        acceptSimilar: false,
+        primary: true,
+      })),
+    },
+    createdAt: time,
+  });
+  return id;
+}
+
 for (const kind of ["sqlite", "postgresql"]) {
   test(`${kind}: a control page is registered once, then a checkpoint blocks another row`, async () => {
     const fixture = await testDatabase(kind);
@@ -105,10 +138,17 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.deepEqual(await structure(db), await structure(ddl.connection));
         const [owner, outsider] = await Promise.all([account(db), account(db)]);
         const brand = randomUUID();
-        await new BrandDao(db).insertBrand(owner, brand, time);
+        const brands = new BrandDao(db);
+        await brands.insertBrand(owner, brand, time);
+        await brands.insertVersion(brand, 1, {
+          name: "Control brand", description: "Fixture", website: "https://example.com",
+          aliases: [], region: "CN", language: "zh-CN", competitors: [], questions: [],
+        }, time);
+        const coreSetId = await seedFrozenSet(db, brand, 1);
+        const openSetId = await seedFrozenSet(db, brand, 2);
         const created = await createFormalObservation(db, owner, {
           brandId: brand,
-          frozenSetId: "frozen-core",
+          frozenSetId: coreSetId,
           effectiveOn: "2026-10-01",
           frozenNonBrandCount: 30,
         }, () => "2026-05-01T00:00:00.000Z");
@@ -201,7 +241,7 @@ for (const kind of ["sqlite", "postgresql"]) {
 
         const fresh = await createFormalObservation(db, owner, {
           brandId: brand,
-          frozenSetId: "frozen-open",
+          frozenSetId: openSetId,
           effectiveOn: "2026-10-02",
           frozenNonBrandCount: 30,
         }, () => "2026-05-07T00:00:00.000Z");

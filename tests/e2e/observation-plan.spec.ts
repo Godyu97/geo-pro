@@ -8,7 +8,8 @@ import { publishedRetentionVersion } from "./retention-version";
 
 const origin = "http://localhost:3100";
 const brandName = "合成观察品牌";
-const frozenSetId = `core${"a".repeat(60)}`;
+const frozenSetId = randomUUID();
+const foreignSetId = randomUUID();
 const effectiveOn = "2026-11-01";
 const earlyDay = "2026-11-10";
 const dueDay = "2026-11-20";
@@ -17,6 +18,10 @@ const excluded = ["q24", "q25", "q26", "q27", "q28", "q29", "q30"];
 const copy = {
   "zh-CN": {
     title: "观察计划",
+    noFrozenSetsTask: "当前品牌还没有已冻结的题集。请先前往监测问题页冻结一版题集，再建立观察计划。",
+    noFrozenSets: "当前品牌还没有已冻结的题集。请先前往监测问题页确认并冻结一版题集，再建立观察计划。",
+    openQuestions: "去冻结题集",
+    frozenSetOption: "v1 · CN / zh-CN · 已确认非品牌主指标 30 题",
     emptyTask: "还没有观察记录。冻结题集不会被改写，也不会创建采样运行。下一步是保存观察。",
     pendingTask: "这份观察还没有检查点。对照页可以在第一个检查点之前登记，标签只能是观察。下一步是记录检查点。未到期只记进度，完整结论留空。",
     progressTask: "最近一次检查点尚未到期。完整观察结论为空。这不是正式对比。下一步仍是记录检查点。",
@@ -46,6 +51,10 @@ const copy = {
   },
   en: {
     title: "Observation plan",
+    noFrozenSetsTask: "This brand has no frozen question set yet. Freeze a question set on the brand questions page before creating an observation plan.",
+    noFrozenSets: "This brand has no frozen question set yet. Confirm and freeze a question set before creating an observation plan.",
+    openQuestions: "Freeze question set",
+    frozenSetOption: "v1 · CN / zh-CN · 30 confirmed non-brand primary",
     emptyTask: "No observation has been saved. The frozen question set is not rewritten, and no sampling run is created. Save an observation next.",
     pendingTask: "This observation has no checkpoint yet. A control page can be registered before the first checkpoint, and its label stays observation. Record a checkpoint next. Before the window is due, only progress is stored and the full conclusion stays empty.",
     progressTask: "The latest checkpoint is not due yet. The full observation conclusion is empty. This is not a full comparison. Record a checkpoint next.",
@@ -166,8 +175,90 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
     });
     const brandId = savedBrand.id as string;
     expect(brandId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(frozenSetId).toHaveLength(64);
     const href = `/dashboard/reports/observations?brandId=${brandId}`;
+
+    // Foreign brand with its own frozen set must never appear or be usable for this brand.
+    const foreignBrand = await post(outsider, "/api/brands", {
+      action: "submit", actorId: accounts[1]?.userId, operationId: randomUUID(), target: null, expectedDraft: null,
+      acceptedPolicyVersion: publishedRetentionVersion(),
+      fields: {
+        name: "合成组外观察品牌", description: "仅用于观察计划越权隔离验收的合成品牌。",
+        website: "https://foreign-observation.example.com", aliases: [],
+        region: "CN", language: "zh-CN", competitors: [], questions: [],
+      },
+    });
+    const foreignClusterId = randomUUID();
+    const foreignContent = {
+      clusters: [{ id: foreignClusterId, audience: "组外受众", intent: "比较方案", primaryPage: "", conversionAction: "" }],
+      questions: Array.from({ length: 3 }, (_, index) => ({
+        id: randomUUID(),
+        clusterId: foreignClusterId,
+        text: `组外品牌场景${index + 1}下如何核对交付条款与售后承诺？`,
+        source: "manual",
+        sourceNote: "",
+        type: "discovery",
+        stage: "consider",
+        region: "CN",
+        language: "zh-CN",
+        status: "confirmed",
+        acceptSimilar: true,
+        primary: true,
+      })),
+    };
+    const foreignDraft = await post(outsider, `/api/brands/${foreignBrand.id}/questions`, {
+      action: "saveDraft", revision: null, baseSetId: null, content: foreignContent,
+    });
+    await post(outsider, `/api/brands/${foreignBrand.id}/questions`, {
+      action: "freeze", id: foreignSetId, revision: foreignDraft.revision, setId: randomUUID(), baseSetId: null, content: foreignContent,
+    });
+
+    // Without any frozen set on this brand, guide to /dashboard/brands/[id]/questions.
+    for (const locale of ["zh-CN", "en"] as const) {
+      const current = copy[locale];
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      await page.setViewportSize({ width: 375, height: 800 });
+      await page.goto(href);
+      const main = page.getByRole("main");
+      await expect(main.getByText(current.noFrozenSetsTask, { exact: true })).toBeVisible();
+      await expect(main.getByText(current.noFrozenSets, { exact: true })).toBeVisible();
+      const guideLink = main.getByRole("link", { name: current.openQuestions, exact: true });
+      await expect(guideLink).toHaveAttribute("href", `/dashboard/brands/${brandId}/questions`);
+      await expect(main.getByRole("button", { name: current.save, exact: true })).toHaveCount(0);
+      await expectNoOverflow(page);
+    }
+
+    // Freeze a 30-question non-brand primary set for this brand.
+    const clusterId = randomUUID();
+    const setContent = {
+      clusters: [{ id: clusterId, audience: "采购负责人", intent: "评估产品差异", primaryPage: "", conversionAction: "" }],
+      questions: Array.from({ length: 30 }, (_, index) => ({
+        id: randomUUID(),
+        clusterId,
+        text: `行业购买评估标准与对比第 ${index + 1} 题？`,
+        source: "generated",
+        sourceNote: "template:professional-v1",
+        type: "discovery",
+        stage: "consider",
+        region: "CN",
+        language: "zh-CN",
+        status: "confirmed",
+        acceptSimilar: true,
+        primary: true,
+      })),
+    };
+    const draftedSet = await post(context, `/api/brands/${brandId}/questions`, {
+      action: "saveDraft", revision: null, baseSetId: null, content: setContent,
+    });
+    await post(context, `/api/brands/${brandId}/questions`, {
+      action: "freeze", id: frozenSetId, revision: draftedSet.revision, setId: randomUUID(), baseSetId: null, content: setContent,
+    });
+
+    // Cross-brand frozenSetId submission must be rejected server-side.
+    const crossBrandRes = await context.request.post("/api/reports/observations", {
+      headers: { Origin: origin },
+      data: { brandId, frozenSetId: foreignSetId, effectiveOn, frozenNonBrandCount: 30 },
+    });
+    expect(crossBrandRes.status()).toBe(400);
 
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto(href);
@@ -183,6 +274,11 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
         await expect(main).toHaveCount(1);
         await expect(main.getByRole("heading", { name: current.title, exact: true })).toBeVisible();
         await expect(main.getByText(current.emptyTask, { exact: true })).toBeVisible();
+        const select = main.locator("select[name='frozenSetId']");
+        await expect(select).toHaveCount(1);
+        await expect(select.locator(`option[value="${frozenSetId}"]`)).toHaveText(current.frozenSetOption);
+        await expect(select.locator(`option[value="${foreignSetId}"]`)).toHaveCount(0);
+        await expect(main.locator("input[name='frozenNonBrandCount']")).toHaveValue("30");
         const save = main.getByRole("button", { name: current.save, exact: true });
         await expect(save).toHaveCount(1);
         await expect(main.getByRole("button", { name: current.requestFormal, exact: true })).toHaveCount(0);
@@ -199,9 +295,9 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
     await page.setViewportSize({ width: 375, height: 800 });
     await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
     await page.goto(href);
-    await page.locator("input[name='frozenSetId']").fill(frozenSetId);
+    await page.locator("select[name='frozenSetId']").selectOption(frozenSetId);
+    await expect(page.locator("input[name='frozenNonBrandCount']")).toHaveValue("30");
     await page.locator("input[name='effectiveOn']").fill(effectiveOn);
-    await page.locator("input[name='frozenNonBrandCount']").fill("30");
     await page.evaluate(() => window.scrollTo(0, 0));
     await activateFromKeyboard(page, page.getByRole("main").getByRole("button", { name: copy["zh-CN"].save, exact: true }));
     await expect(page.getByText(copy["zh-CN"].pendingTask, { exact: true })).toBeVisible();
@@ -499,7 +595,7 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
       const users = await sql<{ count: string }[]>`
         select count(*)::text as count from "user" where email like 'observation-plan-%@example.invalid'`;
       const versions = await sql<{ count: string }[]>`
-        select count(*)::text as count from brand_version where name = ${brandName}`;
+        select count(*)::text as count from brand_version where name in (${brandName}, '合成组外观察品牌')`;
       const observations = await sql<{ count: string }[]>`
         select count(*)::text as count from formal_observation where owner_id in ${sql(accounts.map((item) => item.userId))}`;
       expect(users[0]?.count).toBe("0");
