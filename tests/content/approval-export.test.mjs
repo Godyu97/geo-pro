@@ -721,9 +721,70 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.deepEqual(JSON.parse(readerDetail.version.imageAssetIdsJson), []);
     assert.deepEqual(readerDetail.assets, []);
     assert.deepEqual(readerDetail.packages, []);
+    assert.deepEqual(readerDetail.imageOptions, []);
     assert.equal((await act.submit(versionId, reader)).error, "NOT_FOUND");
     assert.equal((await act.preflight([versionId], randomUUID(), "review", reader)).error, "NOT_FOUND");
     assert.equal((await act.readPackage(pkg.id, reader)).error, "NOT_FOUND");
+  });
+
+  run("readContentVersion lists same-brand image options and updateVariant attaches/detaches image_asset entries", async (t, ctx) => {
+    const { db, owner, outsider, brand, act } = ctx;
+    const member = await account(db);
+    assert.equal((await grantBrandMember(db, owner, { userId: member, brandId: brand, role: "member", expiresAt: null }, time)).error, undefined);
+    const { versionIds: [versionId] } = await ctx.drafts(["Image option selection"]);
+    const activeLedger = (await registerImageAsset(db, member, { brandId: brand, fileName: "member-ledger.png", version: 2 }, time)).asset;
+    const revokedLedger = (await registerImageAsset(db, owner, { brandId: brand, fileName: "revoked-ledger.png", version: 1 }, time)).asset;
+    await revokeImageAsset(db, owner, { brandId: brand, id: revokedLedger.id }, time);
+    const inlineAsset = (await act.asset({ visibility: "internal", contentRef: "ref://inline-diagram" })).asset;
+
+    const foreignBrand = await ctx.newBrand(outsider);
+    const foreignLedger = (await registerImageAsset(db, outsider, { brandId: foreignBrand, fileName: "foreign.png", version: 1 }, time)).asset;
+
+    const initial = await readContentVersion(db, member, versionId);
+    assert.equal(initial.error, undefined);
+    assert.deepEqual(
+      initial.imageOptions.map((item) => item.id).sort(),
+      [activeLedger.id, inlineAsset.id].sort(),
+    );
+    assert.equal(initial.imageOptions.some((item) => item.id === revokedLedger.id), false);
+    assert.equal(initial.imageOptions.some((item) => item.id === foreignLedger.id), false);
+    const ledgerOption = initial.imageOptions.find((item) => item.id === activeLedger.id);
+    assert.equal(ledgerOption.label, "member-ledger.png");
+    assert.equal(ledgerOption.assetVersion, 2);
+    assert.equal(ledgerOption.rightsStatus, "active");
+    assert.equal(ledgerOption.attached, false);
+
+    // Unattached revoked image cannot be attached.
+    assert.equal((await act.update(versionId, { imageAssetIds: [revokedLedger.id] }, member)).error, "IMAGE_RIGHTS_INVALID");
+    // Foreign asset cannot be attached.
+    assert.equal((await act.update(versionId, { imageAssetIds: [foreignLedger.id] }, member)).error, "NOT_FOUND");
+
+    // Attaching active image_asset-only entry succeeds and updates imageUses & approval invalidation.
+    await act.approved(versionId);
+    const attached = await act.update(versionId, { imageAssetIds: [activeLedger.id] }, member);
+    assert.equal(attached.error, undefined);
+    assert.equal(attached.changed, true);
+    assert.equal(attached.invalidated, true);
+    assert.equal(attached.status, "invalidated");
+
+    const afterAttach = await readContentVersion(db, member, versionId);
+    assert.equal(afterAttach.imageUses.map((use) => use.id).join(","), activeLedger.id);
+    assert.equal(afterAttach.imageOptions.find((item) => item.id === activeLedger.id)?.attached, true);
+
+    // Revoked while attached stays listed as attached with invalidReason so author can uncheck it.
+    await revokeImageAsset(db, owner, { brandId: brand, id: activeLedger.id }, time);
+    const withRevoked = await readContentVersion(db, member, versionId);
+    const revokedAttached = withRevoked.imageOptions.find((item) => item.id === activeLedger.id);
+    assert.equal(revokedAttached?.attached, true);
+    assert.equal(revokedAttached?.invalidReason, "revoked");
+
+    // Unchecking removes the active use.
+    const detached = await act.update(versionId, { imageAssetIds: [] }, member);
+    assert.equal(detached.error, undefined);
+    assert.equal(detached.changed, true);
+    const afterDetach = await readContentVersion(db, member, versionId);
+    assert.deepEqual(afterDetach.imageUses, []);
+    assert.equal(afterDetach.imageOptions.some((item) => item.id === activeLedger.id), false);
   });
 }
 

@@ -27,10 +27,13 @@ export type LabelingStatus = z.infer<typeof labelingStatusSchema>;
 
 export const assetKinds = ["cover", "inline", "other"] as const;
 export const assetKindSchema = z.enum(assetKinds);
+export type AssetKind = z.infer<typeof assetKindSchema>;
 export const assetVisibilities = ["public", "internal"] as const;
 export const assetVisibilitySchema = z.enum(assetVisibilities);
+export type AssetVisibility = z.infer<typeof assetVisibilitySchema>;
 export const assetReviewStatuses = ["pending", "approved", "rejected"] as const;
 export const assetReviewStatusSchema = z.enum(assetReviewStatuses);
+export type AssetReviewStatus = z.infer<typeof assetReviewStatusSchema>;
 
 export const approvalDecisions = ["approved", "rejected"] as const;
 export const approvalDecisionSchema = z.enum(approvalDecisions);
@@ -54,6 +57,22 @@ export type InvalidImageAsset = {
   fileName: string;
   version: number;
   reason: "revoked" | "expired" | "version_changed";
+};
+
+export const MAX_VERSION_IMAGES = 10;
+
+export type ContentVersionImageOption = {
+  id: string;
+  label: string;
+  fileName: string | null;
+  contentRef: string | null;
+  kind: AssetKind | null;
+  visibility: AssetVisibility | null;
+  reviewStatus: AssetReviewStatus | null;
+  assetVersion: number | null;
+  rightsStatus: "active" | "revoked" | "expired" | null;
+  attached: boolean;
+  invalidReason: InvalidImageAsset["reason"] | null;
 };
 
 export const defaultTargetChannel = "primary_page";
@@ -262,7 +281,7 @@ export const updateVariantSchema = z.strictObject({
   ...versionCommandBase,
   title: z.string().trim().min(1).max(200).optional(),
   bodyMarkdown: z.string().min(1).max(50_000).optional(),
-  imageAssetIds: z.array(brandIdSchema).max(10).optional(),
+  imageAssetIds: z.array(brandIdSchema).max(MAX_VERSION_IMAGES).optional(),
   targetChannel: targetChannelSchema.optional(),
   labelingProfileVersion: z.string().trim().min(1).max(64).optional(),
   labelingProfileStatus: labelingStatusSchema.optional(),

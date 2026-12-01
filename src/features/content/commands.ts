@@ -18,8 +18,10 @@ import {
   activeImageUses,
   insertImageAsset,
   insertImageAssetUse,
+  listOwnedImageAssets,
   loadImageAssetsByIds,
   supersedeImageUses,
+  type ImageAssetRow,
 } from "../asset-reuse/image-asset-dao.ts";
 import { OptimizationDao } from "../optimization/dao.ts";
 import { applyQuotaLedger, grantState } from "../quotas/ledger.ts";
@@ -32,6 +34,7 @@ import {
   type BriefDraftFields,
   type ConfirmBriefInput,
   type ContentError,
+  type ContentVersionImageOption,
   type ApproveChannelVariantInput,
   type BlockChannelVariantInput,
   type ExportChannelVariantInput,
@@ -1094,6 +1097,72 @@ export async function readBatch(
   return { batch, units, readOnly: readOnlyReason !== null, readOnlyReason };
 }
 
+function buildVersionImageOptions({
+  attachedContentIds,
+  contentAssets,
+  ledgerAssets,
+  activeUses,
+  storedFileNames,
+}: {
+  attachedContentIds: ReadonlySet<string>;
+  contentAssets: readonly AssetRow[];
+  ledgerAssets: readonly ImageAssetRow[];
+  activeUses: readonly Awaited<ReturnType<typeof activeImageUses>>[number][];
+  storedFileNames: ReadonlyMap<string, string>;
+}): ContentVersionImageOption[] {
+  const contentById = new Map<string, AssetRow>();
+  for (const item of contentAssets) {
+    if (!contentById.has(item.id)) contentById.set(item.id, item);
+  }
+  const ledgerById = new Map(ledgerAssets.map((item) => [item.id, item]));
+  const useById = new Map(activeUses.map((item) => [item.id, item]));
+  const orderedIds = [
+    ...new Set([
+      ...attachedContentIds,
+      ...activeUses.map((item) => item.id),
+      ...ledgerAssets.map((item) => item.id),
+      ...contentAssets.map((item) => item.id),
+    ]),
+  ];
+
+  const options: ContentVersionImageOption[] = [];
+  for (const id of orderedIds) {
+    const attached = attachedContentIds.has(id) || useById.has(id);
+    const ledger = ledgerById.get(id);
+    const use = useById.get(id);
+    const content = contentById.get(id);
+    const rightsStatus = ledger?.rightsStatus ?? use?.rightsStatus ?? null;
+    if (!attached) {
+      if (rightsStatus !== null && rightsStatus !== "active") continue;
+      if (rightsStatus === null && !content) continue;
+    }
+    const fileName = ledger?.fileName
+      ?? use?.fileName
+      ?? (content?.storedObjectId ? (storedFileNames.get(content.storedObjectId) ?? null) : null);
+    const contentRef = content?.contentRef ?? null;
+    const invalidReason: ContentVersionImageOption["invalidReason"] = use
+      ? (use.rightsStatus !== "active" ? use.rightsStatus : use.assetVersion !== use.version ? "version_changed" : null)
+      : rightsStatus && rightsStatus !== "active"
+        ? rightsStatus
+        : null;
+
+    options.push({
+      id,
+      label: fileName ?? contentRef ?? id,
+      fileName,
+      contentRef,
+      kind: content?.kind ?? null,
+      visibility: content?.visibility ?? null,
+      reviewStatus: content?.reviewStatus ?? null,
+      assetVersion: use?.assetVersion ?? ledger?.version ?? null,
+      rightsStatus,
+      attached,
+      invalidReason,
+    });
+  }
+  return options;
+}
+
 export async function readContentVersion(
   db: DatabaseConnection,
   actorId: string,
@@ -1112,16 +1181,43 @@ export async function readContentVersion(
   if (!brand) return denied("NOT_FOUND");
   const restricted = scope?.role === "read_only";
   const readOnlyReason: "grant" | "archived" | null = restricted ? "grant" : brand.status === "archived" ? "archived" : null;
-  const [approvals, packageRows, assets, publications, publicationPredecessors, imageUses] = await Promise.all([
+  const attachedContentIds = parseIds(version.imageAssetIdsJson);
+  const loadEditableImages = !restricted && brand.status === "active";
+  const [approvals, packageRows, assets, publications, publicationPredecessors, imageUses, brandAssets, brandImageAssets] = await Promise.all([
     dao.listApprovals(ownerId, version.id),
     restricted ? [] : dao.listPackagesForVersion(ownerId, version.id),
-    restricted ? [] : dao.getAssetsByIds(ownerId, version.brandId, parseIds(version.imageAssetIdsJson)),
+    restricted ? [] : dao.getAssetsByIds(ownerId, version.brandId, attachedContentIds),
     dao.listPublicationsForVersion(ownerId, version.id),
     actorId === ownerId && brand.status === "active" && version.status === "approved"
       ? dao.listPublicationPredecessors(ownerId, version.brandId, 30)
       : [],
     restricted ? [] : activeImageUses(db, ownerId, version.brandId, [version.id]),
+    loadEditableImages ? dao.listAssets(ownerId, version.brandId, 50) : [],
+    loadEditableImages ? listOwnedImageAssets(db, ownerId, version.brandId) : [],
   ]);
+  const ledgerIds = new Set(brandImageAssets.map((item) => item.id));
+  const missingFileObjectIds = loadEditableImages
+    ? [...new Set(
+      [...assets, ...brandAssets]
+        .filter((item) => !ledgerIds.has(item.id) && item.storedObjectId !== null)
+        .map((item) => item.storedObjectId as string),
+    )]
+    : [];
+  const storedObjects = missingFileObjectIds.length > 0
+    ? await loadBrandObjectsByIds(db, ownerId, version.brandId, missingFileObjectIds)
+    : [];
+  const storedFileNames = new Map(
+    storedObjects.flatMap((item) => (item.fileName ? [[item.id, item.fileName] as const] : [])),
+  );
+  const imageOptions = loadEditableImages
+    ? buildVersionImageOptions({
+      attachedContentIds: new Set(attachedContentIds),
+      contentAssets: [...assets, ...brandAssets],
+      ledgerAssets: brandImageAssets,
+      activeUses: imageUses,
+      storedFileNames,
+    })
+    : [];
   const currentFingerprint = versionFingerprint(version);
   return {
     version: restricted ? { ...version, imageAssetIdsJson: "[]" } : version,
@@ -1129,6 +1225,7 @@ export async function readContentVersion(
     packages: packageRows.map(summarizePackage),
     assets,
     imageUses,
+    imageOptions,
     publications,
     publicationPredecessors,
     currentFingerprint,
@@ -1469,6 +1566,7 @@ export async function updateVariant(
 
     let imageAssetIds = parseIds(version.imageAssetIdsJson);
     let removedImageUses: string[] = [];
+    let addedImageUses = 0;
     const now = clock();
     if (input.imageAssetIds) {
       const selected = [...new Set(input.imageAssetIds)];
@@ -1478,8 +1576,11 @@ export async function updateVariant(
         activeImageUses(transaction, ownerId, input.brandId, [version.id]),
       ]);
       const contentIds = new Set(assets.map((asset) => asset.id));
+      const ledgerIds = new Set(ledger.map((asset) => asset.id));
       const currentIds = new Set(current.map((asset) => asset.id));
-      if (selected.some((id) => !contentIds.has(id) && !currentIds.has(id))) return denied("NOT_FOUND");
+      if (selected.some((id) => !contentIds.has(id) && !ledgerIds.has(id) && !currentIds.has(id))) {
+        return denied("NOT_FOUND");
+      }
       const newUses = ledger.filter((asset) => !currentIds.has(asset.id));
       if (newUses.some((asset) => asset.rightsStatus !== "active")) return denied("IMAGE_RIGHTS_INVALID");
       for (const asset of newUses) {
@@ -1488,10 +1589,12 @@ export async function updateVariant(
           contentVersionId: version.id, assetVersion: asset.version, createdAt: now,
         });
       }
+      addedImageUses = newUses.length;
       removedImageUses = current.filter((asset) => !selected.includes(asset.id)).map((asset) => asset.id);
       await supersedeImageUses(transaction, input.brandId, version.id, removedImageUses, now);
       imageAssetIds = selected.filter((id) => contentIds.has(id));
     }
+    const imageUsesChanged = addedImageUses > 0 || removedImageUses.length > 0;
     const next: ContentVersionRow = {
       ...version,
       title: input.title ?? version.title,
@@ -1501,7 +1604,7 @@ export async function updateVariant(
       labelingProfileStatus: input.labelingProfileStatus ?? version.labelingProfileStatus,
       imageAssetIdsJson: JSON.stringify(imageAssetIds),
     };
-    if (versionFingerprint(next) === versionFingerprint(version) && removedImageUses.length === 0) {
+    if (versionFingerprint(next) === versionFingerprint(version) && !imageUsesChanged) {
       return { versionId: version.id, status: version.status, changed: false, invalidated: false };
     }
 
@@ -1509,7 +1612,7 @@ export async function updateVariant(
     const invalidated = version.status === "approved";
     const status = invalidated ? "invalidated" as const : version.status;
     await dao.updateContentVersionVariant({ ...next, status, updatedAt: now });
-    if (next.imageAssetIdsJson !== version.imageAssetIdsJson || removedImageUses.length > 0) {
+    if (next.imageAssetIdsJson !== version.imageAssetIdsJson || imageUsesChanged) {
       await dao.invalidateChannelApprovalsForVersion(ownerId, version.id, now);
     }
     await dao.markPackagesDoNotReuse(ownerId, version.id, null);

@@ -17,9 +17,10 @@ import {
 } from "./actions";
 import { brandIdSchema } from "../brands/contracts";
 import { readContentVersion, readExportJob, readRegisteredAsset } from "./commands";
-import { exportUiError, type VersionStatus } from "./contracts";
+import { exportUiError, MAX_VERSION_IMAGES, type ContentVersionImageOption, type VersionStatus } from "./contracts";
 import { ImageExportBlockers } from "./image-export-blockers";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
+import { VersionImagePicker, type VersionImagePickerItem } from "./version-image-picker";
 
 export async function generateMetadata() {
   const t = await getTranslator("content");
@@ -129,6 +130,42 @@ function ExportPreflightForm({
   );
 }
 
+function rightsLabel(t: Translate, status: ContentVersionImageOption["rightsStatus"]) {
+  if (status === "active") return t("imageRightsActive");
+  if (status === "revoked") return t("invalidImage_revoked");
+  if (status === "expired") return t("invalidImage_expired");
+  return null;
+}
+
+function reviewLabel(t: Translate, status: ContentVersionImageOption["reviewStatus"]) {
+  if (status === "pending") return t("imageReviewPending");
+  if (status === "approved") return t("imageReviewApproved");
+  if (status === "rejected") return t("imageReviewRejected");
+  return null;
+}
+
+function kindLabel(t: Translate, kind: ContentVersionImageOption["kind"]) {
+  if (kind === "cover") return t("imageKindCover");
+  if (kind === "inline") return t("imageKindInline");
+  if (kind === "other") return t("imageKindOther");
+  return null;
+}
+
+function toPickerItem(t: Translate, item: ContentVersionImageOption): VersionImagePickerItem {
+  return {
+    id: item.id,
+    label: item.label,
+    secondaryRef: item.fileName && item.contentRef && item.contentRef !== item.fileName ? item.contentRef : null,
+    attached: item.attached,
+    versionLabel: item.assetVersion !== null ? t("invalidImageVersion", { version: item.assetVersion }) : null,
+    rightsLabel: rightsLabel(t, item.rightsStatus),
+    reviewLabel: reviewLabel(t, item.reviewStatus),
+    visibilityLabel: item.visibility === "public" ? t("assetPublic") : item.visibility === "internal" ? t("assetInternal") : null,
+    kindLabel: kindLabel(t, item.kind),
+    invalidReason: item.invalidReason,
+  };
+}
+
 function taskCopy(t: Translate, status: VersionStatus, approvalCurrent: boolean, readOnlyReason: "grant" | "archived" | null) {
   if (readOnlyReason === "grant") return t("versionReadOnlyGrant");
   if (readOnlyReason === "archived") return t("readOnly");
@@ -177,7 +214,7 @@ export default async function ContentVersionPage({
   }
 
   const db = getConnection();
-  const { version, approvals, packages, assets, imageUses, publications, publicationPredecessors, approvalCurrent, readOnly, readOnlyReason } = detail;
+  const { version, approvals, packages, assets, imageUses, imageOptions, publications, publicationPredecessors, approvalCurrent, readOnly, readOnlyReason } = detail;
   const canAccessDelivery = readOnlyReason !== "grant";
   const operationId = typeof query.op === "string" ? query.op : null;
   const exportError = exportUiError(query.exportError);
@@ -191,6 +228,14 @@ export default async function ContentVersionPage({
   const registered = canEdit && registeredId.success
     ? await readRegisteredAsset(db, session.user.id, version.brandId, registeredId.data)
     : null;
+  const registeredName = registered
+    ? (imageOptions.find((item) => item.id === registered.id)?.label ?? registered.contentRef)
+    : null;
+  const pickerOptions = canEdit ? imageOptions.map((item) => toPickerItem(t, item)) : [];
+  const pickerKey = imageOptions.filter((item) => item.attached).map((item) => item.id).sort().join(",");
+  const countLabels = canEdit
+    ? Array.from({ length: MAX_VERSION_IMAGES + 1 }, (_, count) => t("imageSelectionCount", { count, max: MAX_VERSION_IMAGES }))
+    : [];
   const assetError = assetErrorCode(query.assetError);
   const reviewError = reviewErrorCode(query.reviewError);
   const publicationError = publicationErrorCodes.find((code) => code === query.publicationError);
@@ -275,26 +320,24 @@ export default async function ContentVersionPage({
                 <option value="verified">{t("verified")}</option>
               </select>
             </label>
-            <label id="version-images" className="block min-w-0 scroll-mt-24 text-sm">
-              <span className="mb-1 block text-muted-foreground">{t("assetIds")}</span>
-              <textarea
-                name="imageAssetIds"
-                rows={2}
-                defaultValue={imageIds.join("\n")}
-                className={areaClass}
-                aria-describedby="version-image-help"
-              />
-              <span id="version-image-help" className="block text-sm text-muted-foreground">{t("editImageIdsHint")}</span>
-            </label>
-            <div className="min-w-0 space-y-2 text-sm">
-              {imageUses.length ? (
-                <ul className="space-y-1 [overflow-wrap:anywhere]" aria-label={t("assetsRegistered")}>
-                  {imageUses.map((image) => <li key={image.id}>{image.fileName} · {image.id}</li>)}
-                </ul>
-              ) : null}
-              {registered ? <p role="status" className="[overflow-wrap:anywhere]">{t("registeredImageId", { id: registered.id })}</p> : null}
-              {assetError ? <p role="alert" className="break-words text-destructive">{t(assetError)}</p> : null}
-            </div>
+            <VersionImagePicker
+              key={pickerKey}
+              options={pickerOptions}
+              legend={t("imageSelectionLegend")}
+              hint={t("imageSelectionHint")}
+              countLabels={countLabels}
+              limitReachedLabel={t("imageSelectionLimit", { max: MAX_VERSION_IMAGES })}
+              emptyLabel={t("imageSelectionEmpty")}
+              assetsLinkLabel={t("assetsLink")}
+              assetsHref={`/dashboard/content/assets?brandId=${encodeURIComponent(version.brandId)}`}
+              versionChangedLabel={t("invalidImage_version_changed")}
+            />
+            {registeredName || assetError ? (
+              <div className="min-w-0 space-y-2 text-sm sm:col-span-2">
+                {registeredName ? <p role="status" className="[overflow-wrap:anywhere]">{t("registeredImageNotice", { name: registeredName })}</p> : null}
+                {assetError ? <p role="alert" className="break-words text-destructive">{t(assetError)}</p> : null}
+              </div>
+            ) : null}
             <div className="sm:col-span-2">
               <Button type="submit" className={actionClass}>{t("saveVariant")}</Button>
             </div>

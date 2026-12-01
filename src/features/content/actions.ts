@@ -233,6 +233,10 @@ export async function reviewVersionAction(formData: FormData): Promise<void> {
 
 export async function updateVariantAction(formData: FormData): Promise<void> {
   const session = await requireSession();
+  const checkedImageIds = uniqueIds(formData.getAll("imageAssetId"));
+  const imageAssetIds = checkedImageIds.length > 0
+    ? checkedImageIds
+    : splitIds(formData.get("imageAssetIds"));
   const parsed = updateVariantSchema.safeParse({
     action: "update-variant",
     brandId: String(formData.get("brandId") ?? ""),
@@ -240,7 +244,7 @@ export async function updateVariantAction(formData: FormData): Promise<void> {
     operationId: randomUUID(),
     title: String(formData.get("title") ?? ""),
     bodyMarkdown: String(formData.get("bodyMarkdown") ?? ""),
-    imageAssetIds: splitIds(formData.get("imageAssetIds")),
+    imageAssetIds,
     targetChannel: String(formData.get("targetChannel") ?? ""),
     labelingProfileVersion: String(formData.get("labelingProfileVersion") ?? ""),
     labelingProfileStatus: String(formData.get("labelingProfileStatus") ?? ""),
