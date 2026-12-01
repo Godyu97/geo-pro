@@ -9,11 +9,14 @@ import { EvidenceDao } from "../evidence/dao.ts";
 import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { authorizeEntityWrite, readEntityBrandScope } from "./access.ts";
+import { excerptText } from "./claims.ts";
 import { entityCorrectionWriteSchema, entityDisambiguationWriteSchema } from "./contracts.ts";
 import {
+  EntityReviewDao,
   EntityRevisionDao,
   type EntityCorrectionRecord,
   type EntityDisambiguationRecord,
+  type EntityReviewSampleOption,
 } from "./dao.ts";
 import { correctionStatus, sameNameConfusion } from "./rules.ts";
 
@@ -76,6 +79,7 @@ export type EntityRevisionWorkspace = {
   brandStatus: BrandRecord["status"];
   canWrite: boolean;
   board: EntityRevisionBoard;
+  samples: EntityReviewSampleOption[];
 };
 
 export function entityRevisionUnavailable(error: unknown) {
@@ -110,15 +114,21 @@ export async function readEntityRevisionWorkspace(
   const owned = await new BrandDao(db).ownedSummary(ownerId, brandId);
   if (!owned) return { error: "NOT_FOUND" as const };
   const dao = new EntityRevisionDao(db);
-  const [disambiguations, corrections] = await Promise.all([
+  const reviews = new EntityReviewDao(db);
+  const [disambiguations, corrections, samples] = await Promise.all([
     dao.disambiguationsForBrand(ownerId, brandId),
     dao.correctionsForBrand(ownerId, brandId),
+    reviews.savedSamplesForBrand(ownerId, brandId),
   ]);
   return {
     brandName: owned.name,
     brandStatus: owned.status,
     canWrite: owned.status === "active" && brandDutyAllows(scope.role, "write"),
     board: presentEntityRevisions(disambiguations, corrections),
+    samples: samples.map((sample) => ({
+      ...sample,
+      questionText: excerptText(sample.questionText, 240),
+    })),
   };
 }
 

@@ -139,6 +139,7 @@ export default async function EntityCorrectionsPage({
         canWrite={result.canWrite}
         locale={locale}
         initialBoard={result.board}
+        initialSamples={result.samples}
         messages={messages}
         initialError={isKnownError(errorCode) ? errorCode : null}
       />

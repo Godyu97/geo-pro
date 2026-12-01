@@ -8,21 +8,104 @@ import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { loginPath } from "@/lib/auth/return-to";
+import { formatDateTime } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
+import { excerptText } from "./claims";
 import { entityCorrectionErrors, type EntityCorrectionError } from "./contracts";
+import type { EntityReviewSampleOption } from "./dao";
 import type { EntityRevisionBoard } from "./revisions";
 
 type Copy = Messages["entityCorrections"];
 type Notice = { kind: "status" | "alert"; text: string };
 type InitialError = "FORBIDDEN" | "NOT_FOUND" | "disambiguationInvalid" | "correctionInvalid" | "SERVICE_UNAVAILABLE" | null;
 
+const controlClass = "h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 const inputClass = "h-10 bg-background";
 const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center aria-disabled:opacity-60";
 const wrapBadgeClass = "h-auto max-w-full whitespace-normal rounded-xl px-3 py-1 text-left leading-5 [overflow-wrap:anywhere]";
 const checkboxClass = "mt-0.5 size-4 shrink-0 rounded border border-input accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 const emptySurfaceClass = "rounded-xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground";
+
+function sampleKey(observationId: string, analysisVersionId: string) {
+  return `${observationId}:${analysisVersionId}`;
+}
+
+function trackLabel(messages: Copy, sourceMode: EntityReviewSampleOption["sourceMode"]) {
+  return sourceMode === "model_api" ? messages.trackModelApi : messages.trackConsumerUi;
+}
+
+function formatCapturedAt(locale: Locale, value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : formatDateTime(locale, date);
+}
+
+function SavedAnswerSelect({
+  id,
+  name,
+  placeholder,
+  samples,
+  selectedSample,
+  locale,
+  messages,
+  onSelect,
+}: {
+  id: string;
+  name: string;
+  placeholder: string;
+  samples: readonly EntityReviewSampleOption[];
+  selectedSample: EntityReviewSampleOption | null;
+  locale: Locale;
+  messages: Copy;
+  onSelect: (value: string) => void;
+}) {
+  const t = createTranslator(locale, messages);
+  if (samples.length === 0) {
+    return <p className="text-sm leading-6 text-muted-foreground sm:col-span-2">{messages.savedAnswerEmpty}</p>;
+  }
+  const selectedValue = selectedSample
+    ? sampleKey(selectedSample.observationId, selectedSample.analysisVersionId)
+    : "";
+  return (
+    <Field label={messages.savedAnswerLabel} htmlFor={id} className="sm:col-span-2">
+      <div className="min-w-0 space-y-2">
+        <select
+          id={id}
+          name={name}
+          value={selectedValue}
+          onChange={(event) => onSelect(event.target.value)}
+          className={`${controlClass} max-w-full truncate`}
+        >
+          <option value="">{placeholder}</option>
+          {samples.map((sample) => (
+            <option
+              key={sampleKey(sample.observationId, sample.analysisVersionId)}
+              value={sampleKey(sample.observationId, sample.analysisVersionId)}
+            >
+              {t("savedAnswerOption", {
+                track: trackLabel(messages, sample.sourceMode),
+                capturedAt: formatCapturedAt(locale, sample.capturedAt),
+                version: String(sample.analysisVersion),
+                question: excerptText(sample.questionText, 64),
+              })}
+            </option>
+          ))}
+        </select>
+        {selectedSample ? (
+          <p className="text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+            {t("savedAnswerSummary", {
+              question: selectedSample.questionText,
+              track: trackLabel(messages, selectedSample.sourceMode),
+              capturedAt: formatCapturedAt(locale, selectedSample.capturedAt),
+              version: String(selectedSample.analysisVersion),
+            })}
+          </p>
+        ) : null}
+      </div>
+    </Field>
+  );
+}
 
 function Field({ label, htmlFor, className, children }: { label: string; htmlFor: string; className?: string; children: ReactNode }) {
   return (
@@ -67,6 +150,7 @@ export function CorrectionsWorkspace({
   canWrite,
   locale,
   initialBoard,
+  initialSamples,
   messages,
   initialError,
 }: {
@@ -74,6 +158,7 @@ export function CorrectionsWorkspace({
   canWrite: boolean;
   locale: Locale;
   initialBoard: EntityRevisionBoard;
+  initialSamples: EntityReviewSampleOption[];
   messages: Copy;
   initialError: InitialError;
 }) {
@@ -104,6 +189,44 @@ export function CorrectionsWorkspace({
   const idPrefix = useId();
 
   const currentPath = `/dashboard/brands/${brandId}/entity-corrections`;
+  const matchedDisambiguationSample = initialSamples.find(
+    (sample) =>
+      sample.observationId === disambiguationObservationId.trim()
+      && sample.analysisVersionId === priorAnalysisId.trim(),
+  ) ?? null;
+  const matchedCorrectionSample = initialSamples.find(
+    (sample) => sample.observationId === correctionObservationId.trim(),
+  ) ?? null;
+
+  function selectDisambiguationSample(value: string) {
+    if (!value) {
+      setDisambiguationObservationId("");
+      setPriorAnalysisId("");
+      setDisambiguationNotice(null);
+      return;
+    }
+    const sample = initialSamples.find(
+      (item) => sampleKey(item.observationId, item.analysisVersionId) === value,
+    );
+    if (!sample) return;
+    setDisambiguationObservationId(sample.observationId);
+    setPriorAnalysisId(sample.analysisVersionId);
+    setDisambiguationNotice({ kind: "status", text: messages.prefilledDisambiguation });
+  }
+
+  function selectCorrectionSample(value: string) {
+    if (!value) {
+      setCorrectionObservationId("");
+      setCorrectionNotice(null);
+      return;
+    }
+    const sample = initialSamples.find(
+      (item) => sampleKey(item.observationId, item.analysisVersionId) === value,
+    );
+    if (!sample) return;
+    setCorrectionObservationId(sample.observationId);
+    setCorrectionNotice({ kind: "status", text: messages.prefilledCorrection });
+  }
 
   function handleDisambiguationSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -161,6 +284,7 @@ export function CorrectionsWorkspace({
             ...current,
             disambiguations: [savedRow, ...current.disambiguations],
           }));
+          setPriorAnalysisId(body.nextAnalysisId);
         }
         setDisambiguationNotice({ kind: "status", text: t("disambiguationSaved") });
         router.refresh();
@@ -286,6 +410,16 @@ export function CorrectionsWorkspace({
             </CardHeader>
             <CardContent>
               <form onSubmit={handleDisambiguationSubmit} className="grid min-w-0 gap-4 sm:grid-cols-2">
+                <SavedAnswerSelect
+                  id={`${idPrefix}-disambig-saved-sample`}
+                  name="disambiguationSavedSample"
+                  placeholder={messages.savedAnswerPlaceholderDisambiguation}
+                  samples={initialSamples}
+                  selectedSample={matchedDisambiguationSample}
+                  locale={locale}
+                  messages={messages}
+                  onSelect={selectDisambiguationSample}
+                />
                 <Field label={messages.observationId} htmlFor={`${idPrefix}-disambig-observation`}>
                   <Input
                     id={`${idPrefix}-disambig-observation`}
@@ -402,6 +536,16 @@ export function CorrectionsWorkspace({
             </CardHeader>
             <CardContent>
               <form onSubmit={handleCorrectionSubmit} className="grid min-w-0 gap-4 sm:grid-cols-2">
+                <SavedAnswerSelect
+                  id={`${idPrefix}-correction-saved-sample`}
+                  name="correctionSavedSample"
+                  placeholder={messages.savedAnswerPlaceholderCorrection}
+                  samples={initialSamples}
+                  selectedSample={matchedCorrectionSample}
+                  locale={locale}
+                  messages={messages}
+                  onSelect={selectCorrectionSample}
+                />
                 <Field label={messages.observationId} htmlFor={`${idPrefix}-correction-observation`} className="sm:col-span-2">
                   <Input
                     id={`${idPrefix}-correction-observation`}

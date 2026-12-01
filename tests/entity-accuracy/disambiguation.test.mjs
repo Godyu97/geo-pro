@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { initialBrandFields } from "../../src/features/brands/contracts.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
   entityCorrectionBodySchema,
@@ -15,9 +16,11 @@ import {
 import {
   confirmEntityDisambiguation,
   listEntityRevisions,
+  readEntityRevisionWorkspace,
   recordEntityCorrection,
 } from "../../src/features/entity-accuracy/revisions.ts";
 import { correctionStatus, sameNameConfusion } from "../../src/features/entity-accuracy/rules.ts";
+import { functionalMockMarker } from "../../src/features/functional-mock/mode.ts";
 import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import { ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
@@ -180,7 +183,9 @@ for (const kind of ["sqlite", "postgresql"]) {
         const [owner, member, readOnly, outsider] = await Promise.all(Array.from({ length: 4 }, () => account(db)));
         const brand = randomUUID();
         const groupId = await ensurePersonalGroup(db, owner);
-        await new BrandDao(db).insertBrand(owner, brand, time, groupId);
+        const brands = new BrandDao(db);
+        await brands.insertBrand(owner, brand, time, groupId);
+        await brands.insertVersion(brand, 1, { ...initialBrandFields, name: "消歧测试品牌" }, time);
         assert.ok((await grantBrandMember(db, owner, { brandId: brand, userId: member, role: "member", expiresAt: null })).grant);
         assert.ok((await grantBrandMember(db, owner, { brandId: brand, userId: readOnly, role: "read_only", expiresAt: null })).grant);
         const observationId = randomUUID();
@@ -189,6 +194,70 @@ for (const kind of ["sqlite", "postgresql"]) {
         const heldAnalysis = randomUUID();
         await seedObservation(db, brand, owner, observationId, priorId);
         await seedObservation(db, brand, owner, heldObservation, heldAnalysis);
+        const otherBrand = randomUUID();
+        const otherGroup = await ensurePersonalGroup(db, outsider);
+        await brands.insertBrand(outsider, otherBrand, time, otherGroup);
+        await brands.insertVersion(otherBrand, 1, { ...initialBrandFields, name: "他人品牌" }, time);
+        const otherObs = randomUUID();
+        const otherAnalysis = randomUUID();
+        await seedObservation(db, otherBrand, outsider, otherObs, otherAnalysis);
+        const draftObs = randomUUID();
+        const draftAnalysis = randomUUID();
+        await queryWithParameters(
+          db,
+          `INSERT INTO answer_observation (
+            id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
+            fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state,
+            evidence_state, locator_ref, collector_id, missing_reason, created_at,
+            target_region, observed_region, new_session, product_mode
+          ) VALUES (?, ?, ?, NULL, NULL, 'consumer_ui', 'manual', '草稿问题', '', ?, ?, 'CN', 'zh-CN', 'unknown', 1, 'missing', 'draft_evidence', NULL, NULL, NULL, ?, 'CN', 'unknown', 'unknown', 'unknown')`,
+          [draftObs, brand, owner, fingerprint(draftObs), time, time],
+        );
+        await queryWithParameters(
+          db,
+          `INSERT INTO answer_analysis_version (
+            id, observation_id, brand_id, version, entity_version, rule_version, mentioned, recommended,
+            official_site_cited, evidence_span, status, revised_from, reason, reviewer_id, created_at
+          ) VALUES (?, ?, ?, 1, 1, 's-m0-06-v1', 'unknown', 'unknown', 'unknown', NULL, 'needs_review', NULL, NULL, NULL, ?)`,
+          [draftAnalysis, draftObs, brand, time],
+        );
+        const mockObs = randomUUID();
+        const mockAnalysis = randomUUID();
+        await queryWithParameters(
+          db,
+          `INSERT INTO answer_observation (
+            id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
+            fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state,
+            evidence_state, locator_ref, collector_id, missing_reason, created_at,
+            target_region, observed_region, new_session, product_mode
+          ) VALUES (?, ?, ?, NULL, NULL, 'model_api', 'official_api', 'mock 问题', ?, ?, ?, 'CN', 'zh-CN', 'unknown', 1, 'complete', 'complete', NULL, NULL, NULL, ?, 'CN', 'unknown', 'unknown', 'unknown')`,
+          [mockObs, brand, owner, `${functionalMockMarker} 合成回答`, fingerprint(mockObs), time, time],
+        );
+        await queryWithParameters(
+          db,
+          `INSERT INTO answer_analysis_version (
+            id, observation_id, brand_id, version, entity_version, rule_version, mentioned, recommended,
+            official_site_cited, evidence_span, status, revised_from, reason, reviewer_id, created_at
+          ) VALUES (?, ?, ?, 1, 1, 's-m0-06-v1', 'unknown', 'unknown', 'unknown', NULL, 'classified', NULL, NULL, NULL, ?)`,
+          [mockAnalysis, mockObs, brand, time],
+        );
+
+        const initialWorkspace = await readEntityRevisionWorkspace(db, member, brand);
+        assert.equal(initialWorkspace.canWrite, true);
+        assert.equal(initialWorkspace.samples.length, 2);
+        const seededSample = initialWorkspace.samples.find((item) => item.observationId === observationId);
+        assert.ok(seededSample);
+        assert.equal(seededSample.analysisVersionId, priorId);
+        assert.equal(seededSample.analysisVersion, 1);
+        assert.equal(seededSample.questionText, "夹具问题");
+        assert.equal(seededSample.sourceMode, "consumer_ui");
+        assert.equal(seededSample.captureMethod, "manual");
+        assert.equal(initialWorkspace.samples.some((item) => item.observationId === otherObs), false);
+        assert.equal(initialWorkspace.samples.some((item) => item.observationId === draftObs), false);
+        assert.equal(initialWorkspace.samples.some((item) => item.observationId === mockObs), false);
+        const readOnlyWorkspace = await readEntityRevisionWorkspace(db, readOnly, brand);
+        assert.equal(readOnlyWorkspace.canWrite, false);
+        assert.deepEqual(await readEntityRevisionWorkspace(db, outsider, brand), { error: "NOT_FOUND" });
         const clock = clockFrom(Array.from({ length: 20 }, (_, index) =>
           new Date(Date.parse(time) + (index + 1) * 1000).toISOString(),
         ));
@@ -295,6 +364,10 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.equal(disambiguation.priorAnalysisId, priorId);
         assert.equal(disambiguation.nextAnalysisId, saved.next.id);
         assert.equal(Number(disambiguation.countAsTargetMention), 0);
+        const refreshedWorkspace = await readEntityRevisionWorkspace(db, member, brand);
+        const updatedSample = refreshedWorkspace.samples.find((item) => item.observationId === observationId);
+        assert.equal(updatedSample?.analysisVersionId, saved.next.id);
+        assert.equal(updatedSample?.analysisVersion, 2);
 
         assert.deepEqual(await recordEntityCorrection(db, readOnly, {
           brandId: brand, observationId, actionDone: true, retestStillWrong: true,
