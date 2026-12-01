@@ -7,6 +7,7 @@ import { getTranslator } from "@/lib/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { confirmBriefAction, saveBriefAction } from "./actions";
+import { BriefPrimaryPageFocus } from "./brief-primary-page-focus";
 import { listApprovedBriefFacts, readBriefDetail } from "./commands";
 import type { ContentGapCode } from "./contracts";
 import { FactDraftButton } from "./fact-draft-button";
@@ -183,6 +184,7 @@ export default async function ContentBriefPage({
 
       <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-5">
         <h2 className="text-lg font-semibold">{canEdit ? t("editBrief") : t("briefDetail")}</h2>
+        <BriefPrimaryPageFocus />
         {fields?.primaryPage ? (
           <p className="[overflow-wrap:anywhere] text-sm leading-6 text-muted-foreground">{fields.primaryPage}</p>
         ) : null}
@@ -294,7 +296,7 @@ export default async function ContentBriefPage({
               <dt className="text-muted-foreground">{t("boundary")}</dt>
               <dd className="mt-1 break-words">{fields?.applicableBoundary || "—"}</dd>
             </div>
-            <div className="min-w-0">
+            <div id="brief-primary-page" tabIndex={-1} className="min-w-0 scroll-mt-28">
               <dt className="text-muted-foreground">{t("primaryPage")}</dt>
               <dd className="mt-1 [overflow-wrap:anywhere]">{fields?.primaryPage || "—"}</dd>
             </div>

@@ -1859,6 +1859,8 @@
     "versionStatus": "状态",
     "updatedAt": "更新时间",
     "backToVersions": "返回稿件列表",
+    "PRIMARY_PAGE_MISSING": "缺少主页面，无法导出正式包。",
+    "openSourceBriefPrimaryPage": "打开来源 Brief 的主页面字段",
     "APPROVAL_REQUIRED": "需要与当前内容匹配的批准后才能导出正式包。",
     "FACT_INVALID": "绑定的事实已撤销、过期或不可公开。",
     "UNGROUNDED_CLAIM": "草稿包含未对应已批准事实的主张或价格，未保存正文。",

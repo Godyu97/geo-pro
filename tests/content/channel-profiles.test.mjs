@@ -559,6 +559,18 @@ for (const kind of ["sqlite", "postgresql"]) {
     );
     assert.equal(unpinnedRow.channelProfileVersionId, null);
     assert.equal(await countPackages(), packagesBefore + 3);
+
+    const { version: master } = await readContentVersion(db, owner, versionId);
+    await queryWithParameters(db, "UPDATE content_brief_version SET primary_page = ? WHERE id = ?", ["", master.briefVersionId]);
+    const noPrimaryPage = await exportChannelVariant(db, owner, {
+      action: "export-channel-variant",
+      brandId: brand,
+      operationId: randomUUID(),
+      versionId,
+      channel: "open_note",
+    }, clock, packageOptions);
+    assert.deepEqual(noPrimaryPage, { error: "PRIMARY_PAGE_MISSING" });
+    assert.equal(await countPackages(), packagesBefore + 3);
   });
 
   test(`${kind}: group members publish under brand owner while read_only and revoked members are blocked`, async (t) => {

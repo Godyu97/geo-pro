@@ -19,6 +19,7 @@ import { brandIdSchema } from "../brands/contracts";
 import { readContentVersion, readExportJob, readRegisteredAsset } from "./commands";
 import { exportUiError, type VersionStatus } from "./contracts";
 import { ImageExportBlockers } from "./image-export-blockers";
+import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
 
 export async function generateMetadata() {
   const t = await getTranslator("content");
@@ -415,7 +416,13 @@ export default async function ContentVersionPage({
                   </div>
                   {item.blockers.length ? (
                     <ul className="mt-2 list-disc pl-5 break-words text-muted-foreground" aria-label={t("blockers")}>
-                      {item.blockers.map((code) => <li key={code}>{t(code)}</li>)}
+                      {item.blockers.map((code) => (
+                        <li key={code}>
+                          {code === "PRIMARY_PAGE_MISSING"
+                            ? <PrimaryPageExportBlocker brandId={version.brandId} sourceBriefId={item.sourceBriefId} t={t} />
+                            : t(code)}
+                        </li>
+                      ))}
                     </ul>
                   ) : null}
                   <ImageExportBlockers

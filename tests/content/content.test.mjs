@@ -7,8 +7,10 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
 import {
+  approveContent,
   cancelBatch,
   confirmBrief,
+  exportConfirm,
   exportPreflight,
   generateBatch,
   listBriefs,
@@ -16,10 +18,13 @@ import {
   readBatch,
   readBriefDetail,
   readContentVersion,
+  readExportJob,
   readPlan,
   resumeBatch,
   retryFailed,
   saveBriefDraft,
+  submitReview,
+  updateVariant,
 } from "../../src/features/content/commands.ts";
 import { draftContentFromBrief } from "../../src/features/content/fact-drafts.ts";
 import {
@@ -341,7 +346,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     );
   });
 
-  test(`${kind}: a confirmed legacy Brief with no primary page requires a new confirmation`, async (t) => {
+  test(`${kind}: a missing primary page requires a new Brief confirmation and blocks formal export of the old draft`, async (t) => {
     const fixture = await testDatabase(kind);
     t.after(() => fixture.cleanup());
     const db = fixture.connection;
@@ -351,21 +356,44 @@ for (const kind of ["sqlite", "postgresql"]) {
     await brands.insertBrand(owner, brandId, time);
     await brands.insertVersion(brandId, 1, fields, time);
 
+    const factId = await approveFact(db, owner, brandId);
     const primaryPage = "待发布：官网巡检指南";
     const create = {
       action: "save-brief-draft",
       brandId,
       operationId: randomUUID(),
       questionCluster: "巡检",
-      fields: completeFields([randomUUID()], { primaryPage }),
+      fields: completeFields([factId], { primaryPage }),
     };
     const { briefId, versionId, planId } = await saveBriefDraft(db, owner, create, clock);
     const confirm = { action: "confirm-brief", brandId, briefId, operationId: randomUUID() };
     assert.equal((await confirmBrief(db, owner, confirm, clock)).status, "confirmed");
-    await queryWithParameters(db, "UPDATE content_brief_version SET primary_page = ? WHERE id = ?", ["n/a", versionId]);
+    const generate = () => generateBatch(db, owner, {
+      action: "generate-batch", brandId, operationId: randomUUID(), briefIds: [briefId],
+    }, clock);
+    const oldDraft = (await generate()).units[0].contentVersionId;
+    const forDraft = { brandId, versionId: oldDraft };
+    assert.equal((await updateVariant(db, owner, {
+      ...forDraft, action: "update-variant", operationId: randomUUID(),
+      labelingProfileVersion: "verified-profile", labelingProfileStatus: "verified",
+    }, clock)).error, undefined);
+    assert.equal((await submitReview(db, owner, {
+      ...forDraft, action: "submit-review", operationId: randomUUID(),
+    }, clock)).status, "in_review");
+    assert.equal((await approveContent(db, owner, {
+      ...forDraft, action: "approve-content", operationId: randomUUID(),
+    }, clock)).error, undefined);
+    const preflight = (mode, drafts = [oldDraft]) => exportPreflight(db, owner, {
+      action: "export-preflight", brandId, operationId: randomUUID(), versionIds: drafts, mode,
+    }, clock);
+    const queued = await preflight("formal");
+    assert.deepEqual(queued.eligibleVersionIds, [oldDraft]);
+
+    // Recreate a legacy pinned Brief while retaining a queued job from before the gate.
+    await queryWithParameters(db, "UPDATE content_brief_version SET primary_page = ? WHERE id = ?", [" N/A ", versionId]);
 
     const reopened = await readBriefDetail(db, owner, briefId);
-    assert.equal(reopened.version.primaryPage, "n/a");
+    assert.equal(reopened.version.primaryPage, " N/A ");
     assert.equal(reopened.fields.primaryPage, "");
     assert.deepEqual(reopened.gaps, [{ code: "primaryPageMissing" }]);
     const { clusterPlan } = await readPlan(db, owner, brandId, planId);
@@ -373,9 +401,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.ok(clusterPlan.plannedPages.every((page) => page.url !== "n/a"));
     const missingPage = { error: "EVIDENCE_REQUIRED", gaps: [{ code: "primaryPageMissing" }] };
     assert.deepEqual(await confirmBrief(db, owner, confirm, clock), missingPage);
-    assert.deepEqual(await generateBatch(db, owner, {
-      action: "generate-batch", brandId, operationId: randomUUID(), briefIds: [briefId],
-    }, clock), missingPage);
+    assert.deepEqual(await generate(), missingPage);
 
     const saved = await saveBriefDraft(db, owner, { ...create, briefId, operationId: randomUUID() }, clock);
     assert.deepEqual(saved.gaps, []);
@@ -383,6 +409,43 @@ for (const kind of ["sqlite", "postgresql"]) {
     const corrected = await readBriefDetail(db, owner, briefId);
     assert.equal(corrected.fields.primaryPage, primaryPage);
     assert.equal(corrected.version.revision, 2);
+    const newDraft = (await generate()).units[0].contentVersionId;
+    assert.equal((await readContentVersion(db, owner, oldDraft)).version.briefVersionId, versionId);
+    assert.equal((await readContentVersion(db, owner, newDraft)).version.briefVersionId, corrected.version.id);
+
+    const expectedBlocker = { versionId: oldDraft, codes: ["PRIMARY_PAGE_MISSING"], sourceBriefId: briefId };
+    const stale = await readExportJob(db, owner, brandId, queued.operationId);
+    assert.deepEqual(stale.eligibleVersionIds, []);
+    assert.deepEqual(stale.items[0].blockers, expectedBlocker.codes);
+    assert.equal(stale.items[0].sourceBriefId, briefId);
+    const blocked = await exportConfirm(db, owner, {
+      action: "export-confirm", brandId, operationId: queued.operationId, chosenVersionIds: [oldDraft],
+    }, clock);
+    assert.deepEqual(blocked, { error: "PRIMARY_PAGE_MISSING", blockers: [expectedBlocker] });
+    assert.deepEqual((await readExportJob(db, owner, brandId, queued.operationId)).packages, []);
+
+    const formal = await preflight("formal", [oldDraft, newDraft]);
+    assert.deepEqual(formal.eligibleVersionIds, []);
+    assert.deepEqual(formal.items[0].blockers, expectedBlocker.codes);
+    assert.equal(formal.items[0].sourceBriefId, briefId);
+    assert.ok(!formal.items[1].blockers.includes("PRIMARY_PAGE_MISSING"));
+    assert.deepEqual((await preflight("auto")).items[0].blockers, expectedBlocker.codes);
+    assert.deepEqual((await preflight("review", [oldDraft, newDraft])).eligibleVersionIds, [oldDraft, newDraft]);
+
+    const single = traceQueries(db);
+    assert.equal((await new ContentDao(single.connection).getPinnedBriefPages(owner, brandId, [oldDraft])).length, 1);
+    const batch = traceQueries(db);
+    const selected = [oldDraft, newDraft, ...Array.from({ length: 18 }, () => randomUUID())];
+    assert.equal((await new ContentDao(batch.connection).getPinnedBriefPages(owner, brandId, selected)).length, 2);
+    assert.equal(single.queries.length, 1);
+    assert.equal(batch.queries.length, 1);
+    const { sql, values } = batch.queries[0];
+    const explain = kind === "sqlite" ? "EXPLAIN QUERY PLAN" : "EXPLAIN (COSTS OFF)";
+    const plan = JSON.stringify(await db.query(`${explain} ${sql}`, values));
+    assert.match(plan, kind === "sqlite"
+      ? /SEARCH bv USING INDEX sqlite_autoindex_content_brief_version_1/
+      : /Index Scan using content_brief_version_(pkey|brand_idx)/);
+    assert.deepEqual(await new ContentDao(db).getPinnedBriefPages(owner, randomUUID(), [oldDraft]), []);
   });
 }
 

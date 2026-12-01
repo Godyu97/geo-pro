@@ -108,7 +108,12 @@ import {
 } from "./verify.ts";
 
 type Clock = () => string;
-export type ExportBlocker = { versionId: string; codes: PreflightBlockerCode[]; invalidImageAssets?: InvalidImageAsset[] };
+export type ExportBlocker = {
+  versionId: string;
+  codes: PreflightBlockerCode[];
+  sourceBriefId?: string;
+  invalidImageAssets?: InvalidImageAsset[];
+};
 type Failure = {
   error: ContentError;
   gaps?: Array<{ code: string }>;
@@ -1609,6 +1614,7 @@ type PreflightItem = {
   labelingProfileStatus: ContentVersionRow["labelingProfileStatus"];
   kind: PackageKind;
   blockers: PreflightBlockerCode[];
+  sourceBriefId?: string;
   invalidFactVersionIds: string[];
   invalidImageAssets?: InvalidImageAsset[];
   deliveryFingerprint?: string;
@@ -1616,6 +1622,23 @@ type PreflightItem = {
 };
 
 type ExportSelection = { versionIds: string[]; mode: ExportMode };
+
+async function withPrimaryPageBlockers(dao: ContentDao, ownerId: string, brandId: string, items: PreflightItem[]) {
+  const formalIds = items.filter((item) => item.kind === "formal").map((item) => item.versionId);
+  const pages = await dao.getPinnedBriefPages(ownerId, brandId, formalIds);
+  const pagesByVersion = new Map(pages.map((page) => [page.versionId, page]));
+  return items.map((item): PreflightItem => {
+    if (item.kind !== "formal") return item;
+    const page = pagesByVersion.get(item.versionId);
+    if (page && normalizeBriefPrimaryPage(page.primaryPage)) return item;
+    return {
+      ...item,
+      sourceBriefId: page?.briefId,
+      blockers: ["PRIMARY_PAGE_MISSING", ...item.blockers.filter((code) => code !== "PRIMARY_PAGE_MISSING")],
+      eligible: false,
+    };
+  });
+}
 
 async function invalidImagesByVersion(db: QueryConnection, ownerId: string, brandId: string, versionIds: string[]) {
   return groupInvalidImages(await activeImageUses(db, ownerId, brandId, versionIds));
@@ -1651,6 +1674,7 @@ function exportBlocker(item: PreflightItem): ExportBlocker {
   return {
     versionId: item.versionId,
     codes: item.blockers,
+    ...(item.sourceBriefId ? { sourceBriefId: item.sourceBriefId } : {}),
     ...(item.invalidImageAssets ? { invalidImageAssets: item.invalidImageAssets } : {}),
   };
 }
@@ -1718,7 +1742,8 @@ async function computePreflight(
       eligible: blockers.length === 0,
     };
   });
-  return withCurrentImageBlockers(items, groupInvalidImages(imageUses));
+  const checked = await withPrimaryPageBlockers(dao, ownerId, brandId, items);
+  return withCurrentImageBlockers(checked, groupInvalidImages(imageUses));
 }
 
 function sameSelection(a: ExportSelection, b: ExportSelection) {
@@ -1926,6 +1951,11 @@ async function assemblePackage(
     ? approvals.find((item) => item.id === source.approvalId && item.contentFingerprint === fingerprint) ?? null
     : approvals.find((item) => item.contentFingerprint === fingerprint) ?? null;
   if (kind === "formal") {
+    // Channel variants assemble directly and do not go through export preflight.
+    if (source) {
+      const [page] = await dao.getPinnedBriefPages(ownerId, brandId, [version.id]);
+      if (!page || !normalizeBriefPrimaryPage(page.primaryPage)) return { ok: false, error: "PRIMARY_PAGE_MISSING" };
+    }
     if ((!source && version.status !== "approved") || !approval) return { ok: false, error: "APPROVAL_REQUIRED" };
     if (version.labelingProfileStatus !== "verified") return { ok: false, error: "LABELING_UNVERIFIED" };
   }
@@ -2056,7 +2086,9 @@ export async function exportConfirm(
     if (!subset.ok) {
       return denied("SUBSET_INVALID", undefined, subset.invalid.map((versionId) => {
         const item = stored.items.find((item) => item.versionId === versionId);
-        return item?.invalidImageAssets ? exportBlocker(item) : { versionId, codes: [] };
+        return item && (item.invalidImageAssets || item.blockers.includes("PRIMARY_PAGE_MISSING"))
+          ? exportBlocker(item)
+          : { versionId, codes: [] };
       }));
     }
 
@@ -2195,14 +2227,17 @@ export async function readExportJob(
   const job = await dao.getExportJobByOperation(ownerId, brandId, operationId);
   if (!job) return denied("NOT_FOUND");
   const stored = JSON.parse(job.preflightJson) as { items: PreflightItem[]; eligibleVersionIds: string[] };
-  const [packages, images] = await Promise.all([
+  const [packages, images, checked] = await Promise.all([
     dao.getPackagesByIds(ownerId, brandId, parseIds(job.resultPackageIdsJson)),
     invalidImagesByVersion(db, ownerId, brandId, stored.items.map((item) => item.versionId)),
+    job.status === "ready" ? stored.items : withPrimaryPageBlockers(dao, ownerId, brandId, stored.items),
   ]);
+  const items = withCurrentImageBlockers(checked, images);
+  const eligible = new Set(items.filter((item) => item.eligible).map((item) => item.versionId));
   return {
     job: { id: job.id, operationId: job.operationId, status: job.status, error: job.error },
-    items: withCurrentImageBlockers(stored.items, images),
-    eligibleVersionIds: stored.eligibleVersionIds.filter((id) => !images.has(id)),
+    items,
+    eligibleVersionIds: stored.eligibleVersionIds.filter((id) => eligible.has(id)),
     packages: packages.map(summarizePackage),
   };
 }

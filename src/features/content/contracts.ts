@@ -46,7 +46,7 @@ export type ExportMode = z.infer<typeof exportModeSchema>;
 export const exportJobStatuses = ["queued", "ready", "failed"] as const;
 export const exportJobStatusSchema = z.enum(exportJobStatuses);
 
-export const preflightBlockerCodes = ["APPROVAL_REQUIRED", "FACT_INVALID", "LABELING_UNVERIFIED", "IMAGE_RIGHTS_INVALID"] as const;
+export const preflightBlockerCodes = ["PRIMARY_PAGE_MISSING", "APPROVAL_REQUIRED", "FACT_INVALID", "LABELING_UNVERIFIED", "IMAGE_RIGHTS_INVALID"] as const;
 export type PreflightBlockerCode = (typeof preflightBlockerCodes)[number];
 
 export type InvalidImageAsset = {
@@ -110,6 +110,7 @@ export const contentErrors = {
   INVALID_INPUT: 400,
   EVIDENCE_REQUIRED: 422,
   OPERATION_CONFLICT: 409,
+  PRIMARY_PAGE_MISSING: 422,
   APPROVAL_REQUIRED: 422,
   FACT_INVALID: 422,
   UNGROUNDED_CLAIM: 422,
@@ -143,6 +144,7 @@ const exportActionErrorCodes = [
   "NOT_FOUND",
   "SUBSET_INVALID",
   "PREFLIGHT_REQUIRED",
+  "PRIMARY_PAGE_MISSING",
   "FACT_INVALID",
   "APPROVAL_REQUIRED",
   "LABELING_UNVERIFIED",

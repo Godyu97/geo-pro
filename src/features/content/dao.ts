@@ -833,6 +833,19 @@ export class ContentDao {
     return rows.map((row) => versionRow.parse(row));
   }
 
+  async getPinnedBriefPages(ownerId: string, brandId: string, versionIds: string[]) {
+    if (versionIds.length === 0) return [];
+    const rows = await this.query(
+      `SELECT v.id AS "versionId", b.id AS "briefId", bv.primary_page AS "primaryPage"
+       FROM content_version v
+       JOIN content_brief b ON b.id = v.brief_id AND b.brand_id = v.brand_id AND b.owner_id = v.owner_id
+       JOIN content_brief_version bv ON bv.id = v.brief_version_id AND bv.brief_id = b.id AND bv.brand_id = b.brand_id
+       WHERE v.owner_id = ? AND v.brand_id = ? AND v.id IN (${versionIds.map(() => "?").join(", ")})`,
+      [ownerId, brandId, ...versionIds],
+    );
+    return z.array(z.object({ versionId: brandIdSchema, briefId: brandIdSchema, primaryPage: z.string() })).parse(rows);
+  }
+
   async updateContentVersionStatus(id: string, status: string, updatedAt: string) {
     await this.query(
       `UPDATE content_version SET status = ?, updated_at = ? WHERE id = ?`,

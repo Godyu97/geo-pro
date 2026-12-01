@@ -1859,6 +1859,8 @@
     "versionStatus": "Status",
     "updatedAt": "Updated",
     "backToVersions": "Back to versions",
+    "PRIMARY_PAGE_MISSING": "The primary page is missing. A formal package cannot be exported.",
+    "openSourceBriefPrimaryPage": "Open the primary page field in the source Brief",
     "APPROVAL_REQUIRED": "An approval matching the current content is required before a formal package.",
     "FACT_INVALID": "A bound fact is revoked, expired, or not public.",
     "UNGROUNDED_CLAIM": "The draft cited a claim or price outside the approved facts, so the body was not saved.",

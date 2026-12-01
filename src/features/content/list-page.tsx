@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { exportConfirmAction, exportPreflightAction, generateBatchAction, saveBriefAction } from "./actions";
 import { BatchBriefPicker } from "./batch-brief-picker";
 import { ImageExportBlockers } from "./image-export-blockers";
+import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
 import { listApprovedBriefFacts, listBriefs, listContentVersions, readExportJob, type ContentVersionFilter } from "./commands";
 import { batchUiError, exportUiError, type ContentGapCode, type ExportUiError } from "./contracts";
 import { briefDisplayTitle, MAX_BATCH_BRIEFS, normalizeBriefPrimaryPage, type ClusterPlanView, type PageEvidenceBasis } from "./rules";
@@ -678,7 +679,9 @@ export default async function ContentListPage({
                       <li key={code}>
                         <span className="font-mono text-xs">{code}</span>
                         {" "}
-                        {t(code)}
+                        {code === "PRIMARY_PAGE_MISSING"
+                          ? <PrimaryPageExportBlocker brandId={brandId} sourceBriefId={item.sourceBriefId} t={t} />
+                          : t(code)}
                       </li>
                     ))}
                   </ul>
