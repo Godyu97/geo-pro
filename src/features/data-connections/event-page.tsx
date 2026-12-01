@@ -93,7 +93,7 @@ export default async function ConnectorEventsPage({
             </>
           )}
           <Button asChild variant="outline" className={actionClass}>
-            <Link href="/dashboard/reports" prefetch={false}>{t("backReports")}</Link>
+            <Link href={`/dashboard/reports${brandQuery}`} prefetch={false}>{t("backReports")}</Link>
           </Button>
         </div>
         {workspace ? (

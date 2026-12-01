@@ -51,9 +51,8 @@ export default async function CrawlerVisitsPage({
   const workspace = result?.kind === "ready" ? result : null;
   const canRegister = Boolean(workspace?.brands.length);
   const hasReadable = Boolean(workspace?.readableBrandIds.length);
-  const reloadHref = requestedBrandId
-    ? `${crawlerVisitsPath}?brandId=${encodeURIComponent(requestedBrandId)}`
-    : crawlerVisitsPath;
+  const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(requestedBrandId)}` : "";
+  const reloadHref = `${crawlerVisitsPath}${brandQuery}`;
 
   return (
     <div className="min-w-0 space-y-6">
@@ -75,7 +74,7 @@ export default async function CrawlerVisitsPage({
             </Button>
           ) : null}
           <Button asChild variant="outline" className={actionClass}>
-            <Link href="/dashboard/reports" prefetch={false}>{t("backReports")}</Link>
+            <Link href={`/dashboard/reports${brandQuery}`} prefetch={false}>{t("backReports")}</Link>
           </Button>
         </div>
         {workspace && !canRegister && hasReadable ? <p className={summaryClass}>{t("readOnlyNotice")}</p> : null}

@@ -588,7 +588,7 @@ await writeFile(promptService, promptSource
     await new Promise(resolve => setTimeout(resolve, 1200));
   }`));
 
-const questionEntryRead = "export async function readQuestionEntry(db: QueryConnection, ownerId: string) {";
+const questionEntryRead = "export async function readQuestionEntry(db: QueryConnection, ownerId: string, requestedBrandId?: string) {";
 const questionEntrySource = await readFile(promptService, "utf8");
 assert.ok(questionEntrySource.includes(questionEntryRead));
 await writeFile(promptService, questionEntrySource.replace(questionEntryRead, `${questionEntryRead}

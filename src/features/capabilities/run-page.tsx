@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { brandIdSchema } from "@/features/brands/contracts";
 import { requireSession } from "@/lib/auth/session";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { MonitoringRegistration } from "../monitoring/registration";
@@ -21,7 +22,7 @@ export async function generateMetadata() {
 export default async function RunConfirmPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const session = await requireSession();
   const query = await searchParams;
-  const requested = Array.isArray(query.brandId) ? query.brandId[0] : query.brandId;
+  const requested = Array.isArray(query.brandId) ? "" : query.brandId;
   const locale = await getLocale();
   const [t, tm, tb, tq] = await Promise.all([
     getTranslator("capabilities"),
@@ -33,7 +34,11 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
     readUserCapabilities(),
     readRegistration(session.user.id, requested),
   ]);
+  const validRequested = requested && brandIdSchema.safeParse(requested).success ? requested : undefined;
   const retryHref = requested ? `${confirmPath}?brandId=${encodeURIComponent(requested)}` : confirmPath;
+  const unavailableOverviewHref = validRequested
+    ? `${overviewPath}?brandId=${encodeURIComponent(validRequested)}`
+    : overviewPath;
 
   if (!("items" in result) || !result.items || registration.kind === "unavailable") {
     const traceId = !("items" in result)
@@ -51,7 +56,7 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
               <a href={retryHref}>{tm("retry")}</a>
             </Button>
             <Button asChild variant="outline" className={actionClass}>
-              <Link href={overviewPath} prefetch={false}>{t("backMonitoring")}</Link>
+              <Link href={unavailableOverviewHref} prefetch={false}>{t("backMonitoring")}</Link>
             </Button>
           </div>
           <p className="break-all text-xs text-muted-foreground">{t("trace", { id: traceId })}</p>
@@ -60,6 +65,11 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
     );
   }
 
+  const brandQuery = registration.kind === "ready"
+    ? `?brandId=${encodeURIComponent(registration.brand.id)}`
+    : "";
+  const overviewHref = `${overviewPath}${brandQuery}`;
+  const protocolsHref = `/dashboard/monitoring/protocols${brandQuery}`;
   const canWrite = registration.kind === "ready" ? registration.role !== "read_only" : true;
   const primaryAction = registration.kind === "no-brand" ? (
     <Button asChild className={actionClass}>
@@ -91,7 +101,7 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
         <div className="flex flex-wrap gap-2">
           {primaryAction}
           <Button asChild variant="outline" className={actionClass}>
-            <Link href={overviewPath} prefetch={false}>{t("backMonitoring")}</Link>
+            <Link href={overviewHref} prefetch={false}>{t("backMonitoring")}</Link>
           </Button>
           {registration.kind === "ready" && canWrite && (
             <Button asChild variant="outline" className={actionClass}>
@@ -100,7 +110,7 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
           )}
         </div>
         <nav aria-label={t("relatedEntries")} className="flex min-w-0 flex-wrap gap-2">
-          <Link href="/dashboard/monitoring/protocols" prefetch={false} className={relatedLinkClass}>
+          <Link href={protocolsHref} prefetch={false} className={relatedLinkClass}>
             {t("openProtocols")}
           </Link>
           <Link href="/dashboard/settings#monitoring-capabilities" prefetch={false} className={relatedLinkClass}>

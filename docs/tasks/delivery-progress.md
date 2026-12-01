@@ -58,6 +58,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，内容列表（`/dashboard/content`）、Brief 详情（`/dashboard/content/briefs/[briefId]`）与批次详情（`/dashboard/content/batches/[batchId]`）已按品牌权限区分 `read_only` 与读写角色，并在 Brief/批次返回内容列表链接补齐 `?brandId=...` 透传。开发环境已实测持久 `readonly` 账号在中英文 `375px` / `1440px` 视口仅查看内容与状态且无写表单/控制按钮，写接口拒绝（`404`）；持久多品牌 `member` 从非默认品牌打开 Brief 与批次并返回列表均保留同一 `brandId`；`outsider` 隔离拒绝（`404`）。见 [#216 内容列表、Brief 与批次只读门禁与上下文透传](M1-216-content-readonly-brandid.md)。
 
+2026-12-01，监测登记 `/dashboard/monitoring/new` 的返回监测与采样协议链接、连接器事件与爬虫访问的返回报告链接及白标受控预览 `/dashboard/reports/shares/[id]` 的返回链接已透传同品牌 `?brandId=...`；`/dashboard/brands/questions` 校验并消费 `?brandId=...`，非法、重复或无权品牌在流式输出前返回 HTTP `404`。开发环境已实测持久多品牌 `member` 从非默认品牌逐一点击返回链接均保留同一 `brandId`，`outsider` 带品牌 A、非法或重复 `brandId` 访问问题集入口返回 `404`。见 [#217 监测登记与业务反馈 brandId 透传](M1-217-monitoring-feedback-brandid.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

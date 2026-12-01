@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { BrandDao } from "../brands/dao.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope.ts";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { draftContent, maxDraftQuestions, promptCommand, promptScope, type DraftContent, type PromptCursor, type PromptScope } from "./contracts.ts";
@@ -245,10 +246,33 @@ export function promptUnavailable() {
   return { error: "unavailable" as const, traceId };
 }
 
-export async function readQuestionEntry(db: QueryConnection, ownerId: string) {
+export async function readQuestionEntry(db: QueryConnection, ownerId: string, requestedBrandId?: string) {
+  if (requestedBrandId !== undefined) {
+    if (!brandIdSchema.safeParse(requestedBrandId).success) return { kind: "not-found" as const };
+    const scope = await authorizeBrandActor(db, ownerId, requestedBrandId, "read");
+    if (!scope) return { kind: "not-found" as const };
+    return { kind: "active" as const, brandId: scope.brandId };
+  }
   const scope = await workspaceBrand(db, ownerId, undefined, "read");
   if (!scope) return { kind: "no-brand" as const };
   return { kind: "active" as const, brandId: scope.brandId };
+}
+
+const questionEntryPath = "/dashboard/brands/questions";
+
+/** Rejects an explicit but malformed or unauthorized question-entry brandId before the loading boundary streams. */
+export async function questionEntryBrandUnavailable(db: QueryConnection, actorId: string, requestPath: string | null) {
+  if (!requestPath) return false;
+  const url = new URL(requestPath, "http://localhost");
+  if (url.pathname !== questionEntryPath) return false;
+  const brandIds = url.searchParams.getAll("brandId");
+  if (brandIds.length === 0) return false;
+  if (brandIds.length > 1) return true;
+  try {
+    return (await readQuestionEntry(db, actorId, brandIds[0]?.trim() ?? "")).kind === "not-found";
+  } catch {
+    return false;
+  }
 }
 
 export type PromptWorkspace = NonNullable<Awaited<ReturnType<typeof readPromptWorkspace>>>;

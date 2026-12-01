@@ -574,10 +574,13 @@ test("question entry keeps the next action and read recovery before opening a br
   assert.match(page, /relatedEntries/);
   assert.match(page, /messages\.unavailable/);
   assert.match(page, /messages\.reload/);
-  assert.match(page, /const retryHref = "\/dashboard\/brands\/questions"/);
+  assert.match(page, /const entryPath = "\/dashboard\/brands\/questions"/);
+  assert.match(page, /const retryHref = requestedBrandId \? `\$\{entryPath\}\?brandId=\$\{encodeURIComponent\(requestedBrandId\)\}` : entryPath/);
   assert.match(page, /<a href=\{retryHref\}>/);
   assert.match(page, /t\("trace"/);
   assert.match(page, /readQuestionEntry/);
+  assert.match(page, /brandIdSchema/);
+  assert.match(page, /notFound\(\)/);
   assert.match(page, /whitespace-normal/);
   assert.match(page, /border-dashed/);
   assert.match(page, /\[overflow-wrap:anywhere\]/);
@@ -672,4 +675,26 @@ test("brand stores keep the next action, separate areas, and read recovery", () 
   assert.match(loading, /role="status"/);
   assert.match(loading, /aria-label=\{t\("loading"\)\}/);
   assert.match(loading, /t\("loading"\)/);
+});
+
+test("monitoring/new, connector-events, crawler-visits and share preview preserve brandId on adjacent return links", () => {
+  const runPage = read("../../src/features/capabilities/run-page.tsx");
+  const eventPage = read("../../src/features/data-connections/event-page.tsx");
+  const crawlerPage = read("../../src/features/data-connections/crawler-page.tsx");
+  const sharePreviewPage = read("../../src/features/commercial/share-preview-page.tsx");
+
+  assert.match(runPage, /const overviewHref = `\$\{overviewPath\}\$\{brandQuery\}`/);
+  assert.match(runPage, /const protocolsHref = `\/dashboard\/monitoring\/protocols\$\{brandQuery\}`/);
+  assert.match(runPage, /href=\{unavailableOverviewHref\}/);
+  assert.match(runPage, /href=\{overviewHref\}/);
+  assert.match(runPage, /href=\{protocolsHref\}/);
+
+  assert.match(eventPage, /href=\{`\/dashboard\/reports\$\{brandQuery\}`\}/);
+
+  assert.match(crawlerPage, /const brandQuery = requestedBrandId \? `\?brandId=\$\{encodeURIComponent\(requestedBrandId\)\}` : ""/);
+  assert.match(crawlerPage, /href=\{`\/dashboard\/reports\$\{brandQuery\}`\}/);
+
+  assert.match(sharePreviewPage, /const brandQuery = share \? `\?brandId=\$\{encodeURIComponent\(share\.brandId\)\}` : ""/);
+  assert.match(sharePreviewPage, /href=\{`\/dashboard\/reports\/shares\$\{brandQuery\}`\}/);
+  assert.match(sharePreviewPage, /href=\{`\/dashboard\/reports\$\{brandQuery\}`\}/);
 });

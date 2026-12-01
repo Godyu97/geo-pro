@@ -60,6 +60,8 @@ export default async function SharePreviewPage({
         : share.grade
     : "";
 
+  const brandQuery = share ? `?brandId=${encodeURIComponent(share.brandId)}` : "";
+
   return (
     <div className="min-w-0 space-y-6">
       <header className="space-y-3">
@@ -67,10 +69,10 @@ export default async function SharePreviewPage({
         <p className="max-w-2xl text-sm leading-6 text-muted-foreground">{t("previewDescription")}</p>
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline" className={actionClass}>
-            <Link href="/dashboard/reports/shares" prefetch={false}>{t("backShares")}</Link>
+            <Link href={`/dashboard/reports/shares${brandQuery}`} prefetch={false}>{t("backShares")}</Link>
           </Button>
           <Button asChild variant="ghost" className={actionClass}>
-            <Link href="/dashboard/reports" prefetch={false}>{t("backReports")}</Link>
+            <Link href={`/dashboard/reports${brandQuery}`} prefetch={false}>{t("backReports")}</Link>
           </Button>
         </div>
       </header>

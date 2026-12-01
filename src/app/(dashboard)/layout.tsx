@@ -26,6 +26,7 @@ import { dataConnectionsBrandUnavailable } from "@/features/data-connections/bra
 import { entityBrandUnavailable } from "@/features/entity-accuracy/access";
 import { retestBrandUnavailable } from "@/features/formal-retest/workspace";
 import { localPresenceBrandUnavailable } from "@/features/local-presence/brand-access";
+import { questionEntryBrandUnavailable } from "@/features/prompts/service";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslator("common");
@@ -46,6 +47,7 @@ export default async function DashboardLayout({
   if (await assistantBrandUnavailable(connection, user.id, requestPath)
     || await dataConnectionsBrandUnavailable(connection, user.id, requestPath)
     || await localPresenceBrandUnavailable(connection, user.id, requestPath)
+    || await questionEntryBrandUnavailable(connection, user.id, requestPath)
     || await entityBrandUnavailable(user.id, requestPath)
     || await retestBrandUnavailable(user.id, requestPath)
     || await feedbackBrandUnavailable(user.id, requestPath)

@@ -1,15 +1,16 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
+import { brandIdSchema } from "@/features/brands/contracts";
 import { brandMaterialAccess } from "@/features/brands/intake";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { promptUnavailable, readQuestionEntry } from "./service";
 
-const retryHref = "/dashboard/brands/questions";
+const entryPath = "/dashboard/brands/questions";
 const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center";
 const relatedLinkClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 whitespace-normal [overflow-wrap:anywhere] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
@@ -24,8 +25,17 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-export default async function QuestionEntryPage() {
+export default async function QuestionEntryPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+} = {}) {
   const { user } = await requireSession();
+  const params = searchParams ? await searchParams : {};
+  if (Array.isArray(params.brandId)) notFound();
+  const requestedBrandId = typeof params.brandId === "string" ? params.brandId.trim() : undefined;
+  if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
+  const retryHref = requestedBrandId ? `${entryPath}?brandId=${encodeURIComponent(requestedBrandId)}` : entryPath;
   const requestHeaders = await headers();
   const locale = await getLocale();
   const t = await getTranslator("promptSets");
@@ -54,7 +64,7 @@ export default async function QuestionEntryPage() {
     );
   }
 
-  const result = await readQuestionEntry(getConnection(), user.id).catch(promptUnavailable);
+  const result = await readQuestionEntry(getConnection(), user.id, requestedBrandId).catch(promptUnavailable);
   if ("error" in result) {
     return (
       <div className="min-w-0 space-y-6">
@@ -74,6 +84,8 @@ export default async function QuestionEntryPage() {
       </div>
     );
   }
+
+  if (result.kind === "not-found") notFound();
 
   if (result.kind === "no-brand") {
     return (
