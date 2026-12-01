@@ -1211,6 +1211,19 @@ export async function readBriefDetail(
   };
 }
 
+/** Read links for a Brief already authorized by readBriefDetail. */
+export async function listBriefContentVersions(
+  db: QueryConnection,
+  brief: { ownerId: string; brandId: string; id: string },
+  page: number,
+) {
+  const pageSize = 20;
+  const rows = await new ContentDao(db).listContentVersionsForBrief(
+    brief.ownerId, brief.brandId, brief.id, pageSize + 1, (page - 1) * pageSize,
+  );
+  return { versions: rows.slice(0, pageSize), hasNext: rows.length > pageSize };
+}
+
 // ---------------------------------------------------------------------------
 // S-M0-10: review, approval, assets, and single-channel delivery packages
 // ---------------------------------------------------------------------------

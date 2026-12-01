@@ -1,14 +1,16 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { z } from "zod";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
-import { getTranslator } from "@/lib/i18n/server";
+import { formatNumber, statisticsTimeZone } from "@/lib/i18n/format";
+import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { confirmBriefAction, saveBriefAction } from "./actions";
 import { BriefPrimaryPageFocus } from "./brief-primary-page-focus";
-import { listApprovedBriefFacts, readBriefDetail } from "./commands";
+import { listApprovedBriefFacts, listBriefContentVersions, readBriefDetail } from "./commands";
 import type { ContentGapCode } from "./contracts";
 import { FactDraftButton } from "./fact-draft-button";
 
@@ -16,6 +18,7 @@ const actionClass = "h-auto max-w-full whitespace-normal";
 const relatedClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 break-words outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 const fieldClass = "h-10 w-full min-w-0 max-w-full rounded-md border bg-background px-3 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 const areaClass = "w-full min-w-0 max-w-full rounded-md border bg-background px-3 py-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
+const versionsPageSchema = z.string().regex(/^[1-9]\d{0,8}$/).transform(Number).catch(1);
 
 type Translate = Awaited<ReturnType<typeof getTranslator<"content">>>;
 
@@ -73,12 +76,17 @@ function BriefCanvas({
 
 export default async function ContentBriefPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ briefId: string }>;
+  searchParams: Promise<{ draftsPage?: string | string[] }>;
 }) {
   const session = await requireSession();
   const { briefId } = await params;
+  const { draftsPage } = await searchParams;
+  const page = versionsPageSchema.parse(draftsPage);
   const t = await getTranslator("content");
+  const locale = await getLocale();
   const href = `/dashboard/content/briefs/${briefId}`;
   const related = [
     { href: "/dashboard/content", label: t("backToList") },
@@ -109,7 +117,20 @@ export default async function ContentBriefPage({
 
   const { brief, version, gaps, fields, readOnly, readOnlyReason } = detail;
   const canEdit = !readOnly;
-  const approvedFacts = await listApprovedBriefFacts(getConnection(), session.user.id, brief.brandId);
+  const db = getConnection();
+  const [approvedFacts, savedDrafts] = await Promise.all([
+    listApprovedBriefFacts(db, session.user.id, brief.brandId),
+    listBriefContentVersions(db, brief, page).catch(() => {
+      console.error("content-brief-drafts-read-failed", { briefId: brief.id });
+      return null;
+    }),
+  ]);
+  const draftsPageHref = (target: number) => (
+    `${href}?brandId=${encodeURIComponent(brief.brandId)}&draftsPage=${target}#linked-versions`
+  );
+  const draftDate = new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium", timeStyle: "medium", timeZone: statisticsTimeZone,
+  });
   const approvedFactsById = new Map(approvedFacts.map((fact) => [fact.id, fact]));
   const otherFactIds = fields?.factVersionIds.filter((id) => !approvedFactsById.has(id)) ?? [];
   const heading = fields?.titleCandidates.find((item) => item.trim()) || t("briefDetail");
@@ -181,6 +202,59 @@ export default async function ContentBriefPage({
           </ul>
         </section>
       ) : null}
+
+      <section id="linked-versions" aria-labelledby="linked-versions-title" className="min-w-0 scroll-mt-24 space-y-3 rounded-2xl border bg-card p-5">
+        <h2 id="linked-versions-title" className="text-lg font-semibold">{t("linkedVersions")}</h2>
+        {!savedDrafts ? (
+          <div className="space-y-2">
+            <p role="alert" className="text-sm text-muted-foreground">{t("linkedVersionsUnavailable")}</p>
+            <Button asChild variant="outline" className={actionClass}>
+              <a href={draftsPageHref(page)}>{t("reload")}</a>
+            </Button>
+          </div>
+        ) : (
+          <>
+            {savedDrafts.versions.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{t("linkedVersionsEmpty")}</p>
+            ) : (
+              <ul className="space-y-2">
+                {savedDrafts.versions.map((draft) => (
+                  <li key={draft.id} className="min-w-0 space-y-1">
+                    <Link
+                      href={`/dashboard/content/versions/${draft.id}`}
+                      prefetch={false}
+                      aria-describedby={`draft-origin-${draft.id}`}
+                      className={`${relatedClass} [overflow-wrap:anywhere]`}
+                    >
+                      {draft.title}
+                    </Link>
+                    <p id={`draft-origin-${draft.id}`} className="flex flex-wrap gap-x-3 text-sm text-muted-foreground">
+                      <span>
+                        {t(draft.briefVersionId === version?.id ? "currentBriefRevision" : "historicalBriefRevision", {
+                          revision: formatNumber(locale, draft.briefRevision),
+                        })}
+                      </span>
+                      <time dateTime={draft.createdAt}>
+                        {t("draftCreatedAt", { time: draftDate.format(new Date(draft.createdAt)) })}
+                      </time>
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {page > 1 || savedDrafts.hasNext ? (
+              <div className="flex flex-wrap gap-2">
+                {page > 1 ? (
+                  <Link href={draftsPageHref(page - 1)} prefetch={false} className={relatedClass}>{t("previousDraftsPage")}</Link>
+                ) : null}
+                {savedDrafts.hasNext ? (
+                  <Link href={draftsPageHref(page + 1)} prefetch={false} className={relatedClass}>{t("nextDraftsPage")}</Link>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        )}
+      </section>
 
       <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-5">
         <h2 className="text-lg font-semibold">{canEdit ? t("editBrief") : t("briefDetail")}</h2>

@@ -13,6 +13,7 @@ import {
   exportConfirm,
   exportPreflight,
   generateBatch,
+  listBriefContentVersions,
   listBriefs,
   listBriefsForTask,
   pauseBatch,
@@ -447,6 +448,50 @@ for (const kind of ["sqlite", "postgresql"]) {
       ? /SEARCH bv USING INDEX sqlite_autoindex_content_brief_version_1/
       : /Index Scan using content_brief_version_(pkey|brand_idx)/);
     assert.deepEqual(await new ContentDao(db).getPinnedBriefPages(owner, randomUUID(), [oldDraft]), []);
+
+    const dao = new ContentDao(db);
+    const historical = await dao.getContentVersion(owner, oldDraft);
+    const current = await dao.getContentVersion(owner, newDraft);
+    const scope = corrected.brief;
+    const linked = traceQueries(db);
+    const drafts = await listBriefContentVersions(linked.connection, scope, 1);
+    assert.deepEqual(drafts, {
+      versions: [historical, current].map((draft, index) => ({
+        id: draft.id, title: draft.title, createdAt: draft.createdAt,
+        briefVersionId: draft.briefVersionId, briefRevision: index + 1,
+      })).sort((a, b) => b.id.localeCompare(a.id)),
+      hasNext: false,
+    });
+    assert.equal(linked.queries.length, 1);
+    assert.deepEqual((await listBriefContentVersions(db, { ...scope, ownerId: randomUUID() }, 1)).versions, []);
+    assert.deepEqual((await listBriefContentVersions(db, { ...scope, brandId: randomUUID() }, 1)).versions, []);
+
+    const otherBrief = await saveBriefDraft(db, owner, { ...create, operationId: randomUUID() }, clock);
+    // Existing foreign keys permit a mismatched pinned version. It must never appear as a Brief link.
+    await dao.insertContentVersion({ ...current, id: randomUUID(), briefVersionId: otherBrief.versionId });
+    const extraIds = Array.from({ length: 19 }, () => randomUUID());
+    for (const id of extraIds) await dao.insertContentVersion({ ...current, id });
+    const first = traceQueries(db);
+    const second = traceQueries(db);
+    const page1 = await listBriefContentVersions(first.connection, scope, 1);
+    const page2 = await listBriefContentVersions(second.connection, scope, 2);
+    assert.equal(first.queries.length, 1);
+    assert.equal(second.queries.length, 1);
+    assert.equal(page1.hasNext, true);
+    assert.equal(page2.hasNext, false);
+    assert.equal(page1.versions.length, 20);
+    assert.deepEqual([...page1.versions, ...page2.versions].map((row) => row.id),
+      [oldDraft, newDraft, ...extraIds].sort().reverse());
+
+    const draftQuery = first.queries[0];
+    const draftPlan = kind === "sqlite"
+      ? await db.query(`EXPLAIN QUERY PLAN ${draftQuery.sql}`, draftQuery.values)
+      : await db.transaction(async (tx) => {
+        await tx.query("SET LOCAL enable_seqscan = off");
+        return tx.query(`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ${draftQuery.sql}`, draftQuery.values);
+      });
+    assert.match(JSON.stringify(draftPlan), /content_version_brief_idx/);
+    t.diagnostic(JSON.stringify(draftPlan));
   });
 }
 

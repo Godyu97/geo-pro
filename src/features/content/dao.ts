@@ -117,6 +117,10 @@ const versionRow = z.object({
   updatedAt: z.iso.datetime({ precision: 3 }),
 });
 
+const briefContentVersionRow = versionRow.pick({ id: true, title: true, briefVersionId: true, createdAt: true }).extend({
+  briefRevision: briefVersionRow.shape.revision,
+});
+
 const flag = z.union([z.literal(0), z.literal(1)]);
 
 const approvalRow = z.object({
@@ -842,6 +846,20 @@ export class ContentDao {
       [ownerId, brandId, ...(statuses?.length ? statuses : []), limit],
     );
     return rows.map((row) => versionRow.parse(row));
+  }
+
+  async listContentVersionsForBrief(ownerId: string, brandId: string, briefId: string, limit: number, offset: number) {
+    const rows = await this.query(
+      `SELECT v.id, v.title, v.created_at AS "createdAt",
+              v.brief_version_id AS "briefVersionId", bv.revision AS "briefRevision"
+       FROM content_version v
+       JOIN content_brief_version bv
+         ON bv.id = v.brief_version_id AND bv.brief_id = v.brief_id AND bv.brand_id = v.brand_id
+       WHERE v.owner_id = ? AND v.brand_id = ? AND v.brief_id = ?
+       ORDER BY v.created_at DESC, v.id DESC LIMIT ? OFFSET ?`,
+      [ownerId, brandId, briefId, limit, offset],
+    );
+    return rows.map((row) => briefContentVersionRow.parse(row));
   }
 
   async getContentVersionsByIds(ownerId: string, brandId: string, ids: string[]) {

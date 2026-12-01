@@ -118,11 +118,12 @@ test("content batch keeps the next action readable and recoverable", async ({ pa
       expect(saved.ok(), saved.ok() ? "" : await saved.text()).toBeTruthy();
     }
 
-    async function saveBrief(cluster: string) {
+    async function saveBrief(cluster: string, existingBriefId?: string) {
       const response = await context.request.post("/api/content", {
         headers: { Origin: origin },
         data: {
           action: "save-brief-draft", brandId, operationId: randomUUID(), questionCluster: cluster,
+          ...(existingBriefId ? { briefId: existingBriefId } : {}),
           fields: {
             audience: "连锁门店设备负责人", targetGap: "FAQ 缺少可核验说明",
             applicableBoundary: "仅合成验收，不用于真实营销", primaryPage: longPage,
@@ -274,6 +275,36 @@ test("content batch keeps the next action readable and recoverable", async ({ pa
     await expect(stranger.getByText(partialBody.batch.id as string)).toHaveCount(0);
     await expectNoOverflow(stranger);
     await stranger.screenshot({ path: `${shots}/content-batch-hidden-en-375.png`, fullPage: false });
+
+    const briefId = briefs[0];
+    const originalDraft = partialBody.units.find((unit: { briefId: string }) => unit.briefId === briefId);
+    await saveBrief("甲修订", briefId);
+    const revised = await context.request.post("/api/content", {
+      headers: { Origin: origin },
+      data: { action: "generate-batch", brandId, operationId: randomUUID(), briefIds: [briefId] },
+    });
+    expect(revised.ok(), revised.ok() ? "" : await revised.text()).toBeTruthy();
+    const revisedBody = await revised.json();
+    expect(revisedBody.batch.status).toBe("completed");
+    const briefPath = `/dashboard/content/briefs/${briefId}`;
+    for (const [locale, heading, historical, current] of [
+      ["zh-CN", "已保存稿件", "Brief 第 1 版（历史版本）", "Brief 第 2 版（当前版本）"],
+      ["en", "Saved drafts", "Brief revision 1 (historical)", "Brief revision 2 (current)"],
+    ]) {
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      await page.goto(briefPath);
+      await page.reload();
+      const linked = page.getByRole("region", { name: heading });
+      await expect(linked.getByRole("link")).toHaveCount(2);
+      const previous = linked.getByRole("link", { name: "合成批次 甲", exact: true });
+      await expect(previous.locator("..")).toContainText(historical);
+      await expect(previous).toHaveAttribute("href", `/dashboard/content/versions/${originalDraft.contentVersionId}`);
+      const currentDraft = linked.getByRole("link", { name: "合成批次 甲修订", exact: true });
+      await expect(currentDraft.locator("..")).toContainText(current);
+      await expect(currentDraft).toHaveAttribute("href", `/dashboard/content/versions/${revisedBody.units[0].contentVersionId}`);
+      await activateFromKeyboard(page, previous);
+      await expect(page).toHaveURL(`/dashboard/content/versions/${originalDraft.contentVersionId}`);
+    }
   } finally {
     await outsider.close();
     for (const { userId, email } of accounts) {
