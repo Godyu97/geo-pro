@@ -68,6 +68,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，修复采集助手 `CapturePanel` 在当前品牌尚无冻结题集提示处跳转到 `/dashboard/brands/questions` 缺少 `?brandId=...` 的上下文丢失断点，沿用 `/dashboard/brands/questions` 既有 `brandId` 校验与 `404` 隔离规则。开发环境已实测持久多品牌 `member` 打开无冻结题集的非默认品牌 `/dashboard/monitoring/capture?brandId=...`（`zh-CN` / `en` 及 `375px` / `1440px` 视口）并点击「先冻结监测问题」/「Freeze monitoring questions」后直达 `/dashboard/brands/[id]/questions` 且不回落默认品牌，同时复核 `read_only` 只读与 `outsider` `404` 边界。见 [#222 修复采集助手缺冻结题集跳转监测问题时的 brandId 上下文丢失](M2-222-capture-questions-brandid.md)。
 
+2026-12-01，将品牌事实工作台 `src/features/brand-facts/workspace.tsx`（`useDraftId`）与监测问题工作台 `src/features/prompts/workspace.tsx`（`emptyCluster`、`loadProfessional`、`addQuestion`、粘贴行与 `freeze` 提交）中直接调用 `crypto.randomUUID()` 的浏览器端 UUID 生成替换为 `createOperationId()`（`src/lib/operation-id.ts`），并在 `tests/e2e/brand-facts.spec.ts` 与 `tests/e2e/brand-questions.spec.ts` 补齐禁用 `crypto.randomUUID` 的非安全上下文回归。开发环境已在 `http://fedora.local:3000` 实测持久普通用户完成材料粘贴、事实确认、加题与题集冻结及刷新回读，并复核 `read_only` 只读拒绝（HTTP 409 `readOnly`）与 `outsider` 隔离（HTTP 404）。见 [#223 修复品牌事实粘贴与监测题集冻结在开发地址下的操作号生成](M0-223-facts-questions-operation-id.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

@@ -13,6 +13,7 @@ import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
+import { createOperationId } from "@/lib/operation-id";
 import { factCategory, pasteLimit, type FactCommand, type FactFields, type FactPaste } from "./contracts";
 import { cursorValue } from "./params";
 import { emptyFields, factGaps, factStatus, previewPaste, reviewDue } from "./rules";
@@ -57,7 +58,7 @@ function DependencyGroup({ title, empty, rows }: { title: string; empty: string;
 function useDraftId() {
   const previous = useRef<{ content: string; id: string } | null>(null);
   return (content: string) => {
-    if (previous.current?.content !== content) previous.current = { content, id: crypto.randomUUID() };
+    if (previous.current?.content !== content) previous.current = { content, id: createOperationId() };
     return previous.current.id;
   };
 }

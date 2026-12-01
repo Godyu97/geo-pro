@@ -147,6 +147,8 @@ async function capture(page: Page, dir: string | undefined, name: string) {
 test("brand facts keeps visual consistency, double-submit guard, isolation, and read recovery", async ({ page, context, browser }) => {
   test.setTimeout(180_000);
   page.setDefaultTimeout(20_000);
+  // Chrome exposes randomUUID on localhost but omits it at the plain HTTP LAN development origin.
+  await page.addInitScript(() => Object.defineProperty(crypto, "randomUUID", { value: undefined }));
   const screenshotDir = process.env.GEO_BRAND_FACTS_SCREENSHOTS || ".cache/issue-135/brand-facts";
   const ownerEmail = `brand-facts-${randomUUID()}@example.invalid`;
   const outsiderEmail = `brand-facts-other-${randomUUID()}@example.invalid`;

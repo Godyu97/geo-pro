@@ -13,6 +13,7 @@ import { formatNumber } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
+import { createOperationId } from "@/lib/operation-id";
 import { buyingStage, questionSource, questionStatus, questionType, type DraftContent, type PromptQuestion } from "./contracts";
 import { cursorValue } from "./params";
 import {
@@ -37,7 +38,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function emptyCluster() {
-  return { id: crypto.randomUUID(), audience: "", intent: "", primaryPage: "", conversionAction: "" };
+  return { id: createOperationId(), audience: "", intent: "", primaryPage: "", conversionAction: "" };
 }
 
 export function PromptWorkspaceView({ brandId, locale, data, messages }: {
@@ -79,7 +80,7 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
       return {
         clusters,
         questions: rows.map((row) => ({
-          id: crypto.randomUUID(),
+          id: createOperationId(),
           clusterId: clusters[0].id,
           text: row.text,
           source: row.source,
@@ -114,7 +115,7 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
         clusters,
         questions: [...current.questions, {
           ...question,
-          id: crypto.randomUUID(),
+          id: createOperationId(),
           clusterId: clusters[0].id,
           region: question.region ?? data.brand.region,
           language: question.language ?? data.brand.language,
@@ -130,9 +131,9 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
     if (data.readOnly || inFlightRef.current) return;
     const action = (event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null)?.getAttribute("value") === "freeze"
       ? "freeze" : "saveDraft";
-    if (action === "freeze" && !setId.current) setId.current = data.familyId ?? crypto.randomUUID();
+    if (action === "freeze" && !setId.current) setId.current = data.familyId ?? createOperationId();
     const command = action === "freeze"
-      ? { action, id: crypto.randomUUID(), setId: setId.current, revision: revision.current, baseSetId: baseSetId.current, content }
+      ? { action, id: createOperationId(), setId: setId.current, revision: revision.current, baseSetId: baseSetId.current, content }
       : { action, revision: revision.current, baseSetId: baseSetId.current, content };
     inFlightRef.current = true;
     setPendingAction(action);
@@ -445,7 +446,7 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
                   const clusters = current.clusters.length ? current.clusters : [emptyCluster()];
                   const room = activeQuestionLimit(current.questions) - current.questions.filter((question) => question.status !== "inactive").length;
                   const additions = lines.slice(0, Math.max(room, 0)).map((text) => ({
-                    id: crypto.randomUUID(), clusterId: clusters[0].id, text, source: "paste" as const, sourceNote: "line-paste",
+                    id: createOperationId(), clusterId: clusters[0].id, text, source: "paste" as const, sourceNote: "line-paste",
                     type: "discovery" as const, stage: "consider" as const, region: data.brand.region, language: data.brand.language,
                     status: "candidate" as const, acceptSimilar: false, primary: false,
                   }));
