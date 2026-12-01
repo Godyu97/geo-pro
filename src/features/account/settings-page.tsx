@@ -20,7 +20,11 @@ export async function generateMetadata() {
   return { title: t("accountSettings"), robots: { index: false, follow: false } };
 }
 
-export default async function AccountSettingsPage() {
+export default async function AccountSettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { user } = await requireSession();
   const locale = await getLocale();
   const t = await getTranslator("settings");
@@ -85,7 +89,7 @@ export default async function AccountSettingsPage() {
           <section id="pilot-quotas" aria-labelledby="quota-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="quota-heading" className="font-medium">{quota("title")}</h2>
             <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">{quota("loading")}</p>}>
-              <PilotQuotaPanel ownerId={user.id} locale={locale} />
+              <PilotQuotaPanel actorId={user.id} locale={locale} searchParams={searchParams} />
             </Suspense>
           </section>
           <section id="team-access" aria-labelledby="team-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">

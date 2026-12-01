@@ -6,6 +6,9 @@ import { getConnection } from "@/lib/db/connection";
 import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import { getTranslator } from "@/lib/i18n/server";
+import { brandIdSchema } from "../brands/contracts";
+import { workspaceBrand } from "../team-access/brand-scope";
+import { TeamAccessDao } from "../team-access/dao";
 import { quotaKinds } from "./contracts";
 import { emptyLedger, QuotaDao } from "./dao";
 import { grantState } from "./ledger";
@@ -17,9 +20,23 @@ function formatMinorUnits(locale: Locale, amount: number, currency: string) {
   return formatter.format(amount / 10 ** digits);
 }
 
-async function readQuotas(ownerId: string) {
+async function readQuotas(actorId: string, requested: string | string[] | undefined) {
+  const brandId = brandIdSchema.optional().safeParse(requested);
+  if (!brandId.success) return { unavailable: true as const };
+
   try {
-    return { items: await new QuotaDao(getConnection()).ownerSummary(ownerId) };
+    const db = getConnection();
+    const scope = await workspaceBrand(db, actorId, brandId.data, "read");
+    if (!scope) {
+      return brandId.data ? { unavailable: true as const } : { items: [], brand: null };
+    }
+
+    const [items, [label]] = await Promise.all([
+      new QuotaDao(db).brandSummary(scope.brandId),
+      new TeamAccessDao(db).brandLabels([scope.brandId]),
+    ]);
+    if (items.length === 0 || !label) return { unavailable: true as const };
+    return { items, brand: { id: scope.brandId, name: label.name } };
   } catch {
     const traceId = randomUUID();
     console.error("pilot-quota-read-unavailable", { traceId });
@@ -27,8 +44,18 @@ async function readQuotas(ownerId: string) {
   }
 }
 
-export async function PilotQuotaPanel({ ownerId, locale }: { ownerId: string; locale: Locale }) {
-  const [t, result] = await Promise.all([getTranslator("quotas"), readQuotas(ownerId)]);
+export async function PilotQuotaPanel({
+  actorId, locale, searchParams,
+}: {
+  actorId: string;
+  locale: Locale;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { brandId } = await searchParams;
+  const [t, result] = await Promise.all([getTranslator("quotas"), readQuotas(actorId, brandId)]);
+  if (result.unavailable) {
+    return <p role="alert" className="text-sm text-muted-foreground">{t("NOT_FOUND")}</p>;
+  }
   if (!result.items) {
     return (
       <div role="alert" className="space-y-2 text-sm">
@@ -40,9 +67,12 @@ export async function PilotQuotaPanel({ ownerId, locale }: { ownerId: string; lo
   }
 
   const now = new Date().toISOString();
+  const usageHref = result.brand ? `/dashboard/settings/usage?brandId=${result.brand.id}` : "/dashboard/settings/usage";
   return (
     <>
-      {result.items.length === 0 && <p className="text-sm text-muted-foreground">{t("noBrand")}</p>}
+      {result.brand
+        ? <p className="wrap-anywhere text-sm font-medium">{result.brand.name}</p>
+        : <p className="text-sm text-muted-foreground">{t("noBrand")}</p>}
       <div className="grid min-w-0 gap-3 text-sm">
         {quotaKinds.map((kind) => {
           const { grant, ledger } = result.items.find((item) => item.kind === kind) ?? { grant: null, ledger: emptyLedger };
@@ -74,7 +104,7 @@ export async function PilotQuotaPanel({ ownerId, locale }: { ownerId: string; lo
         })}
       </div>
       {result.items.some(({ grant }) => grant) && <p className="text-sm text-muted-foreground">{t("pilotCharge")}</p>}
-      <Link href="/dashboard/settings/usage" prefetch={false} className="inline-block text-sm underline underline-offset-4">{t("openUsage")}</Link>
+      <Link href={usageHref} prefetch={false} className="inline-block text-sm underline underline-offset-4">{t("openUsage")}</Link>
     </>
   );
 }

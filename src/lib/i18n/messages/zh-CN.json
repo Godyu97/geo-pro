@@ -345,7 +345,7 @@
     "SERVICE_UNAVAILABLE": "暂时无法读取或更新试点额度，请稍后重试。",
     "openUsage": "查看额度与费用明细",
     "usageTitle": "额度与费用明细",
-    "usageDescription": "只显示你自己的供应商预计、实际、预留和待核对金额。试点客户应付单独列出。",
+    "usageDescription": "查看所选品牌的供应商预计、实际、预留和待核对金额。试点客户应付单独列出。",
     "supplierEstimate": "供应商预计",
     "supplierActual": "供应商实际",
     "supplierReserved": "供应商预留",

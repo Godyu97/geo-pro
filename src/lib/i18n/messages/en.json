@@ -345,7 +345,7 @@
     "SERVICE_UNAVAILABLE": "Pilot quotas are temporarily unavailable. Try again shortly.",
     "openUsage": "View quota and cost details",
     "usageTitle": "Quota and cost details",
-    "usageDescription": "Only your own supplier estimates, actuals, reservations and pending amounts are shown. The pilot customer payable is listed separately.",
+    "usageDescription": "View supplier estimates, actual costs, reservations and pending amounts for the selected brand. The pilot customer payable is listed separately.",
     "supplierEstimate": "Supplier estimate",
     "supplierActual": "Supplier actual",
     "supplierReserved": "Supplier reserved",

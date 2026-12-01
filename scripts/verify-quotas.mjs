@@ -7,6 +7,7 @@ import { chromium, expect } from "@playwright/test";
 import { initialBrandFields } from "../src/features/brands/contracts.ts";
 import { changeMaintenanceGrant } from "../src/features/maintenance/core.ts";
 import { applyQuotaLedger } from "../src/features/quotas/ledger.ts";
+import { grantBrandMember, promoteBrandMember, revokeBrandGrant } from "../src/features/team-access/commands.ts";
 import { queryWithParameters } from "../src/lib/db/connection.ts";
 import { testDatabase } from "../tests/maintenance/helpers.mjs";
 import { ensureRetentionPolicy } from "../tests/brands/retention-setup.mjs";
@@ -166,6 +167,66 @@ async function verifyBrowser(db, owner, command) {
   return page;
 }
 
+async function verifySharedBrandRead(db, browser, owner, outsider, command) {
+  const reader = await signUp(browser, "Synthetic B10 reader");
+  const { brandId } = command;
+  const scopedSettings = `/dashboard/settings?brandId=${brandId}#pilot-quotas`;
+  const scopedUsage = `/dashboard/settings/usage?brandId=${brandId}`;
+  const outsiderPage = await outsider.context.newPage();
+  try {
+    await outsiderPage.goto(scopedSettings);
+    const denied = outsiderPage.getByRole("region", { name: "试点额度" });
+    await expect(denied.getByRole("alert")).toHaveText("品牌不可用。");
+    await expect(denied.locator("dl, a")).toHaveCount(0);
+    await expect(denied).not.toContainText("Synthetic quota brand");
+
+    const result = await grantBrandMember(db, owner.id, {
+      userId: reader.id, brandId, role: "read_only", expiresAt: null,
+    });
+    assert.ok(result.grant);
+    const page = await reader.context.newPage();
+    await page.goto(settingsPath);
+    const quota = page.getByRole("region", { name: "试点额度" });
+    await expect(quota.getByText("Synthetic quota brand", { exact: true })).toBeVisible();
+    await expect(quota.getByText("当前有效", { exact: true })).toBeVisible();
+    await expect(quota.getByText("CNY 123.45", { exact: true })).toBeVisible();
+    await reject(await change(reader.context, { ...command, actorId: reader.id }), 403, "FORBIDDEN");
+
+    const usage = quota.getByRole("link", { name: "查看额度与费用明细" });
+    await expect(usage).toHaveAttribute("href", scopedUsage);
+    await usage.click();
+    await expect(page).toHaveURL(baseURL + scopedUsage);
+    await expect(page.getByRole("heading", { name: "额度与费用明细" })).toBeVisible();
+    await expect(page.getByText("Synthetic quota brand", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "返回账户设置" }).click();
+    await expect(page).toHaveURL(baseURL + scopedSettings);
+    await expect(quota.getByText("Synthetic quota brand", { exact: true })).toBeVisible();
+
+    await page.goto(`/dashboard/settings?brandId=${brandId}&brandId=${brandId}#pilot-quotas`);
+    await expect(quota.getByRole("alert")).toHaveText("品牌不可用。");
+    await expect(quota.locator("dl, a")).toHaveCount(0);
+
+    assert.ok((await revokeBrandGrant(db, owner.id, result.grant.id)).grant);
+    await page.goto(scopedSettings);
+    await expect(quota.getByRole("alert")).toHaveText("品牌不可用。");
+    await expect(quota.locator("dl, a")).toHaveCount(0);
+    await expect(quota).not.toContainText("Synthetic quota brand");
+
+    const member = await grantBrandMember(db, owner.id, {
+      userId: reader.id, brandId, role: "member", expiresAt: null,
+    });
+    assert.ok(member.grant);
+    const promoted = await promoteBrandMember(db, owner.id, member.grant.id);
+    assert.equal(promoted.grant?.role, "owner");
+    await page.reload();
+    await expect(quota.getByText("Synthetic quota brand", { exact: true })).toBeVisible();
+    await expect(usage).toHaveAttribute("href", scopedUsage);
+    await reject(await change(reader.context, { ...command, actorId: reader.id }), 403, "FORBIDDEN");
+  } finally {
+    await Promise.all([outsiderPage.close(), reader.context.close()]);
+  }
+}
+
 async function verifyIntegration(db, browser) {
   const [owner, maintainer, anonymous] = await Promise.all([
     signUp(browser, "Synthetic B10 owner"), signUp(browser, "Synthetic B10 maintainer"), browser.newContext({ baseURL }),
@@ -211,6 +272,7 @@ async function verifyIntegration(db, browser) {
     const slot = { brandId, kind: "sampling", reservationId: randomUUID() };
     assert.equal(await applyQuotaLedger(db, owner.id, { ...slot, action: "reserve", version: 1, upperMinor: 1000, currency: "CNY" }), "applied");
     assert.equal(await applyQuotaLedger(db, owner.id, { ...slot, action: "start", attemptId: randomUUID(), upperMinor: 900, currency: "CNY" }), "applied");
+    await verifySharedBrandRead(db, browser, owner, maintainer, command);
     const page = await verifyBrowser(db, owner, command);
     const adjust = await change(maintainer.context, {
       ...command, expectedVersion: 1, operationId: randomUUID(), countLimit: 1, reason: "budget-decrease",

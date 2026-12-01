@@ -60,6 +60,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，监测登记 `/dashboard/monitoring/new` 的返回监测与采样协议链接、连接器事件与爬虫访问的返回报告链接及白标受控预览 `/dashboard/reports/shares/[id]` 的返回链接已透传同品牌 `?brandId=...`；`/dashboard/brands/questions` 校验并消费 `?brandId=...`，非法、重复或无权品牌在流式输出前返回 HTTP `404`。开发环境已实测持久多品牌 `member` 从非默认品牌逐一点击返回链接均保留同一 `brandId`，`outsider` 带品牌 A、非法或重复 `brandId` 访问问题集入口返回 `404`。见 [#217 监测登记与业务反馈 brandId 透传](M1-217-monitoring-feedback-brandid.md)。
 
+2026-12-01，账户设置的试点额度按工作区品牌读授权展示，往返用量明细保留同一 `brandId`。开发环境已实测无自建品牌的 `read_only` 账号回读两个授权品牌的采样和生成额度，`member` 可读取指定授权品牌，`outsider` 无法读取组外额度。见 [#218 账户设置的组内品牌额度](M1-218-settings-brand-quotas.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

@@ -20,7 +20,11 @@ const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center";
 const filterActionClass = "h-auto min-h-9 max-w-full whitespace-normal";
 const emptyClass = "min-w-0 rounded-2xl border border-dashed bg-card px-4 py-6 text-sm leading-7 text-muted-foreground";
 const usagePath = "/dashboard/settings/usage";
-const settingsQuotaPath = "/dashboard/settings#pilot-quotas";
+
+function settingsQuotaPath(brandId: string | null | undefined) {
+  const search = brandId ? `?brandId=${encodeURIComponent(brandId)}` : "";
+  return `/dashboard/settings${search}#pilot-quotas`;
+}
 
 function query(filter: Record<string, string | undefined>) {
   const params = new URLSearchParams();
@@ -92,7 +96,7 @@ export default async function MonitoringUsagePage({
               <a href={retryHref}>{t("retry")}</a>
             </Button>
             <Button asChild variant="outline" className={actionClass}>
-              <Link href={settingsQuotaPath} prefetch={false}>{t("backSettings")}</Link>
+              <Link href={settingsQuotaPath(brandId)} prefetch={false}>{t("backSettings")}</Link>
             </Button>
           </div>
           <p className="break-all text-xs text-muted-foreground">{t("trace", { id: result.traceId })}</p>
@@ -102,6 +106,7 @@ export default async function MonitoringUsagePage({
   }
 
   const filter = parsed.success ? parsed.data : {};
+  const settingsHref = settingsQuotaPath(result.brandId);
   const current = { brandId: filter.brandId, kind: filter.kind, state: filter.state, currency: filter.currency };
   const clearHref = query({ brandId: filter.brandId });
   const hasFilters = Boolean(filter.kind || filter.state || filter.currency);
@@ -163,7 +168,7 @@ export default async function MonitoringUsagePage({
         <div className="flex flex-wrap gap-2">
           {!sampling.grant ? (
             <Button asChild className={actionClass}>
-              <Link href={settingsQuotaPath} prefetch={false}>{t("backSettings")}</Link>
+              <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
             </Button>
           ) : grantStatus === "active" && remaining === 0 && canWrite ? (
             <>
@@ -171,7 +176,7 @@ export default async function MonitoringUsagePage({
                 <Link href={adjustHref} prefetch={false}>{t("adjustScope")}</Link>
               </Button>
               <Button asChild variant="outline" className={actionClass}>
-                <Link href={settingsQuotaPath} prefetch={false}>{t("backSettings")}</Link>
+                <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
               </Button>
             </>
           ) : result.items.length > 0 ? (
@@ -180,12 +185,12 @@ export default async function MonitoringUsagePage({
                 <a href="#usage-ledger">{t("viewLedger")}</a>
               </Button>
               <Button asChild variant="outline" className={actionClass}>
-                <Link href={settingsQuotaPath} prefetch={false}>{t("backSettings")}</Link>
+                <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
               </Button>
             </>
           ) : (
             <Button asChild className={actionClass}>
-              <Link href={settingsQuotaPath} prefetch={false}>{t("backSettings")}</Link>
+              <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
             </Button>
           )}
         </div>
