@@ -551,8 +551,9 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
   const action = readinessAction(snapshot, readiness);
   const canPreviewScope = canPreviewMonitoringScope(snapshot, readiness);
   const monitoring = await getTranslator("monitoring");
-  const factsTitle = getMessages(locale).brandFacts.title;
-  const questionsTitle = getMessages(locale).promptSets.title;
+  const allMessages = getMessages(locale);
+  const factsTitle = allMessages.brandFacts.title;
+  const questionsTitle = allMessages.promptSets.title;
   const primary = action.kind === "current" ? (
     <Button asChild className={brandActionClass}>
       <Link href={href} prefetch={false}>{t("currentVersion")}</Link>
@@ -572,12 +573,17 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
   ) : action.kind === "retry" ? (
     <CapabilityRetryButton label={monitoring("retry")} />
   ) : null;
+  const brandQuery = `brandId=${encodeURIComponent(id)}`;
   const related = [
     { href: "/dashboard/brands", label: t("allBrands") },
     ...(!snapshot ? [
       { href: href + "/facts", label: factsTitle },
       { href: href + "/questions", label: questionsTitle },
-      { href: `/dashboard/content/media-reviews?brandId=${encodeURIComponent(id)}`, label: getMessages(locale).content.mediaReviewsLink },
+      { href: `/dashboard/monitoring/overview?${brandQuery}`, label: allMessages.evidenceOverview.title },
+      { href: `/dashboard/content?${brandQuery}`, label: allMessages.content.title },
+      { href: `/dashboard/reports?${brandQuery}`, label: allMessages.reports.title },
+      { href: `/dashboard/assistant?${brandQuery}`, label: allMessages.assistant.title },
+      { href: `/dashboard/content/media-reviews?${brandQuery}`, label: allMessages.content.mediaReviewsLink },
     ] : []),
     ...brandResourceLinks(t, snapshot ? undefined : id),
   ];

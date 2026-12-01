@@ -1465,6 +1465,7 @@
     "openProtocols": "查看采样协议",
     "openExplorations": "查看诊断实验",
     "openDemo": "打开演示空间",
+    "openAssistant": "打开每周行动草案",
     "priorityUrgent": "紧急",
     "priorityNormal": "普通",
     "statusTodo": "待处理",

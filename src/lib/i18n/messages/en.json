@@ -1465,6 +1465,7 @@
     "openProtocols": "View sampling protocols",
     "openExplorations": "View diagnostic explorations",
     "openDemo": "Open demo space",
+    "openAssistant": "Open weekly action draft",
     "priorityUrgent": "Urgent",
     "priorityNormal": "Normal",
     "statusTodo": "To do",

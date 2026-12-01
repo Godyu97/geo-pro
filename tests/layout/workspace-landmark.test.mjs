@@ -742,3 +742,15 @@ test("assisted capture panel preserves brandId when linking to monitoring questi
   assert.match(panel, /href=\{`\/dashboard\/brands\/questions\?brandId=\$\{encodeURIComponent\(brandId\)\}`\}/);
   assert.doesNotMatch(panel, /href="\/dashboard\/brands\/questions"/);
 });
+
+test("brand details and evidence overview preserve brandId across assistant and main-chain related entries", () => {
+  const brands = read("../../src/features/brands/pages.tsx");
+  const detail = brands.slice(brands.indexOf("export async function BrandDetailsPage"), brands.indexOf("export async function BrandDeletionPage"));
+  assert.match(detail, /\/dashboard\/monitoring\/overview\?\$\{brandQuery\}/);
+  assert.match(detail, /\/dashboard\/content\?\$\{brandQuery\}/);
+  assert.match(detail, /\/dashboard\/reports\?\$\{brandQuery\}/);
+  assert.match(detail, /\/dashboard\/assistant\?\$\{brandQuery\}/);
+
+  const overview = read("../../src/features/evidence/overview-page.tsx");
+  assert.match(overview, /\/dashboard\/assistant\$\{brandQuery\}/);
+});

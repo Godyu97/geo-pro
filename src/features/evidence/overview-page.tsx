@@ -70,6 +70,7 @@ function relatedLinks(
     { href: `/dashboard/monitoring/protocols${explicitBrandQuery}`, label: t("openProtocols") },
     { href: `/dashboard/monitoring/explorations${brandQuery}`, label: t("openExplorations") },
     { href: `/dashboard/monitoring/demo${brandQuery}`, label: t("openDemo") },
+    { href: `/dashboard/assistant${brandQuery}`, label: t("openAssistant") },
   ] as const;
 }
 
