@@ -15,6 +15,9 @@ const copy = {
     ready: "补证已齐。确认后才能按已记录事实生成待审草稿。",
     confirmed: "Brief 已确认。可以按仍有效的事实生成待审草稿。",
     fill: "补齐受众",
+    fillPage: "补齐主页面",
+    missingPage: "缺少主页面",
+    save: "保存草稿",
     confirm: "确认 Brief",
     generate: "生成草稿",
     related: "相关入口",
@@ -29,6 +32,9 @@ const copy = {
     ready: "The evidence gaps are filled. Confirm the brief before a draft is generated from the recorded facts.",
     confirmed: "This brief is confirmed. You can generate a draft that still needs review from facts that remain approved.",
     fill: "Fill in the audience",
+    fillPage: "Fill in the primary page",
+    missingPage: "The primary page is missing",
+    save: "Save draft",
     confirm: "Confirm brief",
     generate: "Generate draft",
     related: "Related entries",
@@ -93,7 +99,7 @@ test("content brief keeps the next action readable and recoverable", async ({ pa
     expect(savedBrand.ok(), savedBrand.status() === 200 ? "" : await savedBrand.text()).toBeTruthy();
     const brandId = (await savedBrand.json()).id as string;
     const factVersionId = randomUUID();
-    async function saveBrief(audience: string) {
+    async function saveBrief(audience: string, primaryPage = longPage) {
       const response = await context.request.post("/api/content", {
         headers: { Origin: origin },
         data: {
@@ -105,7 +111,7 @@ test("content brief keeps the next action readable and recoverable", async ({ pa
             audience,
             targetGap: "FAQ 缺少可核验说明",
             applicableBoundary: "仅合成验收，不用于真实营销",
-            primaryPage: longPage,
+            primaryPage,
             conversionAction: "阅读合成说明",
             templateKind: "fact_faq",
             titleCandidates: [title],
@@ -119,6 +125,7 @@ test("content brief keeps the next action readable and recoverable", async ({ pa
     }
     const gapHref = `/dashboard/content/briefs/${await saveBrief("")}`;
     const readyHref = `/dashboard/content/briefs/${await saveBrief("连锁门店设备负责人")}`;
+    const missingPageHref = `/dashboard/content/briefs/${await saveBrief("连锁门店设备负责人", "n/a")}`;
 
     for (const locale of ["zh-CN", "en"] as const) {
       const current = copy[locale];
@@ -168,6 +175,21 @@ test("content brief keeps the next action readable and recoverable", async ({ pa
     const audience = page.locator("#brief-audience");
     await activateFromKeyboard(page, page.getByRole("main").getByRole("link", { name: copy["zh-CN"].fill, exact: true }));
     await expect(audience).toBeFocused();
+
+    await page.goto(missingPageHref);
+    const primaryPage = page.locator("#brief-primary-page");
+    await expect(primaryPage).toHaveValue("");
+    await expect(primaryPage).toHaveAccessibleDescription(copy["zh-CN"].missingPage);
+    await activateFromKeyboard(page, page.getByRole("link", { name: copy["zh-CN"].fillPage, exact: true }));
+    await expect(primaryPage).toBeFocused();
+    await expect(page.getByRole("button", { name: copy["zh-CN"].confirm, exact: true })).toHaveCount(0);
+    await primaryPage.fill(longPage);
+    await page.getByRole("button", { name: copy["zh-CN"].save, exact: true }).click();
+    await expect(page.getByRole("button", { name: copy["zh-CN"].confirm, exact: true })).toBeVisible();
+    await page.reload();
+    await expect(primaryPage).toHaveValue(longPage);
+    await page.getByRole("button", { name: copy["zh-CN"].confirm, exact: true }).click();
+    await expect(page.getByText(copy["zh-CN"].confirmed, { exact: true })).toBeVisible();
 
     await page.goto(readyHref);
     await page.evaluate(() => window.scrollTo(0, 0));

@@ -11,12 +11,17 @@ import type {
 
 export type BriefGap = { code: ContentGapCode };
 
+export function normalizeBriefPrimaryPage(page: string): string {
+  const trimmed = page.trim();
+  return !trimmed || trimmed.toLowerCase() === "n/a" ? "" : page;
+}
+
 export function contentBriefGaps(fields: BriefDraftFields): BriefGap[] {
   const gaps: BriefGap[] = [];
   if (!fields.audience.trim()) gaps.push({ code: "audienceMissing" });
   if (!fields.targetGap.trim()) gaps.push({ code: "targetGapMissing" });
   if (!fields.applicableBoundary.trim()) gaps.push({ code: "boundaryMissing" });
-  if (!fields.primaryPage.trim()) gaps.push({ code: "primaryPageMissing" });
+  if (!normalizeBriefPrimaryPage(fields.primaryPage)) gaps.push({ code: "primaryPageMissing" });
   if (!fields.conversionAction.trim()) gaps.push({ code: "conversionActionMissing" });
   if (!fields.templateKind) gaps.push({ code: "templateMissing" });
   if (fields.titleCandidates.length === 0 || fields.titleCandidates.every((item) => !item.trim())) {
@@ -184,7 +189,7 @@ export function coverageFromCluster(parts: {
 }
 
 export function normalizePlanPageUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
+  const trimmed = normalizeBriefPrimaryPage(rawUrl).trim();
   if (!trimmed) return "";
   try {
     const url = new URL(trimmed);
@@ -493,7 +498,7 @@ export function buildClusterPlanViews(input: {
         briefId: brief.id,
         title: brief.title,
         status: brief.status,
-        primaryPage: brief.primaryPage.trim(),
+        primaryPage: normalizeBriefPrimaryPage(brief.primaryPage).trim(),
         normalizedPrimaryPage,
         gaps: brief.gaps,
         targetsExisting,

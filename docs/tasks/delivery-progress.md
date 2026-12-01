@@ -88,6 +88,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，在 `ImageAssetsPage`（`src/features/asset-reuse/image-assets-page.tsx`）通过 `listImageAssetContentVersions` / `listBrandContentVersions`（`image-asset-commands.ts`、`image-asset-dao.ts`）按品牌作用域加载当前已授权品牌的内容稿件版本列表（标题、目标渠道与状态），将 `AssetCard` 中手工输入 36 位 `contentVersionId` UUID 的文本框改为按品牌稿件选择的选择控件，并在无可用稿件时引导前往 `/dashboard/content?brandId=…`；沿用 `registerImageAssetUse` 写权限、跨品牌隔离与只读/撤销隐藏表单边界，补齐中英文文案、`tests/asset-reuse/` 双方言索引计划与授权测试及 `tests/e2e/image-assets.spec.ts` 端到端断言。开发环境 Chrome 使用持久 `member`（`dev-member@geopro.test`）从 `/dashboard/content?brandId=674a4755-73c4-4784-94d6-1d2f129bbfcd` 进入图片素材页，对已有素材 `456d12d5`（`geopro-member-207-1796033818338.png`）在中英文与 375px 视口核对下拉仅包含当前品牌 7 篇稿件（不含跨品牌 `94d5e420`），按标题选择「GeoPro 图片交付使用权说明（开发验收） · primary_page · 已批准」（`c1b4b21f-a483-45cb-8bb5-4117c0d23f2b`）提交关联并在刷新后于「内容版本引用」回读，跨品牌引用写接口返回 404，`read_only` 不显示关联表单，`outsider` 拒绝且零泄露。见 [#236 在图片素材台账关联稿件时按当前品牌稿件列表选择而非手填 ID](https://github.com/Godyu97/geo-pro/issues/236)。
 
+2026-12-01，从优化任务创建 Brief 时将主页面占位值 `n/a` 按缺页处理，保留品牌、任务和问题簇关联。旧 Brief 回读时提示「缺少主页面」，可从页首聚焦补填字段。缺页的 Brief 无法确认，也不会进入批次候选。开发 Chrome 使用持久品牌负责人从任务 `39ffad8c…` 进入品牌 `674a4755…` 的新建表单，并刷新回读已有 Brief `cb7c7b49…`。中英文和 375、768、1440 像素均通过。直接确认返回 HTTP 422 `EVIDENCE_REQUIRED` / `primaryPageMissing`，历史稿件 `5ab62b87…` 可重新打开。补填真实格式的 URL 和待发布页面计划后保存、回读并确认，已在隔离回归覆盖。本轮验收止于 Brief。见 [#239 从优化任务确认 Brief 前识别缺失的主页面](https://github.com/Godyu97/geo-pro/issues/239)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

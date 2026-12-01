@@ -15,7 +15,7 @@ import { BatchBriefPicker } from "./batch-brief-picker";
 import { ImageExportBlockers } from "./image-export-blockers";
 import { listApprovedBriefFacts, listBriefs, listContentVersions, readExportJob, type ContentVersionFilter } from "./commands";
 import { batchUiError, exportUiError, type ContentGapCode, type ExportUiError } from "./contracts";
-import { briefDisplayTitle, MAX_BATCH_BRIEFS, type ClusterPlanView, type PageEvidenceBasis } from "./rules";
+import { briefDisplayTitle, MAX_BATCH_BRIEFS, normalizeBriefPrimaryPage, type ClusterPlanView, type PageEvidenceBasis } from "./rules";
 
 const emptyClass = "rounded-2xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground";
 const itemClass = "min-w-0 rounded-2xl border bg-card px-4 py-4 text-sm";
@@ -429,7 +429,7 @@ export default async function ContentListPage({
   ] as const;
 
   const confirmedBriefs = listed.briefs
-    .filter((item) => item.brief.status === "confirmed")
+    .filter(({ brief, gaps }) => brief.status === "confirmed" && !gaps.some((gap) => gap.code === "primaryPageMissing"))
     .map((item) => ({
       id: item.brief.id,
       title: briefDisplayTitle(item.brief.id, item.version),
@@ -445,7 +445,9 @@ export default async function ContentListPage({
   const related = relatedLinks(t, brandId);
   const operationId = typeof params.op === "string" ? params.op : "";
   const prefillCluster = typeof params.cluster === "string" ? params.cluster : "";
-  const prefillPrimaryPage = typeof params.primaryPage === "string" ? params.primaryPage : "";
+  const prefillPrimaryPage = typeof params.primaryPage === "string"
+    ? normalizeBriefPrimaryPage(params.primaryPage)
+    : "";
   const prefillTaskId = typeof params.taskId === "string" ? params.taskId : "";
   const batchError = batchUiError(params.batchError);
   const exportError = exportUiError(params.exportError);
@@ -583,7 +585,7 @@ export default async function ContentListPage({
                       {briefDisplayTitle(brief.id, version)}
                     </Link>
                     <p className="mt-2 break-all text-xs leading-5 text-muted-foreground">
-                      {version?.primaryPage ?? "—"}
+                      {normalizeBriefPrimaryPage(version?.primaryPage ?? "") || "—"}
                       {" · "}
                       {t("gapCount", { count: formatNumber(locale, gaps.length) })}
                     </p>

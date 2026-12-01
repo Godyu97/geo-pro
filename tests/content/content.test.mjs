@@ -174,11 +174,14 @@ for (const kind of ["sqlite", "postgresql"]) {
       brandId: brand,
       operationId: randomUUID(),
       questionCluster: "cluster-gap",
-      fields: completeFields([], { applicableBoundary: "", factVersionIds: [] }),
+      fields: completeFields([], { applicableBoundary: "", factVersionIds: [], primaryPage: " N/A " }),
     }, clock);
     assert.equal(incomplete.error, undefined);
     assert.ok(incomplete.gaps.some((gap) => gap.code === "boundaryMissing"));
     assert.ok(incomplete.gaps.some((gap) => gap.code === "sourceMissing"));
+    assert.ok(incomplete.gaps.some((gap) => gap.code === "primaryPageMissing"));
+    const savedIncomplete = await readBriefDetail(db, owner, incomplete.briefId);
+    assert.equal(savedIncomplete.version.primaryPage, "");
 
     const confirmGap = await confirmBrief(db, owner, {
       action: "confirm-brief",
@@ -187,7 +190,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       operationId: randomUUID(),
     }, clock);
     assert.equal(confirmGap.error, "EVIDENCE_REQUIRED");
-    assert.ok(confirmGap.gaps.length > 0);
+    assert.ok(confirmGap.gaps.some((gap) => gap.code === "primaryPageMissing"));
 
     const genGap = await generateBatch(db, owner, {
       action: "generate-batch",
@@ -336,6 +339,50 @@ for (const kind of ["sqlite", "postgresql"]) {
       (await readContentVersion(db, outsider, successSnapshots[0].contentVersionId)).error,
       "NOT_FOUND",
     );
+  });
+
+  test(`${kind}: a confirmed legacy Brief with no primary page requires a new confirmation`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const owner = await account(db);
+    const brandId = randomUUID();
+    const brands = new BrandDao(db);
+    await brands.insertBrand(owner, brandId, time);
+    await brands.insertVersion(brandId, 1, fields, time);
+
+    const primaryPage = "待发布：官网巡检指南";
+    const create = {
+      action: "save-brief-draft",
+      brandId,
+      operationId: randomUUID(),
+      questionCluster: "巡检",
+      fields: completeFields([randomUUID()], { primaryPage }),
+    };
+    const { briefId, versionId, planId } = await saveBriefDraft(db, owner, create, clock);
+    const confirm = { action: "confirm-brief", brandId, briefId, operationId: randomUUID() };
+    assert.equal((await confirmBrief(db, owner, confirm, clock)).status, "confirmed");
+    await queryWithParameters(db, "UPDATE content_brief_version SET primary_page = ? WHERE id = ?", ["n/a", versionId]);
+
+    const reopened = await readBriefDetail(db, owner, briefId);
+    assert.equal(reopened.version.primaryPage, "n/a");
+    assert.equal(reopened.fields.primaryPage, "");
+    assert.deepEqual(reopened.gaps, [{ code: "primaryPageMissing" }]);
+    const { clusterPlan } = await readPlan(db, owner, brandId, planId);
+    assert.equal(clusterPlan.gaps[0].primaryPage, "");
+    assert.ok(clusterPlan.plannedPages.every((page) => page.url !== "n/a"));
+    const missingPage = { error: "EVIDENCE_REQUIRED", gaps: [{ code: "primaryPageMissing" }] };
+    assert.deepEqual(await confirmBrief(db, owner, confirm, clock), missingPage);
+    assert.deepEqual(await generateBatch(db, owner, {
+      action: "generate-batch", brandId, operationId: randomUUID(), briefIds: [briefId],
+    }, clock), missingPage);
+
+    const saved = await saveBriefDraft(db, owner, { ...create, briefId, operationId: randomUUID() }, clock);
+    assert.deepEqual(saved.gaps, []);
+    assert.equal((await confirmBrief(db, owner, { ...confirm, operationId: randomUUID() }, clock)).status, "confirmed");
+    const corrected = await readBriefDetail(db, owner, briefId);
+    assert.equal(corrected.fields.primaryPage, primaryPage);
+    assert.equal(corrected.version.revision, 2);
   });
 }
 

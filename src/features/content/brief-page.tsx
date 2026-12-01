@@ -121,7 +121,9 @@ export default async function ContentBriefPage({
         : brief.status === "confirmed"
           ? t("briefTaskConfirmed")
           : t("briefTaskReady");
-  const firstGap = gaps[0] ? gapFields[gaps[0].code] : null;
+  const primaryPageMissing = gaps.some((gap) => gap.code === "primaryPageMissing");
+  const nextGapCode = primaryPageMissing ? "primaryPageMissing" : gaps[0]?.code;
+  const nextGap = nextGapCode ? gapFields[nextGapCode] : null;
   const backHref = `/dashboard/content?brandId=${encodeURIComponent(brief.brandId)}`;
   const links = [
     { href: backHref, label: t("backToList") },
@@ -142,9 +144,9 @@ export default async function ContentBriefPage({
           <Badge variant="secondary">{brief.status}</Badge>
         </div>
       )}
-      primary={!canEdit ? null : firstGap ? (
+      primary={!canEdit ? null : nextGap ? (
         <Button asChild className={actionClass}>
-          <a href={`#${firstGap.field}`}>{t(firstGap.action)}</a>
+          <a href={`#${nextGap.field}`}>{t(nextGap.action)}</a>
         </Button>
       ) : brief.status !== "confirmed" ? (
         <form action={confirmBriefAction}>
@@ -170,7 +172,11 @@ export default async function ContentBriefPage({
         <section className="min-w-0 rounded-2xl border border-dashed bg-card px-4 py-4 text-sm">
           <p className="font-medium">{t("gapsTitle")}</p>
           <ul className="mt-2 list-disc space-y-1 pl-5 break-words text-muted-foreground">
-            {gaps.map((gap) => <li key={gap.code}>{t(gapFields[gap.code].text)}</li>)}
+            {gaps.map((gap) => (
+              <li key={gap.code} id={gap.code === "primaryPageMissing" ? "brief-primary-page-gap" : undefined}>
+                {t(gapFields[gap.code].text)}
+              </li>
+            ))}
           </ul>
         </section>
       ) : null}
@@ -198,7 +204,14 @@ export default async function ContentBriefPage({
             </label>
             <label className="block min-w-0 text-sm break-words" htmlFor="brief-primary-page">
               <span className="mb-1 block text-muted-foreground">{t("primaryPage")}</span>
-              <input id="brief-primary-page" name="primaryPage" defaultValue={fields?.primaryPage ?? ""} className={`${fieldClass} scroll-mt-28`} />
+              <input
+                id="brief-primary-page"
+                name="primaryPage"
+                defaultValue={fields?.primaryPage ?? ""}
+                aria-invalid={primaryPageMissing || undefined}
+                aria-describedby={primaryPageMissing ? "brief-primary-page-gap" : undefined}
+                className={`${fieldClass} scroll-mt-28`}
+              />
             </label>
             <label className="block min-w-0 text-sm break-words" htmlFor="brief-conversion">
               <span className="mb-1 block text-muted-foreground">{t("conversionAction")}</span>

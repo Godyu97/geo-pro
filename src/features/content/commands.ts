@@ -96,6 +96,7 @@ import {
   coverageFromCluster,
   deriveBatchStatus,
   fillDraftFromTemplate,
+  normalizeBriefPrimaryPage,
   type BriefGap,
 } from "./rules.ts";
 import {
@@ -134,7 +135,7 @@ function parseFields(version: BriefVersionRow): BriefDraftFields {
     audience: version.audience,
     targetGap: version.targetGap,
     applicableBoundary: version.applicableBoundary,
-    primaryPage: version.primaryPage,
+    primaryPage: normalizeBriefPrimaryPage(version.primaryPage),
     conversionAction: version.conversionAction,
     templateKind: version.templateKind,
     titleCandidates: JSON.parse(version.titleCandidatesJson) as string[],
@@ -160,7 +161,7 @@ function versionFromFields(
     audience: fields.audience,
     targetGap: fields.targetGap,
     applicableBoundary: fields.applicableBoundary,
-    primaryPage: fields.primaryPage,
+    primaryPage: normalizeBriefPrimaryPage(fields.primaryPage),
     conversionAction: fields.conversionAction,
     templateKind: fields.templateKind,
     titleCandidatesJson: JSON.stringify(fields.titleCandidates),
@@ -1184,12 +1185,13 @@ export async function readBriefDetail(
   const brief = await dao.getBriefByIdForOwner(ownerId, briefId);
   if (!brief) return denied("NOT_FOUND");
   const version = await dao.latestBriefVersion(brief.id);
+  const fields = version ? parseFields(version) : null;
   const readOnlyReason = resolveReadOnlyReason(scope.role, brand.status);
   return {
     brief,
     version,
-    gaps: version ? contentBriefGaps(parseFields(version)) : [],
-    fields: version ? parseFields(version) : null,
+    gaps: fields ? contentBriefGaps(fields) : [],
+    fields,
     readOnly: readOnlyReason !== null,
     readOnlyReason,
   };
