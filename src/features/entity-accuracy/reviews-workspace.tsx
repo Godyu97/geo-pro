@@ -8,12 +8,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { loginPath } from "@/lib/auth/return-to";
+import { formatDateTime } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
 import type { EntityReviewBoard } from "./commands";
-import type { BrandFactClaimView, ClaimJudgment } from "./claims";
+import { excerptText, type BrandFactClaimView, type ClaimJudgment } from "./claims";
 import { claimExtractErrors, entityReviewErrors, type ClaimExtractError, type EntityReviewError } from "./contracts";
+import type { EntityReviewSampleOption } from "./dao";
 
 type Copy = Messages["entityReviews"];
 type FactState = "active" | "expired" | "conflict";
@@ -26,13 +28,36 @@ const wrapBadgeClass = "h-auto max-w-full whitespace-normal rounded-xl px-3 py-1
 const checkboxClass = "mt-0.5 size-4 shrink-0 rounded border border-input accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 const emptySurfaceClass = "rounded-xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground";
 
-function Field({ label, htmlFor, children }: { label: string; htmlFor: string; children: ReactNode }) {
+function Field({
+  label,
+  htmlFor,
+  className,
+  children,
+}: {
+  label: string;
+  htmlFor: string;
+  className?: string;
+  children: ReactNode;
+}) {
   return (
-    <div className="flex min-w-0 flex-col gap-2">
+    <div className={`flex min-w-0 flex-col gap-2 ${className ?? ""}`}>
       <Label htmlFor={htmlFor}>{label}</Label>
       {children}
     </div>
   );
+}
+
+function sampleKey(observationId: string, analysisVersionId: string) {
+  return `${observationId}:${analysisVersionId}`;
+}
+
+function trackLabel(messages: Copy, sourceMode: EntityReviewSampleOption["sourceMode"]) {
+  return sourceMode === "model_api" ? messages.trackModelApi : messages.trackConsumerUi;
+}
+
+function formatCapturedAt(locale: Locale, value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : formatDateTime(locale, date);
 }
 
 function isKnownError(code: string): code is EntityReviewError {
@@ -77,6 +102,7 @@ export function ReviewsWorkspace({
   locale,
   initialBoard,
   initialClaims,
+  initialSamples,
   messages,
   initialError,
 }: {
@@ -85,6 +111,7 @@ export function ReviewsWorkspace({
   locale: Locale;
   initialBoard: EntityReviewBoard;
   initialClaims: BrandFactClaimView[];
+  initialSamples: EntityReviewSampleOption[];
   messages: Copy;
   initialError: EntityReviewError | null;
 }) {
@@ -109,6 +136,34 @@ export function ReviewsWorkspace({
   const extractRef = useRef(false);
   const idPrefix = useId();
   const currentPath = `/dashboard/brands/${brandId}/entity-reviews`;
+  const matchedSample = initialSamples.find(
+    (sample) => sample.observationId === observationId.trim() && sample.analysisVersionId === analysisVersionId.trim(),
+  ) ?? null;
+  const selectedSampleValue = matchedSample
+    ? sampleKey(matchedSample.observationId, matchedSample.analysisVersionId)
+    : "";
+
+  function selectSavedSample(value: string) {
+    if (!value) {
+      setObservationId("");
+      setAnalysisVersionId("");
+      setConfirmLocked(false);
+      setNotice(null);
+      return;
+    }
+    const sample = initialSamples.find((item) => sampleKey(item.observationId, item.analysisVersionId) === value);
+    if (!sample) return;
+    const matchingClaim = claims.find(
+      (claim) => claim.observationId === sample.observationId && claim.analysisVersionId === sample.analysisVersionId,
+    );
+    setObservationId(sample.observationId);
+    setAnalysisVersionId(sample.analysisVersionId);
+    setFact(matchingClaim ? matchingClaim.reviewFact : "active");
+    setReviewed(true);
+    setConfirmed(false);
+    setConfirmLocked(!(matchingClaim?.confirmable ?? false));
+    setNotice({ kind: "status", text: messages.prefilled });
+  }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -382,6 +437,46 @@ export function ReviewsWorkspace({
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSubmit} className="grid min-w-0 gap-4 sm:grid-cols-2">
+                {initialSamples.length > 0 ? (
+                  <Field label={messages.savedAnswerLabel} htmlFor={`${idPrefix}-saved-sample`} className="sm:col-span-2">
+                    <div className="min-w-0 space-y-2">
+                      <select
+                        id={`${idPrefix}-saved-sample`}
+                        name="savedSample"
+                        value={selectedSampleValue}
+                        onChange={(event) => selectSavedSample(event.target.value)}
+                        className={`${controlClass} max-w-full truncate`}
+                      >
+                        <option value="">{messages.savedAnswerPlaceholder}</option>
+                        {initialSamples.map((sample) => (
+                          <option
+                            key={sampleKey(sample.observationId, sample.analysisVersionId)}
+                            value={sampleKey(sample.observationId, sample.analysisVersionId)}
+                          >
+                            {t("savedAnswerOption", {
+                              track: trackLabel(messages, sample.sourceMode),
+                              capturedAt: formatCapturedAt(locale, sample.capturedAt),
+                              version: String(sample.analysisVersion),
+                              question: excerptText(sample.questionText, 64),
+                            })}
+                          </option>
+                        ))}
+                      </select>
+                      {matchedSample ? (
+                        <p className="text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+                          {t("savedAnswerSummary", {
+                            question: matchedSample.questionText,
+                            track: trackLabel(messages, matchedSample.sourceMode),
+                            capturedAt: formatCapturedAt(locale, matchedSample.capturedAt),
+                            version: String(matchedSample.analysisVersion),
+                          })}
+                        </p>
+                      ) : null}
+                    </div>
+                  </Field>
+                ) : (
+                  <p className="text-sm leading-6 text-muted-foreground sm:col-span-2">{messages.savedAnswerEmpty}</p>
+                )}
                 <Field label={messages.observationId} htmlFor={`${idPrefix}-observation`}>
                   <Input
                     id={`${idPrefix}-observation`}
@@ -457,7 +552,7 @@ export function ReviewsWorkspace({
                     />
                     <span>{messages.reviewed}</span>
                   </Label>
-                  <Label className="flex cursor-pointer items-center gap-2 font-normal">
+                  <Label className={`flex items-center gap-2 font-normal ${confirmLocked ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}>
                     <input
                       name="confirmed"
                       type="checkbox"
@@ -469,6 +564,9 @@ export function ReviewsWorkspace({
                     <span>{messages.confirmed}</span>
                   </Label>
                 </div>
+                {confirmLocked ? (
+                  <p className="text-xs leading-5 text-muted-foreground sm:col-span-2">{messages.confirmBlocked}</p>
+                ) : null}
                 <div className="sm:col-span-2">
                   <Button type="submit" aria-disabled={pending} className={actionClass}>
                     {pending ? messages.saving : messages.submit}

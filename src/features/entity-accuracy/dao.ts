@@ -3,6 +3,8 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { captureMethods, sourceModes } from "../evidence/contracts.ts";
+import { functionalMockMarker } from "../functional-mock/mode.ts";
 import { correctionActions, correctionEffects, reviewFactSchema } from "./contracts.ts";
 
 const savedEvidenceStates = `('complete', 'incomplete', 'contested')`;
@@ -46,6 +48,44 @@ export function entityReviewSamplesQuery(ownerId: string, brandId: string, analy
         AND o.evidence_state IN ${savedEvidenceStates}
         AND a.id IN (${analysisVersionIds.map(() => "?").join(", ")})`,
     values: [ownerId, brandId, ...analysisVersionIds] as QueryValue[],
+  };
+}
+
+const savedSampleRow = z.object({
+  observationId: brandIdSchema,
+  analysisVersionId: brandIdSchema,
+  analysisVersion: z.int().positive(),
+  questionText: z.string(),
+  sourceMode: z.enum(sourceModes),
+  captureMethod: z.enum(captureMethods),
+  capturedAt: z.string(),
+});
+
+export type EntityReviewSampleOption = z.infer<typeof savedSampleRow>;
+
+export function entityReviewSavedSamplesQuery(ownerId: string, brandId: string, limit = 100) {
+  return {
+    sql: `SELECT o.id AS "observationId",
+        a.id AS "analysisVersionId",
+        a.version AS "analysisVersion",
+        o.question_text AS "questionText",
+        o.source_mode AS "sourceMode",
+        o.capture_method AS "captureMethod",
+        o.captured_at AS "capturedAt"
+      FROM answer_analysis_version a
+      JOIN answer_observation o ON o.id = a.observation_id AND o.brand_id = a.brand_id
+      WHERE o.owner_id = ? AND o.brand_id = ?
+        AND o.evidence_state IN ${savedEvidenceStates}
+        AND REPLACE(o.answer_text, ?, '') = o.answer_text
+        AND a.brand_id = ?
+        AND a.version = (
+          SELECT MAX(a2.version)
+          FROM answer_analysis_version a2
+          WHERE a2.observation_id = a.observation_id AND a2.brand_id = a.brand_id
+        )
+      ORDER BY o.captured_at DESC, o.id DESC
+      LIMIT ?`,
+    values: [ownerId, brandId, functionalMockMarker, brandId, limit] as QueryValue[],
   };
 }
 
@@ -95,6 +135,11 @@ export class EntityReviewDao {
     const query = entityReviewSamplesQuery(ownerId, brandId, analysisVersionIds);
     const sample = z.object({ analysisVersionId: brandIdSchema, observationId: brandIdSchema });
     return z.array(sample).parse(await queryWithParameters(this.db, query.sql, query.values));
+  }
+
+  async savedSamplesForBrand(ownerId: string, brandId: string, limit = 100) {
+    const query = entityReviewSavedSamplesQuery(ownerId, brandId, limit);
+    return z.array(savedSampleRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 }
 

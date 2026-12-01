@@ -6,9 +6,9 @@ import { BrandDao, type BrandRecord } from "../brands/dao.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { authorizeEntityWrite, readEntityBrandScope } from "./access.ts";
 import { listBrandFactClaims } from "./claim-read.ts";
-import type { BrandFactClaimView } from "./claims.ts";
+import { excerptText, type BrandFactClaimView } from "./claims.ts";
 import { entityReviewWriteSchema } from "./contracts.ts";
-import { EntityReviewDao, type EntityReviewRecord } from "./dao.ts";
+import { EntityReviewDao, type EntityReviewRecord, type EntityReviewSampleOption } from "./dao.ts";
 import { reviewedErrorDisplay } from "./rules.ts";
 
 type Clock = () => string;
@@ -81,6 +81,7 @@ export type EntityReviewWorkspace = {
   canWrite: boolean;
   board: EntityReviewBoard;
   claims: BrandFactClaimView[];
+  samples: EntityReviewSampleOption[];
 };
 
 export function entityReviewUnavailable(error: unknown) {
@@ -110,9 +111,10 @@ export async function readEntityReviewWorkspace(
   const owned = await new BrandDao(db).ownedSummary(ownerId, brandId);
   if (!owned) return { error: "NOT_FOUND" as const };
   const reviews = new EntityReviewDao(db);
-  const [rows, claims] = await Promise.all([
+  const [rows, claims, samples] = await Promise.all([
     reviews.reviewsForBrand(ownerId, brandId),
     listBrandFactClaims(db, ownerId, brandId),
+    reviews.savedSamplesForBrand(ownerId, brandId),
   ]);
   return {
     brandName: owned.name,
@@ -120,6 +122,10 @@ export async function readEntityReviewWorkspace(
     canWrite: owned.status === "active" && brandDutyAllows(scope.role, "write"),
     board: presentEntityReviewBoard(rows),
     claims,
+    samples: samples.map((sample) => ({
+      ...sample,
+      questionText: excerptText(sample.questionText, 240),
+    })),
   };
 }
 

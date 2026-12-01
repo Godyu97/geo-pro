@@ -126,6 +126,7 @@ export default async function EntityReviewsPage({
         locale={locale}
         initialBoard={result.board}
         initialClaims={result.claims}
+        initialSamples={result.samples}
         messages={messages}
         initialError={isKnownError(errorCode) ? errorCode : null}
       />
