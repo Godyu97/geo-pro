@@ -5,6 +5,7 @@ import { getConnection } from "@/lib/db/connection";
 import { FactDao } from "../brand-facts/dao";
 import { BrandDao } from "../brands/dao";
 import { brandIdSchema } from "../brands/contracts";
+import { CapabilityDao } from "../capabilities/dao";
 import { readUserCapabilities } from "../capabilities/service";
 import { PromptDao } from "../prompts/dao";
 import { QuotaDao } from "../quotas/dao";
@@ -188,13 +189,25 @@ export async function readOwnedRun(ownerId: string, runId: string) {
       new SamplingProtocolDao(connection).pinForRun(ownerId, run.id),
     ]);
     const text = new Map((prompt?.content.questions ?? []).map((question) => [question.id, question.text]));
+    const channelVersions = [...new Map(slots.map((slot) => [
+      `${slot.channelId}:${slot.channelVersion}`,
+      { channelId: slot.channelId, version: slot.channelVersion },
+    ])).values()];
+    const channelNames = channelVersions.length > 0
+      ? await new CapabilityDao(connection).displayNamesForVersions(channelVersions)
+      : new Map<string, string>();
     return {
       ...run,
-      role: adopted.role ?? "read_only",
+      role: adopted.role,
+      isPlatformAdmin: adopted.isPlatformAdmin,
       entityVersion: prompt?.entityVersion ?? null,
       protocol,
       attempts,
-      slots: slots.map((slot) => ({ ...slot, questionText: text.get(slot.questionId) ?? slot.questionId })),
+      slots: slots.map((slot) => ({
+        ...slot,
+        questionText: text.get(slot.questionId) ?? slot.questionId,
+        channelDisplayName: channelNames.get(`${slot.channelId}:${slot.channelVersion}`) ?? null,
+      })),
     };
   } catch {
     const traceId = randomUUID();

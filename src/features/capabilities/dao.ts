@@ -103,6 +103,29 @@ export class CapabilityDao {
     return rows.map((row) => snapshotRow.parse(row));
   }
 
+  async displayNamesForVersions(pairs: ReadonlyArray<{ channelId: string; version: number }>) {
+    const unique = [...new Map(pairs.map((item) => [`${item.channelId}:${item.version}`, item])).values()];
+    if (unique.length === 0) return new Map<string, string>();
+    const rows = await this.query(
+      `SELECT channel_id AS "channelId", version, display_name AS "displayName"
+       FROM capability_version
+       WHERE ${unique.map(() => "(channel_id = ? AND version = ?)").join(" OR ")}`,
+      unique.flatMap((item) => [item.channelId, item.version]),
+    );
+    const map = new Map<string, string>();
+    for (const row of rows) {
+      const parsed = z.object({
+        channelId: z.string().min(1),
+        version: z.coerce.number().int().positive(),
+        displayName: z.string().nullable(),
+      }).parse(row);
+      if (parsed.displayName && parsed.displayName.trim().length > 0) {
+        map.set(`${parsed.channelId}:${parsed.version}`, parsed.displayName);
+      }
+    }
+    return map;
+  }
+
   async previousChange(operationId: string) {
     const [row] = await this.query(
       `SELECT fingerprint, ${versionColumns}

@@ -193,5 +193,20 @@ for (const kind of ["sqlite", "postgresql"]) {
     const prefix = db.kind === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN (COSTS OFF) ";
     const plan = JSON.stringify(await db.query(prefix + sql, values));
     assert.match(plan, /capability_channel|capability_version|sqlite_autoindex_capability_channel/);
+
+    assert.equal((await monitored.displayNamesForVersions([])).size, 0);
+    const missingChannelId = randomUUID();
+    const versionNames = await monitored.displayNamesForVersions([
+      { channelId: restored.channelId, version: 1 },
+      { channelId: restored.channelId, version: restored.version },
+      { channelId: restored.channelId, version: restored.version },
+      { channelId: consumerResult.channelId, version: 1 },
+      { channelId: missingChannelId, version: 1 },
+    ]);
+    assert.equal(versionNames.get(`${restored.channelId}:1`), "Acme API");
+    assert.equal(versionNames.get(`${restored.channelId}:${restored.version}`), "Acme API");
+    assert.equal(versionNames.get(`${consumerResult.channelId}:1`), "Acme chat");
+    assert.equal(versionNames.has(`${missingChannelId}:1`), false);
+    assert.equal(received.length, 2);
   });
 }

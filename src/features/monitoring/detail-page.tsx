@@ -10,6 +10,7 @@ import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { BrandDao } from "../brands/dao";
 import { IngestEvidenceButton } from "../evidence/ingest-button";
+import { canReadOriginalAnswer } from "../evidence/commands";
 import { EvidenceDao } from "../evidence/dao";
 import { brandIntakeOrigin } from "@/features/brands/intake";
 import { ApplyMockEvidenceButton, ExecuteMockRunButton } from "@/features/functional-mock/run-buttons";
@@ -38,7 +39,14 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
   if (!result) notFound();
   if ("traceId" in result && result.traceId) return <RunDetailStatus state="failed" traceId={result.traceId} />;
   const questions = [...new Map(result.slots.map((slot) => [slot.questionId, slot])).values()];
-  const channels = [...new Map(result.slots.map((slot) => [slot.channelId, slot.channelVersion])).entries()];
+  const channels = [...new Map(result.slots.map((slot) => [
+    `${slot.channelId}:${slot.channelVersion}`,
+    {
+      channelId: slot.channelId,
+      version: slot.channelVersion,
+      label: slot.channelDisplayName ?? slot.channelId,
+    },
+  ])).values()];
   const payable = result.currency ? formatMinorUnits(locale, result.customerPayableMinor, result.currency) : formatNumber(locale, result.customerPayableMinor);
   const counts = {
     succeeded: result.slots.filter((slot) => slot.status === "succeeded").length,
@@ -62,7 +70,8 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
   }
   const mockRun = brandIntakeOrigin(await headers())?.mode === "mock";
   const official = result.track === "model_api" && !mockRun;
-  const canWrite = result.role !== "read_only";
+  const canWrite = result.role !== null && result.role !== "read_only";
+  const canOpenEvidence = canReadOriginalAnswer(result.role, result.isPlatformAdmin);
   let brand = null;
   const evidenceBySlot = new Map<string, string>();
   try {
@@ -157,7 +166,18 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
         <section className={panelClass} aria-labelledby="run-scope">
           <h2 id="run-scope" className="font-medium">{t("scopeLabel")}</h2>
           <dl className="grid gap-3 text-sm sm:grid-cols-2">
-            <div><dt className="text-muted-foreground">{t("promptSet")}</dt><dd className="wrap-anywhere">{t("frozenPrompt", { id: result.promptSetId, version: formatNumber(locale, result.promptSetVersion) })}</dd></div>
+            <div>
+              <dt className="text-muted-foreground">{t("promptSet")}</dt>
+              <dd className="wrap-anywhere">
+                <Link
+                  className="underline underline-offset-4"
+                  href={`/dashboard/brands/${encodeURIComponent(result.brandId)}/questions?version=${encodeURIComponent(result.promptSetId)}`}
+                  prefetch={false}
+                >
+                  {t("frozenPrompt", { id: result.promptSetId, version: formatNumber(locale, result.promptSetVersion) })}
+                </Link>
+              </dd>
+            </div>
             <div><dt className="text-muted-foreground">{t("samplingTarget")}</dt><dd className="wrap-anywhere">{t("scope", { region: result.region, language: result.language })}</dd></div>
             <div><dt className="text-muted-foreground">{t("network")}</dt><dd>{t(result.requestedNetworkMode === "on" ? "networkOn" : result.requestedNetworkMode === "off" ? "networkOff" : "networkUnknown")}</dd></div>
             <div>
@@ -180,8 +200,10 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
             <div><dt className="text-muted-foreground">{t("created")}</dt><dd>{formatDateTime(locale, new Date(result.createdAt))}</dd></div>
           </dl>
           <ul className="space-y-1 text-sm">
-            {channels.map(([channelId, version]) => (
-              <li key={channelId} className="wrap-anywhere">{t("frozenChannel", { id: channelId, version: formatNumber(locale, version) })}</li>
+            {channels.map((channel) => (
+              <li key={`${channel.channelId}:${channel.version}`} className="wrap-anywhere">
+                {t("frozenChannel", { id: channel.label, version: formatNumber(locale, channel.version) })}
+              </li>
             ))}
           </ul>
           {brand && !brand.fields.website && <p className="text-sm">{t("websiteCitationNa")}</p>}
@@ -234,7 +256,12 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
                 return (
                   <tr key={slot.id} id={`slot-${slot.id}`} className="border-b align-top scroll-mt-16">
                     <td className="py-2 pr-3 wrap-anywhere">{slot.questionText}</td>
-                    <td className="py-2 pr-3">{formatNumber(locale, slot.channelVersion)}</td>
+                    <td className="py-2 pr-3 wrap-anywhere">
+                      {t("previewChannel", {
+                        name: slot.channelDisplayName ?? slot.channelId,
+                        version: formatNumber(locale, slot.channelVersion),
+                      })}
+                    </td>
                     <td className="py-2 pr-3">{formatNumber(locale, slot.repeatIndex)}</td>
                     <td className="py-2 pr-3 wrap-anywhere">
                       <p>{t(slotLabel[slot.status])}</p>
@@ -273,7 +300,7 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
                       })}
                       {slot.status === "succeeded" && (
                         evidenceBySlot.get(slot.id)
-                          ? canWrite
+                          ? canOpenEvidence
                             ? <Link className="text-sm underline underline-offset-4" href={`/dashboard/monitoring/evidence/${evidenceBySlot.get(slot.id)}`} prefetch={false}>{te("openEvidence")}</Link>
                             : <Badge variant="secondary">{t("evidenceIngested")}</Badge>
                           : canWrite && brand && (

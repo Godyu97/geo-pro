@@ -264,7 +264,11 @@ test("北岸设备 isolated M0 flow, i18n matrix and negative paths", async ({ p
     expect(JSON.stringify(unverified)).not.toContain("隔离合成回答");
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(page.getByRole("link", { name: `${brandName}，实体版本 1`, exact: true })).toHaveAttribute("href", `/dashboard/brands/${brandId}?version=1`);
-    await expect(page.getByText(`通道 ${channelIds[0]}，版本 2`, { exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: `题集 ${queued.promptSetId}，版本 1`, exact: true })).toHaveAttribute(
+      "href",
+      `/dashboard/brands/${brandId}/questions?version=${queued.promptSetId}`,
+    );
+    await expect(page.getByText("通道 北岸隔离 API，版本 2", { exact: true })).toBeVisible();
     expect(fixture("sample", { ownerId: userId, runId }).synthetic).toBe(true);
     await page.reload();
     await expect(page.getByText("成功 3，失败 1，待核对 0，未执行 0，已取消 0")).toBeVisible();
