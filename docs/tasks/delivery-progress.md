@@ -52,6 +52,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-11-30，品牌事实（`/dashboard/brands/[id]/facts`）、监测问题（`/dashboard/brands/[id]/questions`）、证据概览（`/dashboard/monitoring/overview?brandId=...`）、运行详情（`/dashboard/monitoring/runs/[runId]`）、采集助手（`/dashboard/monitoring/capture?brandId=...`）与复测报告（`/dashboard/reports?brandId=...`）相邻入口已补齐 `?brandId=...` 透传，并在 `/dashboard/reports/shares` 接入 `brandId` 校验与 `loadShareWorkspaceForBrand` 单品牌授权解析。开发环境已用持久多品牌账号 `member` 实测选中非默认品牌点击全部相邻入口均保持同一 `brandId` 与品牌名称，`readonly` 仅可查看白标分享，`outsider` 及非法/无权 `brandId` 均拒绝访问且不泄露其他品牌数据。见 [#214 brandId 上下文透传修复](M1-214-brandid-context-propagation.md)。
 
+2026-12-01，商业报价订单 `/dashboard/commercial/orders` 与套餐权益 `/dashboard/commercial/entitlements`（及 `/api/commercial/orders`、`/api/commercial/entitlements`）已接入组内品牌授权与 `?brandId=...` 上下文，写入保持品牌原 `ownerId` 归属。开发环境已实测持久 `member` 从 `/dashboard/settings` 进入并带 `?brandId=674a4755` 分别登记报价订单、套餐权益 v1/v2 与用量并由 `owner` 回读，`readonly` 仅可查看并隐藏/拒绝写入（`403`），`outsider` 不可访问或读写（`404`）。见 [#213 组内品牌报价订单与套餐权益](M2-213-commercial-orders-entitlements-authorization.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

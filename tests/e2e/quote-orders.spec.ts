@@ -300,3 +300,107 @@ test("brand owners can register and review unpaid quote orders from account sett
     }
   }
 });
+
+test("authorized member registers brand quote order with ?brandId context, read_only is restricted, outsider gets 404", async ({ context, page, browser }) => {
+  test.setTimeout(150_000);
+  const url = process.env.DATABASE_URL;
+  if (!url || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname)) {
+    throw new Error("Quote order browser tests require a loopback PostgreSQL database");
+  }
+  const sql = postgres(url, { max: 1 });
+  const memberCtx = await browser.newContext({ baseURL: origin });
+  const readOnlyCtx = await browser.newContext({ baseURL: origin });
+  const outsiderCtx = await browser.newContext({ baseURL: origin });
+  const accounts: Awaited<ReturnType<typeof register>>[] = [];
+  let brandId: string | undefined;
+
+  try {
+    const owner = await register(context);
+    const member = await register(memberCtx);
+    const readOnly = await register(readOnlyCtx);
+    const outsider = await register(outsiderCtx);
+    accounts.push(owner, member, readOnly, outsider);
+
+    brandId = await addBrand(context, owner.userId);
+    expect((await context.request.post("/api/settings/team/grants", {
+      headers,
+      data: { userId: member.userId, brandId, role: "member" },
+    })).status()).toBe(200);
+    expect((await context.request.post("/api/settings/team/grants", {
+      headers,
+      data: { userId: readOnly.userId, brandId, role: "read_only" },
+    })).status()).toBe(200);
+
+    // member opens ?brandId=..., registers a quoted order
+    const memberPage = await memberCtx.newPage();
+    await memberPage.context().addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    await memberPage.setViewportSize({ width: 1440, height: 800 });
+    await memberPage.goto(`${path}?brandId=${brandId}`);
+    const memberMain = memberPage.getByRole("main");
+    await expect(memberMain.locator("header").getByText(brandName, { exact: true })).toBeVisible();
+    const memberForm = memberMain.getByRole("form", { name: zh.orders.orderTitle, exact: true });
+    await expect(memberForm.getByRole("combobox", { name: zh.orders.brand, exact: true })).toHaveValue(brandId);
+    await memberForm.getByRole("checkbox", { name: zh.orders.quoted, exact: true }).check();
+    await memberForm.getByRole("textbox", { name: zh.orders.amount, exact: true }).fill("3600");
+    await memberForm.getByRole("textbox", { name: zh.orders.currency, exact: true }).fill("CNY");
+    await memberForm.getByRole("button", { name: zh.orders.registerOrder, exact: true }).click();
+    await expect(memberForm.getByRole("status")).toHaveText(zh.orders.saved);
+
+    const [createdOrder] = await sql`
+      select id, owner_id, brand_id, status, paid, amount, currency
+      from service_order where brand_id = ${brandId}`;
+    expect(createdOrder).toMatchObject({
+      owner_id: owner.userId,
+      brand_id: brandId,
+      status: "awaiting_payment",
+      paid: 0,
+      amount: 3600,
+      currency: "CNY",
+    });
+
+    // owner reads back in English
+    await visit(page, "en", 1440);
+    const ownerOrders = page.getByRole("main").getByRole("region", { name: en.orders.myOrders, exact: true });
+    await expect(ownerOrders.getByText("3600 CNY", { exact: true })).toBeVisible();
+    await expect(ownerOrders.getByText(en.orders.statusAwaitingPayment, { exact: true })).toBeVisible();
+
+    // read_only views order with ?brandId=..., form is hidden, POST returns 403
+    const readOnlyPage = await readOnlyCtx.newPage();
+    await readOnlyPage.context().addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    await readOnlyPage.setViewportSize({ width: 375, height: 800 });
+    await readOnlyPage.goto(`${path}?brandId=${brandId}`);
+    const roMain = readOnlyPage.getByRole("main");
+    await expect(roMain.getByRole("form")).toHaveCount(0);
+    await expect(roMain.getByText(zh.orders.readOnlyNotice, { exact: true })).toBeVisible();
+    await expect(roMain.getByText("3600 CNY", { exact: true })).toBeVisible();
+    expect((await readOnlyCtx.request.get(`${endpoint}?brandId=${brandId}`, { headers })).status()).toBe(200);
+    expect((await readOnlyCtx.request.post(endpoint, {
+      headers,
+      data: { brandId, quoted: true, amount: 100, currency: "CNY" },
+    })).status()).toBe(403);
+
+    // outsider gets not-found on ?brandId page and 404 on APIs
+    const outsiderPage = await outsiderCtx.newPage();
+    await outsiderPage.context().addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    await outsiderPage.goto(`${path}?brandId=${brandId}`);
+    await expect(outsiderPage.getByRole("heading", { level: 1, name: zh.common.notFoundTitle })).toBeVisible();
+    await expect(outsiderPage.getByRole("main")).not.toContainText(brandName);
+    expect((await outsiderCtx.request.get(`${endpoint}?brandId=${brandId}`, { headers })).status()).toBe(404);
+    expect((await outsiderCtx.request.get(`${endpoint}?id=${createdOrder.id}`, { headers })).status()).toBe(404);
+    expect((await outsiderCtx.request.post(endpoint, {
+      headers,
+      data: { brandId, quoted: true, amount: 100, currency: "CNY" },
+    })).status()).toBe(404);
+  } finally {
+    await memberCtx.close();
+    await readOnlyCtx.close();
+    await outsiderCtx.close();
+    try {
+      for (const { userId, email } of accounts) {
+        await sql`delete from "user" where id = ${userId} and email = ${email}`;
+      }
+    } finally {
+      await sql.end();
+    }
+  }
+});

@@ -18,12 +18,18 @@ import {
 import {
   listServiceEntitlements,
   loadEntitlementWorkspace,
+  loadEntitlementWorkspaceForBrand,
   readServiceEntitlement,
   recordEntitlementUsage,
   registerServiceEntitlement,
   reviseServiceEntitlement,
 } from "../../src/features/commercial/entitlement-commands.ts";
-import { ownerEntitlementQuery, ownerEntitlementsQuery } from "../../src/features/commercial/entitlement-dao.ts";
+import {
+  brandEntitlementByIdQuery,
+  brandEntitlementsQuery,
+  ownerEntitlementQuery,
+  ownerEntitlementsQuery,
+} from "../../src/features/commercial/entitlement-dao.ts";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
@@ -96,6 +102,13 @@ test("entitlement versions stay separate from usage and reject charge claims", a
   const one = ownerEntitlementQuery(brandId, brandId);
   assert.equal(one.sql.includes("e.id = ? AND e.owner_id = ?"), true);
   assert.equal(one.sql.includes("entitlement_usage"), true);
+  const brandQuery = brandEntitlementsQuery([brandId]);
+  assert.deepEqual(brandQuery.values, [brandId, 100]);
+  assert.equal(brandQuery.sql.includes("brand_id IN (?)"), true);
+  const byId = brandEntitlementByIdQuery(brandId);
+  assert.equal(byId.sql.includes("WHERE e.id = ?"), true);
+  assert.equal(zh.entitlements.readOnlyNotice.length > 0, true);
+  assert.equal(en.entitlements.readOnlyNotice.length > 0, true);
 });
 
 function hidden(value, forbidden) {
@@ -124,6 +137,16 @@ async function addBrand(db, ownerId, id, name) {
     VALUES (?, ?, 'active', 1, 1, ?)`, [id, ownerId, time]);
   await queryWithParameters(db, `INSERT INTO brand_version (brand_id, version, name, content, created_at)
     VALUES (?, 1, ?, ?, ?)`, [id, name, JSON.stringify({ fact: factA, name }), time]);
+}
+
+async function addGrant(db, { id = randomUUID(), userId, brandId, role, active = 1, expiresAt = null }) {
+  await queryWithParameters(
+    db,
+    `INSERT INTO brand_member_grant (id, user_id, brand_id, role, active, expires_at, created_at, revoked_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+    [id, userId, brandId, role, active, expiresAt, time],
+  );
+  return id;
 }
 
 async function countOf(db, table) {
@@ -163,34 +186,88 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(columns.includes("collected"), false);
 
       const ownerA = randomUUID();
+      const memberA = randomUUID();
+      const readOnlyA = randomUUID();
+      const outsider = randomUUID();
       const ownerB = randomUUID();
       const brandA = randomUUID();
       const brandB = randomUUID();
       const frozen = randomUUID();
       await addUser(db, ownerA);
+      await addUser(db, memberA);
+      await addUser(db, readOnlyA);
+      await addUser(db, outsider);
       await addUser(db, ownerB);
       await addBrand(db, ownerA, frozen, "冻结品牌权益名称合成");
       await queryWithParameters(db, `UPDATE brand SET frozen_at = ? WHERE id = ?`, [time, frozen]);
       await addBrand(db, ownerA, brandA, nameA);
       await addBrand(db, ownerB, brandB, nameB);
+      await addGrant(db, { userId: ownerA, brandId: brandA, role: "owner" });
+      const memberGrantId = await addGrant(db, { userId: memberA, brandId: brandA, role: "member" });
+      await addGrant(db, { userId: readOnlyA, brandId: brandA, role: "read_only" });
 
       assert.equal(entitlementRegistrationInput({
         brandId: brandA, kind: "trial", monitoringQuota: 10, contentQuota: 20, laborQuota: 30, paid: true,
       }).error, "INVALID_INPUT");
       assert.equal(await countOf(db, "service_entitlement"), 0);
 
+      // read_only gets 403 FORBIDDEN, outsider gets 404 NOT_FOUND on register
+      assert.deepEqual(
+        await registerServiceEntitlement(db, readOnlyA, {
+          brandId: brandA, kind: "trial", monitoringQuota: 10, contentQuota: 20, laborQuota: 30,
+        }, time),
+        { error: "FORBIDDEN" },
+      );
+      assert.deepEqual(
+        await registerServiceEntitlement(db, outsider, {
+          brandId: brandA, kind: "trial", monitoringQuota: 10, contentQuota: 20, laborQuota: 30,
+        }, time),
+        { error: "NOT_FOUND" },
+      );
+      assert.equal(await countOf(db, "service_entitlement"), 0);
+
+      // member registers entitlement; owner_id stays ownerA
       const createdWatch = watch(db);
-      const trial = await registerServiceEntitlement(createdWatch.connection, ownerA, {
+      const trial = await registerServiceEntitlement(createdWatch.connection, memberA, {
         brandId: brandA, kind: "trial", monitoringQuota: 10, contentQuota: 20, laborQuota: 30,
       }, time);
-      assert.equal(createdWatch.sqls.length, 1);
-      assert.match(createdWatch.sqls[0], /INSERT INTO service_entitlement/);
-      assert.equal(createdWatch.sqls[0].includes("UPDATE"), false);
+      assert.equal(createdWatch.sqls.length, 2);
+      const insertEntitlementSql = createdWatch.sqls.find((sql) => sql.includes("INSERT INTO service_entitlement"));
+      assert.equal(Boolean(insertEntitlementSql), true);
+      assert.equal(insertEntitlementSql.includes("UPDATE"), false);
       assert.equal(trial.entitlement.kind, "trial");
       assert.equal(trial.entitlement.version, 1);
       assert.equal(trial.entitlement.monitoringQuota, 10);
       assert.equal(entitlementHasChargeSuccess(trial), false);
       assert.equal(/paid|collected|paymentReceived/.test(JSON.stringify(trial)), false);
+      const [storedOwner] = await queryWithParameters(
+        db,
+        `SELECT owner_id AS "ownerId" FROM service_entitlement WHERE id = ?`,
+        [trial.entitlement.id],
+      );
+      assert.equal(storedOwner.ownerId, ownerA);
+
+      // read_only gets 403 FORBIDDEN, outsider gets 404 NOT_FOUND on usage and revision
+      assert.deepEqual(
+        await recordEntitlementUsage(db, readOnlyA, trial.entitlement.id, { kind: "monitoring", quantity: 1 }, time),
+        { error: "FORBIDDEN" },
+      );
+      assert.deepEqual(
+        await reviseServiceEntitlement(db, readOnlyA, trial.entitlement.id, {
+          kind: "trial", monitoringQuota: 40, contentQuota: 50, laborQuota: 60,
+        }, later),
+        { error: "FORBIDDEN" },
+      );
+      assert.deepEqual(
+        await recordEntitlementUsage(db, outsider, trial.entitlement.id, { kind: "monitoring", quantity: 1 }, time),
+        { error: "NOT_FOUND" },
+      );
+      assert.deepEqual(
+        await reviseServiceEntitlement(db, outsider, trial.entitlement.id, {
+          kind: "trial", monitoringQuota: 40, contentQuota: 50, laborQuota: 60,
+        }, later),
+        { error: "NOT_FOUND" },
+      );
 
       const quote = await registerServiceEntitlement(db, ownerA, {
         brandId: brandA, kind: "quote", monitoringQuota: 11, contentQuota: 21, laborQuota: 31,
@@ -200,27 +277,35 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.notEqual(quote.entitlement.id, trial.entitlement.id);
 
       const usageWatch = watch(db);
-      const usage = await recordEntitlementUsage(usageWatch.connection, ownerA, trial.entitlement.id, {
+      const usage = await recordEntitlementUsage(usageWatch.connection, memberA, trial.entitlement.id, {
         kind: "monitoring", quantity: 4,
       }, time);
-      assert.equal(usageWatch.sqls.length, 1);
-      assert.match(usageWatch.sqls[0], /INSERT INTO entitlement_usage/);
-      assert.equal(usageWatch.sqls[0].includes("UPDATE"), false);
+      assert.equal(usageWatch.sqls.length <= 3, true);
+      const insertUsageSql = usageWatch.sqls.find((sql) => sql.includes("INSERT INTO entitlement_usage"));
+      assert.equal(Boolean(insertUsageSql), true);
+      assert.equal(insertUsageSql.includes("UPDATE"), false);
       assert.equal(usage.usage.entitlementId, trial.entitlement.id);
       assert.equal(usage.usage.quantity, 4);
 
       const revisedWatch = watch(db);
-      const revised = await reviseServiceEntitlement(revisedWatch.connection, ownerA, trial.entitlement.id, {
+      const revised = await reviseServiceEntitlement(revisedWatch.connection, memberA, trial.entitlement.id, {
         kind: "trial", monitoringQuota: 40, contentQuota: 50, laborQuota: 60,
       }, later);
-      assert.equal(revisedWatch.sqls.length, 1);
-      assert.match(revisedWatch.sqls[0], /INSERT INTO service_entitlement/);
-      assert.equal(revisedWatch.sqls[0].includes("UPDATE"), false);
-      assert.equal(revisedWatch.sqls[0].includes("entitlement_usage"), false);
+      assert.equal(revisedWatch.sqls.length <= 3, true);
+      const insertRevisedSql = revisedWatch.sqls.find((sql) => sql.includes("INSERT INTO service_entitlement"));
+      assert.equal(Boolean(insertRevisedSql), true);
+      assert.equal(insertRevisedSql.includes("UPDATE"), false);
+      assert.equal(insertRevisedSql.includes("entitlement_usage"), false);
       assert.equal(revised.entitlement.version, 2);
       assert.equal(revised.entitlement.monitoringQuota, 40);
       assert.notEqual(revised.entitlement.id, trial.entitlement.id);
       assert.equal(entitlementHasChargeSuccess(revised), false);
+      const [revisedOwner] = await queryWithParameters(
+        db,
+        `SELECT owner_id AS "ownerId" FROM service_entitlement WHERE id = ?`,
+        [revised.entitlement.id],
+      );
+      assert.equal(revisedOwner.ownerId, ownerA);
       const [storedUsage] = await queryWithParameters(
         db,
         `SELECT entitlement_id AS "entitlementId", quantity FROM entitlement_usage WHERE id = ?`,
@@ -231,9 +316,8 @@ for (const kind of ["sqlite", "postgresql"]) {
 
       const listedWatch = watch(db);
       const own = await listServiceEntitlements(listedWatch.connection, ownerA);
-      assert.equal(listedWatch.sqls.length, 1);
-      assert.equal(listedWatch.sqls[0].includes("service_entitlement"), true);
-      assert.equal(listedWatch.sqls[0].includes("entitlement_usage"), true);
+      assert.equal(listedWatch.sqls.length <= 3, true);
+      assert.equal(listedWatch.sqls.some((sql) => sql.includes("service_entitlement") && sql.includes("entitlement_usage")), true);
       const previous = own.entitlements.find((entitlement) => entitlement.id === trial.entitlement.id);
       const next = own.entitlements.find((entitlement) => entitlement.id === revised.entitlement.id);
       assert.equal(previous.usageTotals.monitoring, 4);
@@ -243,6 +327,13 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(plainInteger(previous.monitoringQuota), "10");
       assert.equal(plainInteger(next.monitoringQuota), "40");
       hidden(own, [secretMonitoring, secretContent, secretLabor, nameB, factA]);
+
+      const readOnlyRead = await readServiceEntitlement(db, readOnlyA, trial.entitlement.id, later);
+      assert.equal(readOnlyRead.entitlement.id, trial.entitlement.id);
+      assert.deepEqual(await readServiceEntitlement(db, outsider, trial.entitlement.id, later), { error: "NOT_FOUND" });
+      const brandScoped = await listServiceEntitlements(db, readOnlyA, later, brandA);
+      assert.equal(brandScoped.entitlements.length, 3);
+      assert.deepEqual(await listServiceEntitlements(db, outsider, later, brandA), { error: "NOT_FOUND" });
 
       const foreignBrand = await registerServiceEntitlement(db, ownerA, {
         brandId: brandB, kind: "trial", monitoringQuota: 1, contentQuota: 1, laborQuota: 1,
@@ -276,10 +367,38 @@ for (const kind of ["sqlite", "postgresql"]) {
 
       const workspaceWatch = watch(db);
       const workspace = await loadEntitlementWorkspace(workspaceWatch.connection, ownerA);
-      assert.equal(workspaceWatch.sqls.length, 2);
+      assert.equal(workspaceWatch.sqls.length, 4);
       assert.equal(workspaceWatch.sqls.filter((sql) => sql.includes("service_entitlement")).length, 1);
       assert.equal(workspace.brands[0].name, nameA);
+      assert.equal(workspace.writableBrandIds.includes(brandA), true);
+      assert.equal(workspace.brandNames[brandA], nameA);
       hidden(workspace, [factA, nameB, secretMonitoring]);
+
+      const readOnlyWorkspace = await loadEntitlementWorkspace(db, readOnlyA, later);
+      assert.equal(readOnlyWorkspace.brands.length, 0);
+      assert.equal(readOnlyWorkspace.writableBrandIds.length, 0);
+      assert.equal(readOnlyWorkspace.brandNames[brandA], nameA);
+      assert.equal(readOnlyWorkspace.entitlements.length, 3);
+      hidden(readOnlyWorkspace, [secretMonitoring, nameB, factA]);
+
+      const memberBrandWorkspace = await loadEntitlementWorkspaceForBrand(db, memberA, brandA, later);
+      assert.equal(memberBrandWorkspace.brands.length, 1);
+      assert.equal(memberBrandWorkspace.writableBrandIds.includes(brandA), true);
+      assert.equal(memberBrandWorkspace.entitlements.length, 3);
+      assert.equal(await loadEntitlementWorkspaceForBrand(db, outsider, brandA, later), null);
+      assert.equal(await loadEntitlementWorkspaceForBrand(db, memberA, "not-a-uuid", later), null);
+
+      // revoked member loses access immediately
+      await queryWithParameters(db, `UPDATE brand_member_grant SET active = 0, revoked_at = ? WHERE id = ?`, [later, memberGrantId]);
+      assert.deepEqual(
+        await registerServiceEntitlement(db, memberA, {
+          brandId: brandA, kind: "trial", monitoringQuota: 1, contentQuota: 1, laborQuota: 1,
+        }, later),
+        { error: "NOT_FOUND" },
+      );
+      assert.deepEqual(await readServiceEntitlement(db, memberA, trial.entitlement.id, later), { error: "NOT_FOUND" });
+      assert.equal((await listServiceEntitlements(db, memberA, later)).entitlements.length, 0);
+      assert.equal(await loadEntitlementWorkspaceForBrand(db, memberA, brandA, later), null);
 
       await assert.rejects(
         () => queryWithParameters(db, `INSERT INTO service_entitlement
@@ -307,7 +426,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       }
       const scale = watch(db);
       const scaled = await listServiceEntitlements(scale.connection, ownerA);
-      assert.equal(scale.sqls.length, 1);
+      assert.equal(scale.sqls.length <= 3, true);
       assert.equal(scaled.entitlements.length, 27);
       hidden(scaled, [secretMonitoring, secretContent, secretLabor, nameB]);
       if (db.kind === "postgresql") await db.query("ANALYZE service_entitlement");
@@ -321,9 +440,13 @@ for (const kind of ["sqlite", "postgresql"]) {
         : JSON.stringify(await queryWithParameters(db, `EXPLAIN QUERY PLAN ${sql}`, values));
       const plan = await planFor(listQuery.sql, listQuery.values);
       assert.match(plan, /service_entitlement_owner_idx/);
-      assert.match(JSON.stringify(await structure(db)), /service_entitlement_owner_idx/);
-      assert.match(JSON.stringify(await structure(db)), /entitlement_usage_entitlement_idx/);
-      assert.match(JSON.stringify(await structure(db)), /service_entitlement_brand_kind_version_uidx/);
+      const brandPlanQuery = brandEntitlementsQuery([brandA]);
+      assert.match(await planFor(brandPlanQuery.sql, brandPlanQuery.values), /service_entitlement_brand_idx/);
+      const schemaText = JSON.stringify(await structure(db));
+      assert.match(schemaText, /service_entitlement_owner_idx/);
+      assert.match(schemaText, /service_entitlement_brand_idx/);
+      assert.match(schemaText, /entitlement_usage_entitlement_idx/);
+      assert.match(schemaText, /service_entitlement_brand_kind_version_uidx/);
     } finally {
       await fixture.cleanup();
       await ddl.cleanup();

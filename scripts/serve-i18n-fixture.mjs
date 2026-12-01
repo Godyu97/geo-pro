@@ -375,7 +375,9 @@ await writeFile(delegationsPage, delegationsSource.replace(delegationsRead, `${d
 
 const ordersPage = path.join(fixture, "src/features/commercial/orders-page.tsx");
 const ordersSource = await readFile(ordersPage, "utf8");
-const ordersRead = "    workspace = await loadOrderWorkspace(getConnection(), user.id);";
+const ordersRead = `    workspace = requestedBrandId
+      ? await loadOrderWorkspaceForBrand(getConnection(), user.id, requestedBrandId)
+      : await loadOrderWorkspace(getConnection(), user.id);`;
 assert.ok(ordersSource.includes(ordersRead));
 await writeFile(ordersPage, ordersSource.replace(ordersRead, `${ordersRead}
     const probe = (await (await import("next/headers")).cookies()).get("geo-orders-read")?.value;
@@ -396,7 +398,9 @@ ${deliveriesRead}`));
 
 const entitlementsPage = path.join(fixture, "src/features/commercial/entitlements-page.tsx");
 const entitlementsSource = await readFile(entitlementsPage, "utf8");
-const entitlementsRead = "    workspace = await loadEntitlementWorkspace(getConnection(), user.id);";
+const entitlementsRead = `    workspace = requestedBrandId
+      ? await loadEntitlementWorkspaceForBrand(getConnection(), user.id, requestedBrandId)
+      : await loadEntitlementWorkspace(getConnection(), user.id);`;
 assert.ok(entitlementsSource.includes(entitlementsRead));
 await writeFile(entitlementsPage, entitlementsSource.replace(entitlementsRead, `    const probe = (await (await import("next/headers")).cookies()).get("geo-entitlements-read")?.value;
     if (probe === "slow") await new Promise(resolve => setTimeout(resolve, 1800));

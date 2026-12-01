@@ -15,6 +15,7 @@ export const serviceOrder = sqliteTable("service_order", {
   createdAt: text("created_at").notNull(),
 }, (table) => [
   index("service_order_owner_idx").on(table.ownerId, table.createdAt, table.id),
+  index("service_order_brand_idx").on(table.brandId, table.createdAt, table.id),
   check("service_order_state_check", sql`${table.paid} = 0
     and ${table.quoted} in (0, 1)
     and ${table.status} in ('draft', 'awaiting_payment')

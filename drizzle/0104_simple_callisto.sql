@@ -1,0 +1,2 @@
+CREATE INDEX "service_order_brand_idx" ON "service_order" USING btree ("brand_id","created_at","id");--> statement-breakpoint
+CREATE INDEX "service_entitlement_brand_idx" ON "service_entitlement" USING btree ("brand_id","created_at","id");

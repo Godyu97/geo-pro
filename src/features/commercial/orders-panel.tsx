@@ -25,13 +25,35 @@ function errorFrom(payload: unknown): OrderError {
   return Object.hasOwn(orderErrors, error.code) ? error.code as OrderError : "SERVICE_UNAVAILABLE";
 }
 
-export function OrdersPanel({ workspace, messages }: { workspace: OrderWorkspace; messages: Copy }) {
+export function OrdersPanel({
+  workspace,
+  messages,
+  selectedBrandId,
+}: {
+  workspace: OrderWorkspace;
+  messages: Copy;
+  selectedBrandId?: string;
+}) {
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
-  const names = new Map(workspace.brands.map((brand) => [brand.id, brand.name]));
+  const returnPath = selectedBrandId
+    ? `/dashboard/commercial/orders?brandId=${encodeURIComponent(selectedBrandId)}`
+    : "/dashboard/commercial/orders";
   return (
     <div className="min-w-0 space-y-6">
-      {workspace.brands.length === 0 ? <p className={emptyClass}>{t("noBrands")}</p> : <OrderForm t={t} brands={workspace.brands} />}
+      {workspace.brands.length === 0 ? (
+        <p className={emptyClass}>
+          {Object.keys(workspace.brandNames).length > 0 ? t("readOnlyNotice") : t("noBrands")}
+        </p>
+      ) : (
+        <OrderForm
+          key={selectedBrandId ?? "all"}
+          t={t}
+          brands={workspace.brands}
+          selectedBrandId={selectedBrandId}
+          returnPath={returnPath}
+        />
+      )}
       <section className="space-y-3" aria-labelledby="service-orders-heading">
         <h2 id="service-orders-heading" tabIndex={-1} className="scroll-mt-20 rounded-sm text-lg font-semibold focus-visible:ring-2 focus-visible:ring-ring">
           {t("myOrders")}
@@ -45,7 +67,7 @@ export function OrdersPanel({ workspace, messages }: { workspace: OrderWorkspace
 
               return (
                 <li key={order.id} className="min-w-0 space-y-2 rounded-xl border bg-card p-4">
-                  <h3 className="text-sm font-semibold [overflow-wrap:anywhere]">{names.get(order.brandId) ?? order.brandId}</h3>
+                  <h3 className="text-sm font-semibold [overflow-wrap:anywhere]">{workspace.brandNames[order.brandId] ?? order.brandId}</h3>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <Badge variant={awaitingPayment ? "secondary" : "outline"}>{t(awaitingPayment ? "statusAwaitingPayment" : "statusDraft")}</Badge>
                     <span className="text-sm text-muted-foreground">{t(order.quoted === 1 ? "quoted" : "unquoted")}</span>
@@ -67,10 +89,23 @@ export function OrdersPanel({ workspace, messages }: { workspace: OrderWorkspace
   );
 }
 
-function OrderForm({ brands, t }: { brands: OrderWorkspace["brands"]; t: Translator }) {
+function OrderForm({
+  brands,
+  t,
+  selectedBrandId,
+  returnPath,
+}: {
+  brands: OrderWorkspace["brands"];
+  t: Translator;
+  selectedBrandId?: string;
+  returnPath: string;
+}) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<OrderError | "saved" | null>(null);
+  const defaultBrandId = selectedBrandId && brands.some((brand) => brand.id === selectedBrandId)
+    ? selectedBrandId
+    : brands[0]?.id;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -94,7 +129,7 @@ function OrderForm({ brands, t }: { brands: OrderWorkspace["brands"]; t: Transla
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath("/dashboard/commercial/orders", "session-required"));
+          window.location.replace(loginPath(returnPath, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));
@@ -115,7 +150,7 @@ function OrderForm({ brands, t }: { brands: OrderWorkspace["brands"]; t: Transla
       <h2 id="service-order-form-heading" className="text-lg font-semibold">{t("orderTitle")}</h2>
       <label className="block space-y-1 text-sm" htmlFor="service-order-brand">
         <span>{t("brand")}</span>
-        <select id="service-order-brand" name="brandId" required className={fieldClass}>
+        <select id="service-order-brand" name="brandId" required defaultValue={defaultBrandId} className={fieldClass}>
           {brands.map((brand) => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
         </select>
       </label>

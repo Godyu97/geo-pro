@@ -18,10 +18,19 @@ const orderRow = z.object({
   createdAt: z.string().min(20).max(40),
 });
 
+const storedOrderRow = orderRow.extend({
+  ownerId: z.string().min(1).max(128),
+});
+
 const brandOptionRow = z.object({
   brandId: brandIdSchema,
   name: z.string().min(1).nullable(),
 });
+
+export type StoredOrderRecord = {
+  ownerId: string;
+  order: OrderView;
+};
 
 export function serviceOrdersQuery(ownerId: string) {
   return {
@@ -40,6 +49,26 @@ export function serviceOrderQuery(orderId: string, ownerId: string) {
       FROM service_order
       WHERE id = ? AND owner_id = ?`,
     values: [orderId, ownerId] as QueryValue[],
+  };
+}
+
+export function serviceOrdersForBrandsQuery(brandIds: readonly string[]) {
+  return {
+    sql: `SELECT id, brand_id AS "brandId", quoted, status, paid, amount, currency, created_at AS "createdAt"
+      FROM service_order
+      WHERE brand_id IN (${brandIds.map(() => "?").join(", ")})
+      ORDER BY created_at, id
+      LIMIT ?`,
+    values: [...brandIds, orderListLimit] as QueryValue[],
+  };
+}
+
+export function serviceOrderByIdQuery(orderId: string) {
+  return {
+    sql: `SELECT id, brand_id AS "brandId", owner_id AS "ownerId", quoted, status, paid, amount, currency, created_at AS "createdAt"
+      FROM service_order
+      WHERE id = ?`,
+    values: [orderId] as QueryValue[],
   };
 }
 
@@ -77,6 +106,38 @@ export class OrderDao {
     const query = serviceOrderQuery(orderId, ownerId);
     const [row] = await this.query(query.sql, query.values);
     return row ? orderFrom(orderRow.parse(row)) : null;
+  }
+
+  async ordersForBrands(brandIds: readonly string[]): Promise<OrderView[]> {
+    if (!brandIds.length) return [];
+    const query = serviceOrdersForBrandsQuery(brandIds);
+    const rows = await this.query(query.sql, query.values);
+    return rows.map((row) => orderFrom(orderRow.parse(row)));
+  }
+
+  async orderById(orderId: string): Promise<StoredOrderRecord | null> {
+    const query = serviceOrderByIdQuery(orderId);
+    const [row] = await this.query(query.sql, query.values);
+    if (!row) return null;
+    const parsed = storedOrderRow.parse(row);
+    return { ownerId: parsed.ownerId, order: orderFrom(parsed) };
+  }
+
+  async archivedOwnedBrandIds(ownerId: string) {
+    const rows = await this.query(
+      `SELECT b.id AS "brandId", v.name AS "name"
+       FROM brand b
+       LEFT JOIN brand_version v ON v.brand_id = b.id AND v.version = b.entity_version
+       WHERE b.owner_id = ? AND b.status = 'archived' AND b.frozen_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM brand_member_grant g WHERE g.brand_id = b.id)
+       ORDER BY b.id
+       LIMIT ?`,
+      [ownerId, orderListLimit],
+    );
+    return rows.map((row) => {
+      const parsed = brandOptionRow.parse(row);
+      return { id: parsed.brandId, name: parsed.name ?? parsed.brandId };
+    });
   }
 
   async ownedBrands(ownerId: string) {

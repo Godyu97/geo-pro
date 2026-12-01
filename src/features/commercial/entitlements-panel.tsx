@@ -53,7 +53,12 @@ function packageFields(data: FormData) {
   };
 }
 
-function useEntitlementWrite(url: string, success: Success, fields: (data: FormData) => object) {
+function useEntitlementWrite(
+  url: string,
+  success: Success,
+  fields: (data: FormData) => object,
+  returnPath: string,
+) {
   const router = useRouter();
   const inFlight = useRef(false);
   const [pending, setPending] = useState(false);
@@ -113,20 +118,50 @@ function SubmitFeedback({ label, pending, notice, t, invalidInput = "INVALID_INP
   );
 }
 
-export function EntitlementsPanel({ workspace, messages }: { workspace: EntitlementWorkspace; messages: Copy }) {
+export function EntitlementsPanel({
+  workspace,
+  messages,
+  selectedBrandId,
+}: {
+  workspace: EntitlementWorkspace;
+  messages: Copy;
+  selectedBrandId?: string;
+}) {
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
-  const names = new Map(workspace.brands.map((brand) => [brand.id, brand.name]));
+  const writableSet = new Set(workspace.writableBrandIds);
+  const activeReturnPath = selectedBrandId
+    ? `${returnPath}?brandId=${encodeURIComponent(selectedBrandId)}`
+    : returnPath;
   return (
     <div className="min-w-0 space-y-6">
-      {workspace.brands.length === 0 ? <p className={emptyClass}>{t("noBrands")}</p> : <RegisterForm t={t} brands={workspace.brands} />}
+      {workspace.brands.length === 0 ? (
+        <p className={emptyClass}>
+          {Object.keys(workspace.brandNames).length > 0 ? t("readOnlyNotice") : t("noBrands")}
+        </p>
+      ) : (
+        <RegisterForm
+          key={selectedBrandId ?? "all"}
+          t={t}
+          brands={workspace.brands}
+          selectedBrandId={selectedBrandId}
+          returnPath={activeReturnPath}
+        />
+      )}
       <section className="space-y-3" aria-labelledby="service-entitlements-list-heading">
         <h2 id="service-entitlements-list-heading" tabIndex={-1} className="scroll-mt-20 rounded-sm text-lg font-semibold focus-visible:ring-2 focus-visible:ring-ring">{t("myEntitlements")}</h2>
         {workspace.entitlements.length === 0 ? <p className={emptyClass}>{t("empty")}</p> : (
           <ul className="space-y-3">
             {workspace.entitlements.map((entitlement) => (
               <li key={entitlement.id} className="min-w-0">
-                <EntitlementCard entitlement={entitlement} brandName={names.get(entitlement.brandId) ?? entitlement.brandId} locale={locale} t={t} />
+                <EntitlementCard
+                  entitlement={entitlement}
+                  brandName={workspace.brandNames[entitlement.brandId] ?? entitlement.brandId}
+                  canWrite={writableSet.has(entitlement.brandId)}
+                  returnPath={activeReturnPath}
+                  locale={locale}
+                  t={t}
+                />
               </li>
             ))}
           </ul>
@@ -136,7 +171,21 @@ export function EntitlementsPanel({ workspace, messages }: { workspace: Entitlem
   );
 }
 
-function EntitlementCard({ entitlement, brandName, locale, t }: { entitlement: EntitlementView; brandName: string; locale: Locale; t: Translator }) {
+function EntitlementCard({
+  entitlement,
+  brandName,
+  canWrite,
+  returnPath,
+  locale,
+  t,
+}: {
+  entitlement: EntitlementView;
+  brandName: string;
+  canWrite: boolean;
+  returnPath: string;
+  locale: Locale;
+  t: Translator;
+}) {
   const id = `service-entitlement-${entitlement.id}`;
   const kind = t(entitlement.kind === "trial" ? "kindTrial" : "kindQuote");
   const date = new Date(entitlement.createdAt);
@@ -165,23 +214,36 @@ function EntitlementCard({ entitlement, brandName, locale, t }: { entitlement: E
           </dl>
         ))}
       </div>
-      <UsageForm entitlementId={entitlement.id} t={t} />
-      <ReviseForm entitlementId={entitlement.id} t={t} />
+      {canWrite && <UsageForm entitlementId={entitlement.id} returnPath={returnPath} t={t} />}
+      {canWrite && <ReviseForm entitlementId={entitlement.id} returnPath={returnPath} t={t} />}
     </article>
   );
 }
 
-function RegisterForm({ brands, t }: { brands: EntitlementWorkspace["brands"]; t: Translator }) {
+function RegisterForm({
+  brands,
+  t,
+  selectedBrandId,
+  returnPath,
+}: {
+  brands: EntitlementWorkspace["brands"];
+  t: Translator;
+  selectedBrandId?: string;
+  returnPath: string;
+}) {
+  const defaultBrandId = selectedBrandId && brands.some((brand) => brand.id === selectedBrandId)
+    ? selectedBrandId
+    : brands[0]?.id;
   const operation = useEntitlementWrite(endpoint, "saved", (data) => ({
     brandId: String(data.get("brandId") ?? ""),
     ...packageFields(data),
-  }));
+  }), returnPath);
   return (
     <form onSubmit={operation.submit} aria-labelledby="service-entitlement-register" className="min-w-0 max-w-2xl space-y-4 rounded-xl border bg-card p-4">
       <h2 id="service-entitlement-register" className="text-lg font-semibold">{t("registerTitle")}</h2>
       <label className="block space-y-1 text-sm" htmlFor="service-entitlement-brand">
         <span>{t("brand")}</span>
-        <select id="service-entitlement-brand" name="brandId" required className={fieldClass}>
+        <select id="service-entitlement-brand" name="brandId" required defaultValue={defaultBrandId} className={fieldClass}>
           {brands.map((brand) => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
         </select>
       </label>
@@ -191,8 +253,8 @@ function RegisterForm({ brands, t }: { brands: EntitlementWorkspace["brands"]; t
   );
 }
 
-function ReviseForm({ entitlementId, t }: { entitlementId: string; t: Translator }) {
-  const operation = useEntitlementWrite(`${endpoint}/${entitlementId}/revise`, "revised", packageFields);
+function ReviseForm({ entitlementId, returnPath, t }: { entitlementId: string; returnPath: string; t: Translator }) {
+  const operation = useEntitlementWrite(`${endpoint}/${entitlementId}/revise`, "revised", packageFields, returnPath);
   const id = `service-entitlement-revise-${entitlementId}`;
   return (
     <details className="border-t">
@@ -205,11 +267,11 @@ function ReviseForm({ entitlementId, t }: { entitlementId: string; t: Translator
   );
 }
 
-function UsageForm({ entitlementId, t }: { entitlementId: string; t: Translator }) {
+function UsageForm({ entitlementId, returnPath, t }: { entitlementId: string; returnPath: string; t: Translator }) {
   const operation = useEntitlementWrite(`${endpoint}/${entitlementId}/usage`, "usageSaved", (data) => ({
     kind: String(data.get("kind") ?? ""),
     quantity: wholeNumber(data.get("quantity")),
-  }));
+  }), returnPath);
   const id = `service-entitlement-usage-${entitlementId}`;
   return (
     <details className="border-t">

@@ -2958,6 +2958,7 @@ CREATE TABLE `service_order` (
 );
 
 CREATE INDEX `service_order_owner_idx` ON `service_order` (`owner_id`,`created_at`,`id`);
+CREATE INDEX `service_order_brand_idx` ON `service_order` (`brand_id`,`created_at`,`id`);
 CREATE TABLE `whitelabel_share` (
 	`id` text PRIMARY KEY NOT NULL,
 	`brand_id` text NOT NULL,
@@ -3379,6 +3380,7 @@ CREATE TABLE `service_entitlement` (
 
 CREATE UNIQUE INDEX `service_entitlement_brand_kind_version_uidx` ON `service_entitlement` (`brand_id`,`kind`,`version`);
 CREATE INDEX `service_entitlement_owner_idx` ON `service_entitlement` (`owner_id`,`created_at`,`id`);
+CREATE INDEX `service_entitlement_brand_idx` ON `service_entitlement` (`brand_id`,`created_at`,`id`);
 CREATE TABLE `industry_pack` (
 	`id` text PRIMARY KEY NOT NULL,
 	`brand_id` text NOT NULL,

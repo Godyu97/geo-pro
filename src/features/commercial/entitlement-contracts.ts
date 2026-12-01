@@ -91,6 +91,8 @@ export type UsageView = {
 export type EntitlementWorkspace = {
   entitlements: EntitlementView[];
   brands: { id: string; name: string }[];
+  writableBrandIds: string[];
+  brandNames: Record<string, string>;
 };
 
 function record(body: unknown) {

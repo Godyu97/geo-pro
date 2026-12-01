@@ -1,0 +1,2 @@
+CREATE INDEX `service_order_brand_idx` ON `service_order` (`brand_id`,`created_at`,`id`);--> statement-breakpoint
+CREATE INDEX `service_entitlement_brand_idx` ON `service_entitlement` (`brand_id`,`created_at`,`id`);

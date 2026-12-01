@@ -3360,6 +3360,7 @@ CREATE UNIQUE INDEX "brand_delegation_pair_uidx" ON "brand_delegation" USING btr
 CREATE INDEX "brand_delegation_org_idx" ON "brand_delegation" USING btree ("organization_id","brand_id");
 CREATE INDEX "delegation_action_delegation_idx" ON "delegation_action" USING btree ("delegation_id","status");
 CREATE INDEX "service_order_owner_idx" ON "service_order" USING btree ("owner_id","created_at","id");
+CREATE INDEX "service_order_brand_idx" ON "service_order" USING btree ("brand_id","created_at","id");
 CREATE INDEX "whitelabel_share_owner_idx" ON "whitelabel_share" USING btree ("owner_id","created_at","id");
 CREATE INDEX "whitelabel_share_brand_idx" ON "whitelabel_share" USING btree ("brand_id","created_at","id");
 CREATE INDEX "whitelabel_share_snapshot_idx" ON "whitelabel_share" USING btree ("snapshot_id");
@@ -3389,6 +3390,7 @@ CREATE INDEX "brand_delivery_export_job_idx" ON "brand_delivery" USING btree ("e
 CREATE INDEX "entitlement_usage_entitlement_idx" ON "entitlement_usage" USING btree ("entitlement_id","created_at","id");
 CREATE UNIQUE INDEX "service_entitlement_brand_kind_version_uidx" ON "service_entitlement" USING btree ("brand_id","kind","version");
 CREATE INDEX "service_entitlement_owner_idx" ON "service_entitlement" USING btree ("owner_id","created_at","id");
+CREATE INDEX "service_entitlement_brand_idx" ON "service_entitlement" USING btree ("brand_id","created_at","id");
 CREATE INDEX "industry_pack_owner_idx" ON "industry_pack" USING btree ("owner_id","created_at","id");
 CREATE INDEX "industry_pack_owner_brand_idx" ON "industry_pack" USING btree ("owner_id","brand_id","created_at","id");
 CREATE INDEX "industry_pack_question_pack_idx" ON "industry_pack_question" USING btree ("pack_id","created_at","id");

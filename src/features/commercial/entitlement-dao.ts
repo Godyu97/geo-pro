@@ -37,6 +37,10 @@ const joinedRow = entitlementRow.extend({
   usageQuantity: z.number().int().min(1).max(entitlementQuotaMax).nullable(),
 }).strict();
 
+const storedJoinedRow = joinedRow.extend({
+  ownerId: z.string().min(1).max(128),
+}).strict();
+
 const usageRow = z.object({
   id: brandIdSchema,
   entitlementId: brandIdSchema,
@@ -49,6 +53,11 @@ const brandOptionRow = z.object({
   brandId: brandIdSchema,
   name: z.string().min(1).nullable(),
 });
+
+export type StoredEntitlementRecord = {
+  ownerId: string;
+  entitlement: EntitlementView;
+};
 
 const entitlementColumns = `id, brand_id AS "brandId", version, kind,
   monitoring_quota AS "monitoringQuota", content_quota AS "contentQuota", labor_quota AS "laborQuota",
@@ -84,6 +93,39 @@ export function ownerEntitlementQuery(entitlementId: string, ownerId: string) {
       WHERE e.id = ? AND e.owner_id = ?
       ORDER BY u.created_at, u.id`,
     values: [entitlementId, ownerId] as QueryValue[],
+  };
+}
+
+export function brandEntitlementsQuery(brandIds: readonly string[]) {
+  return {
+    sql: `SELECT e.id, e.brand_id AS "brandId", e.version, e.kind,
+        e.monitoring_quota AS "monitoringQuota", e.content_quota AS "contentQuota", e.labor_quota AS "laborQuota",
+        e.created_at AS "createdAt",
+        u.id AS "usageId", u.kind AS "usageKind", u.quantity AS "usageQuantity"
+      FROM (
+        SELECT id, brand_id, version, kind, monitoring_quota, content_quota, labor_quota, created_at
+        FROM service_entitlement
+        WHERE brand_id IN (${brandIds.map(() => "?").join(", ")})
+        ORDER BY created_at, id
+        LIMIT ?
+      ) e
+      LEFT JOIN entitlement_usage u ON u.entitlement_id = e.id
+      ORDER BY e.created_at, e.id, u.created_at, u.id`,
+    values: [...brandIds, entitlementListLimit] as QueryValue[],
+  };
+}
+
+export function brandEntitlementByIdQuery(entitlementId: string) {
+  return {
+    sql: `SELECT e.id, e.brand_id AS "brandId", e.owner_id AS "ownerId", e.version, e.kind,
+        e.monitoring_quota AS "monitoringQuota", e.content_quota AS "contentQuota", e.labor_quota AS "laborQuota",
+        e.created_at AS "createdAt",
+        u.id AS "usageId", u.kind AS "usageKind", u.quantity AS "usageQuantity"
+      FROM service_entitlement e
+      LEFT JOIN entitlement_usage u ON u.entitlement_id = e.id
+      WHERE e.id = ?
+      ORDER BY u.created_at, u.id`,
+    values: [entitlementId] as QueryValue[],
   };
 }
 
@@ -148,6 +190,39 @@ export class EntitlementDao {
     const rows = await this.query(query.sql, query.values);
     const [entitlement] = groupEntitlements(rows.map((row) => joinedRow.parse(row)));
     return entitlement ?? null;
+  }
+
+  async entitlementsForBrands(brandIds: readonly string[]): Promise<EntitlementView[]> {
+    if (!brandIds.length) return [];
+    const query = brandEntitlementsQuery(brandIds);
+    const rows = await this.query(query.sql, query.values);
+    return groupEntitlements(rows.map((row) => joinedRow.parse(row)));
+  }
+
+  async entitlementById(entitlementId: string): Promise<StoredEntitlementRecord | null> {
+    const query = brandEntitlementByIdQuery(entitlementId);
+    const rows = await this.query(query.sql, query.values);
+    if (rows.length === 0) return null;
+    const parsedRows = rows.map((row) => storedJoinedRow.parse(row));
+    const [entitlement] = groupEntitlements(parsedRows);
+    return entitlement ? { ownerId: parsedRows[0].ownerId, entitlement } : null;
+  }
+
+  async archivedOwnedBrandIds(ownerId: string) {
+    const rows = await this.query(
+      `SELECT b.id AS "brandId", v.name AS "name"
+       FROM brand b
+       LEFT JOIN brand_version v ON v.brand_id = b.id AND v.version = b.entity_version
+       WHERE b.owner_id = ? AND b.status = 'archived' AND b.frozen_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM brand_member_grant g WHERE g.brand_id = b.id)
+       ORDER BY b.id
+       LIMIT ?`,
+      [ownerId, entitlementListLimit],
+    );
+    return rows.map((row) => {
+      const parsed = brandOptionRow.parse(row);
+      return { id: parsed.brandId, name: parsed.name ?? parsed.brandId };
+    });
   }
 
   async ownedBrands(ownerId: string) {
@@ -224,6 +299,7 @@ export class EntitlementDao {
            COALESCE((SELECT MAX(version) FROM service_entitlement WHERE brand_id = e.brand_id AND kind = ?), 0) + 1,
            ?, ?, ?, ?, ?
          FROM service_entitlement e
+         JOIN brand b ON b.id = e.brand_id AND b.owner_id = e.owner_id AND b.status = 'active' AND b.frozen_at IS NULL
          WHERE e.id = ? AND e.owner_id = ?
          RETURNING ${entitlementColumns}`,
         [
@@ -258,6 +334,7 @@ export class EntitlementDao {
       `INSERT INTO entitlement_usage (id, entitlement_id, kind, quantity, created_at)
        SELECT ?, e.id, ?, ?, ?
        FROM service_entitlement e
+       JOIN brand b ON b.id = e.brand_id AND b.owner_id = e.owner_id AND b.status = 'active' AND b.frozen_at IS NULL
        WHERE e.id = ? AND e.owner_id = ?
        RETURNING id, entitlement_id AS "entitlementId", kind, quantity, created_at AS "createdAt"`,
       [row.id, row.kind, row.quantity, row.createdAt, row.entitlementId, row.ownerId],

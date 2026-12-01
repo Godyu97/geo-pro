@@ -87,12 +87,24 @@ export async function entitlementListResponse(request: Request) {
   const userId = gate.session.session.user.id;
   try {
     if (keys.length === 0) return json(await listServiceEntitlements(getConnection(), userId));
-    if (keys.length !== 1 || keys[0] !== "id") return failure("INVALID_INPUT");
-    const id = brandIdSchema.safeParse(url.searchParams.get("id"));
-    if (!id.success) return failure("INVALID_INPUT");
-    const result = await readServiceEntitlement(getConnection(), userId, id.data);
-    if ("error" in result) return failure(result.error);
-    return json(result);
+    if (keys.length !== 1) return failure("INVALID_INPUT");
+    if (keys[0] === "id") {
+      if (url.searchParams.getAll("id").length !== 1) return failure("INVALID_INPUT");
+      const id = brandIdSchema.safeParse(url.searchParams.get("id"));
+      if (!id.success) return failure("INVALID_INPUT");
+      const result = await readServiceEntitlement(getConnection(), userId, id.data);
+      if ("error" in result) return failure(result.error);
+      return json(result);
+    }
+    if (keys[0] === "brandId") {
+      if (url.searchParams.getAll("brandId").length !== 1) return failure("INVALID_INPUT");
+      const brandId = brandIdSchema.safeParse(url.searchParams.get("brandId"));
+      if (!brandId.success) return failure("INVALID_INPUT");
+      const result = await listServiceEntitlements(getConnection(), userId, undefined, brandId.data);
+      if ("error" in result) return failure(result.error);
+      return json(result);
+    }
+    return failure("INVALID_INPUT");
   } catch {
     const traceId = randomUUID();
     console.error("entitlement-list-unavailable", { traceId });

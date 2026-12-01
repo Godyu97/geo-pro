@@ -18,6 +18,7 @@ export const serviceEntitlement = pgTable("service_entitlement", {
 }, (table) => [
   uniqueIndex("service_entitlement_brand_kind_version_uidx").on(table.brandId, table.kind, table.version),
   index("service_entitlement_owner_idx").on(table.ownerId, table.createdAt, table.id),
+  index("service_entitlement_brand_idx").on(table.brandId, table.createdAt, table.id),
   check("service_entitlement_state_check", sql`${table.kind} in ('trial', 'quote')
     and ${table.version} between 1 and 1000000
     and ${table.monitoringQuota} between 0 and 1000000

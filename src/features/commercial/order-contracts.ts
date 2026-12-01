@@ -40,6 +40,7 @@ export type OrderView = {
 export type OrderWorkspace = {
   orders: OrderView[];
   brands: { id: string; name: string }[];
+  brandNames: Record<string, string>;
 };
 
 // Amount and currency are stored values. Interface language does not convert them.
