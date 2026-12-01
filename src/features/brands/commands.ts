@@ -7,6 +7,7 @@ import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { hasVerifiedEmail } from "../../lib/auth/verified-email.ts";
 import { MaintenanceDao } from "../maintenance/dao.ts";
+import { authorizeBrandOwner } from "../team-access/brand-scope.ts";
 import { ensurePersonalGroup } from "../team-access/platform-role.ts";
 import { brandDeadlineSchema, type BrandCommand, type BrandErrorCode, type BrandMutation } from "./contracts.ts";
 import { BrandDao, type BrandRecord } from "./dao.ts";
@@ -117,45 +118,66 @@ async function applyCommand(
 }
 
 export async function executeBrandCommand(
-  connection: DatabaseConnection, ownerId: string, command: BrandCommand,
+  connection: DatabaseConnection, actorId: string, command: BrandCommand,
   session?: BrandRecoverySession, clock = () => new Date(), cache?: CacheStore,
 ): Promise<CommandResult> {
-  if (command.actorId !== ownerId) return { error: "SESSION_CHANGED" };
+  if (command.actorId !== actorId) return { error: "SESSION_CHANGED" };
   const fingerprint = createHash("sha256").update(JSON.stringify(command)).digest("hex");
   const brandId = "target" in command ? command.target?.brandId ?? null : command.brandId;
 
-  // The owner lock serializes their writes in PostgreSQL. SQLite uses the
-  // connection's BEGIN IMMEDIATE transaction, with the same consistency rules.
-  const committed = await connection.transaction(async (transaction): Promise<CommandResult> => {
+  // The owner lock serializes writes in PostgreSQL (SQLite uses BEGIN IMMEDIATE),
+  // and group/brand owner authorization is re-verified after acquiring the lock.
+  const committed = await connection.transaction(async (transaction): Promise<
+    { result: CommandResult; brandOwnerId: string | null }
+  > => {
     const dao = new BrandDao(transaction);
-    if (!await dao.lockOwner(ownerId)) return { error: "SESSION_REQUIRED" };
-    const deletion = command.action === "freeze" || command.action === "recover";
-    const state = deletion ? await dao.deletionState(ownerId, command.brandId) : null;
-    if (command.action === "recover" && state && await new PurgeDao(transaction).receipt({ ownerId, brandId: command.brandId })) {
-      return { error: "RECOVERY_EXPIRED" };
-    }
-    const current = !deletion && brandId ? await dao.owned(ownerId, brandId) : null;
-    if (brandId && !state && !current) return { error: "NOT_FOUND" };
-    const previous = await dao.operation(ownerId, command.operationId);
-    if (previous) {
-      return previous.fingerprint === fingerprint
-        ? { mutation: previous.mutation }
-        : { error: "OPERATION_CONFLICT" };
-    }
     const now = clock();
+    const nowIso = now.toISOString();
+    const deletion = command.action === "freeze" || command.action === "recover";
+    let brandOwnerId = actorId;
+    if (brandId) {
+      const initial = await authorizeBrandOwner(transaction, actorId, brandId, { allowFrozen: deletion }, nowIso);
+      if (!initial) return { result: { error: "NOT_FOUND" }, brandOwnerId: null };
+      if (!await dao.lockOwner(initial.ownerId)) return { result: { error: "NOT_FOUND" }, brandOwnerId: null };
+      let verified = await authorizeBrandOwner(transaction, actorId, brandId, { allowFrozen: deletion }, nowIso);
+      if (verified && verified.ownerId !== initial.ownerId) {
+        if (!await dao.lockOwner(verified.ownerId)) return { result: { error: "NOT_FOUND" }, brandOwnerId: null };
+        verified = await authorizeBrandOwner(transaction, actorId, brandId, { allowFrozen: deletion }, nowIso);
+      }
+      if (!verified) return { result: { error: "NOT_FOUND" }, brandOwnerId: null };
+      brandOwnerId = verified.ownerId;
+    } else if (!await dao.lockOwner(actorId)) {
+      return { result: { error: "SESSION_REQUIRED" }, brandOwnerId: null };
+    }
+
+    const state = deletion ? await dao.deletionState(brandOwnerId, command.brandId) : null;
+    if (command.action === "recover" && state && await new PurgeDao(transaction).receipt({ ownerId: brandOwnerId, brandId: command.brandId })) {
+      return { result: { error: "RECOVERY_EXPIRED" }, brandOwnerId };
+    }
+    const current = !deletion && brandId ? await dao.owned(brandOwnerId, brandId) : null;
+    if (brandId && !state && !current) return { result: { error: "NOT_FOUND" }, brandOwnerId };
+    const previous = await dao.operation(brandOwnerId, command.operationId);
+    if (previous) {
+      return {
+        result: previous.fingerprint === fingerprint
+          ? { mutation: previous.mutation }
+          : { error: "OPERATION_CONFLICT" },
+        brandOwnerId,
+      };
+    }
     const result = command.action === "freeze" || command.action === "recover"
-      ? state ? await applyDeletion(dao, ownerId, state, command, now, session) : { error: "NOT_FOUND" } as const
-      : await applyCommand(dao, ownerId, brandId, current, command, now.toISOString());
+      ? state ? await applyDeletion(dao, brandOwnerId, state, command, now, session) : { error: "NOT_FOUND" } as const
+      : await applyCommand(dao, brandOwnerId, brandId, current, command, nowIso);
     if ("mutation" in result) {
       const scope = result.mutation.kind === "draft" ? brandId ?? "new" : result.mutation.id;
-      await dao.recordOperation(ownerId, command.operationId, fingerprint, result.mutation, now.toISOString(), scope);
+      await dao.recordOperation(brandOwnerId, command.operationId, fingerprint, result.mutation, nowIso, scope);
     }
-    return result;
+    return { result, brandOwnerId };
   });
-  if ("mutation" in committed && committed.mutation.kind !== "draft") {
-    await invalidateEvidenceOverview(ownerId, committed.mutation.id, cache ?? openCache());
+  if ("mutation" in committed.result && committed.result.mutation.kind !== "draft" && committed.brandOwnerId) {
+    await invalidateEvidenceOverview(committed.brandOwnerId, committed.result.mutation.id, cache ?? openCache());
   }
-  return committed;
+  return committed.result;
 }
 
 // Controlled server CLI only. The operator verifies the earlier request using

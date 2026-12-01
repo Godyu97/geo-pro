@@ -15,6 +15,18 @@ function expired(expiresAt: string | null, now: string) {
   return expiresAt !== null && expiresAt <= now;
 }
 
+function resolveBrandRole(
+  row: NonNullable<Awaited<ReturnType<TeamAccessDao["brandActor"]>>>,
+  actorId: string,
+  now: string,
+): TeamRole | null {
+  if (row.groupId !== null && row.groupActive === 0) return null;
+  const grantOpen = row.role !== null && row.active === 1 && !expired(row.expiresAt, now);
+  if (grantOpen && row.role) return row.role;
+  if (row.ownerId === actorId && row.hasGrant !== 1) return "owner";
+  return null;
+}
+
 export async function authorizeBrandActor(
   db: QueryConnection,
   actorId: string,
@@ -24,15 +36,26 @@ export async function authorizeBrandActor(
 ): Promise<BrandScope | null> {
   const row = await new TeamAccessDao(db).brandActor(actorId, brandId);
   if (!row || row.frozenAt) return null;
-  if (row.groupId !== null && row.groupActive === 0) return null;
-  const grantOpen = row.role !== null && row.active === 1 && !expired(row.expiresAt, now);
-  let role: TeamRole | null = null;
-  if (grantOpen && row.role) role = row.role;
-  else if (row.ownerId === actorId && row.hasGrant !== 1) role = "owner";
+  const role = resolveBrandRole(row, actorId, now);
   if (!role || !brandDutyAllows(role, action)) return null;
   if (action !== "read" && row.status !== "active") return null;
   if (role !== "owner" && row.status !== "active") return null;
   return { ownerId: row.ownerId, brandId, role };
+}
+
+export async function authorizeBrandOwner(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+  options?: { allowFrozen?: boolean },
+  now = new Date().toISOString(),
+): Promise<BrandScope | null> {
+  const row = await new TeamAccessDao(db).brandActor(actorId, brandId);
+  if (!row) return null;
+  if (row.frozenAt && !options?.allowFrozen) return null;
+  const role = resolveBrandRole(row, actorId, now);
+  if (role !== "owner") return null;
+  return { ownerId: row.ownerId, brandId, role: "owner" };
 }
 
 export async function workspaceBrand(

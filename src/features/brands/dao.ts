@@ -128,6 +128,42 @@ export class BrandDao {
     };
   }
 
+  async archivedForActor(actorId: string, now: string, cursor?: ArchiveCursor) {
+    const before = cursor ? "AND (b.created_at, b.id) < (?, ?)" : "";
+    const rows = await this.query(`SELECT ${brandColumns},
+      (SELECT v.name FROM brand_version v WHERE v.brand_id = b.id AND v.version = b.entity_version) AS name
+      FROM brand b
+      LEFT JOIN brand_group bg ON bg.brand_id = b.id
+      WHERE b.owner_id = ? AND b.status = 'archived' AND b.frozen_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM brand_member_grant g WHERE g.brand_id = b.id)
+        AND (bg.group_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM team_group_member gm WHERE gm.group_id = bg.group_id AND gm.user_id = ? AND gm.active = 0
+        ))
+        ${before}
+      UNION ALL
+      SELECT ${brandColumns},
+        (SELECT v.name FROM brand_version v WHERE v.brand_id = b.id AND v.version = b.entity_version) AS name
+      FROM brand_member_grant g
+      JOIN brand b ON b.id = g.brand_id
+      LEFT JOIN brand_group bg ON bg.brand_id = b.id
+      WHERE g.user_id = ? AND g.role = 'owner' AND g.active = 1 AND (g.expires_at IS NULL OR g.expires_at > ?)
+        AND b.status = 'archived' AND b.frozen_at IS NULL
+        AND (bg.group_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM team_group_member gm WHERE gm.group_id = bg.group_id AND gm.user_id = g.user_id AND gm.active = 0
+        ))
+        ${before}
+      ORDER BY "createdAt" DESC, id DESC LIMIT ?`,
+    cursor
+      ? [actorId, actorId, cursor.at, cursor.id, actorId, now, cursor.at, cursor.id, brandPageSize + 1]
+      : [actorId, actorId, actorId, now, brandPageSize + 1]);
+    const items = z.array(summarySchema).parse(rows);
+    const last = items[brandPageSize - 1];
+    return {
+      items: items.slice(0, brandPageSize),
+      next: items.length > brandPageSize && last ? { at: last.createdAt, id: last.id } : null,
+    };
+  }
+
   async owned(ownerId: string, id: string) {
     const [row] = await this.query(`SELECT ${brandColumns} FROM brand b
       WHERE b.owner_id = ? AND b.id = ? AND b.frozen_at IS NULL`, [ownerId, id]);
@@ -167,6 +203,40 @@ export class BrandDao {
       FROM brand WHERE owner_id = ? AND frozen_at IS NOT NULL ${before}
       ORDER BY frozen_at DESC, id DESC LIMIT ?`,
     cursor ? [ownerId, cursor.at, cursor.id, brandPageSize + 1] : [ownerId, brandPageSize + 1]);
+    const items = z.array(frozenBrandSchema).parse(rows);
+    const last = items[brandPageSize - 1];
+    return {
+      items: items.slice(0, brandPageSize),
+      next: items.length > brandPageSize && last ? { at: last.frozenAt, id: last.id } : null,
+    };
+  }
+
+  async frozenForActor(actorId: string, now: string, cursor?: ArchiveCursor) {
+    const before = cursor ? "AND (b.frozen_at, b.id) < (?, ?)" : "";
+    const rows = await this.query(`SELECT b.id, b.revision, b.frozen_at AS "frozenAt", b.restore_until AS "restoreUntil"
+      FROM brand b
+      LEFT JOIN brand_group bg ON bg.brand_id = b.id
+      WHERE b.owner_id = ? AND b.frozen_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM brand_member_grant g WHERE g.brand_id = b.id)
+        AND (bg.group_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM team_group_member gm WHERE gm.group_id = bg.group_id AND gm.user_id = ? AND gm.active = 0
+        ))
+        ${before}
+      UNION ALL
+      SELECT b.id, b.revision, b.frozen_at AS "frozenAt", b.restore_until AS "restoreUntil"
+      FROM brand_member_grant g
+      JOIN brand b ON b.id = g.brand_id
+      LEFT JOIN brand_group bg ON bg.brand_id = b.id
+      WHERE g.user_id = ? AND g.role = 'owner' AND g.active = 1 AND (g.expires_at IS NULL OR g.expires_at > ?)
+        AND b.frozen_at IS NOT NULL
+        AND (bg.group_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM team_group_member gm WHERE gm.group_id = bg.group_id AND gm.user_id = g.user_id AND gm.active = 0
+        ))
+        ${before}
+      ORDER BY "frozenAt" DESC, id DESC LIMIT ?`,
+    cursor
+      ? [actorId, actorId, cursor.at, cursor.id, actorId, now, cursor.at, cursor.id, brandPageSize + 1]
+      : [actorId, actorId, actorId, now, brandPageSize + 1]);
     const items = z.array(frozenBrandSchema).parse(rows);
     const last = items[brandPageSize - 1];
     return {

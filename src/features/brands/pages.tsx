@@ -277,12 +277,14 @@ export async function BrandIndexPage({ searchParams }: { searchParams: Promise<Q
   const cursor = archiveCursorSchema.safeParse({ at: query.before, id: query.id });
   const frozenCursor = archiveCursorSchema.safeParse({ at: query.frozenBefore, id: query.frozenId });
   const result = await readBrandData(async (dao) => {
-    const [active, archive, frozen, accessible] = await Promise.all([
+    const now = new Date().toISOString();
+    const [rawActive, archive, frozen, accessible] = await Promise.all([
       dao.active(user.id),
-      dao.archived(user.id, cursor.data),
-      dao.frozen(user.id, frozenCursor.data),
-      new TeamAccessDao(getConnection()).accessibleBrands(user.id, new Date().toISOString()),
+      dao.archivedForActor(user.id, now, cursor.data),
+      dao.frozenForActor(user.id, now, frozenCursor.data),
+      new TeamAccessDao(getConnection()).accessibleBrands(user.id, now),
     ]);
+    const active = rawActive && accessible.some((row) => row.brandId === rawActive.id) ? rawActive : null;
     const extraIds = accessible.filter((row) => row.brandId !== active?.id).map((row) => row.brandId);
     const extraScopes = extraIds.length > 0 ? await new TeamAccessDao(getConnection()).brandScopes(extraIds) : [];
     const roleByBrand = new Map(accessible.map((row) => [row.brandId, row.role]));
@@ -489,15 +491,14 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
   const version = brandVersionParam.safeParse(query.version);
   if (!brandIdSchema.safeParse(id).success || (query.version !== undefined && !version.success)) notFound();
   const href = "/dashboard/brands/" + id;
-  const scope = await authorizeBrandActor(getConnection(), user.id, id, "read");
-  if (!scope) notFound();
-  const canManage = scope.role === "owner";
-  const canWrite = scope.role !== "read_only";
   const result = await readBrandData(async (dao) => {
+    const scope = await authorizeBrandActor(dao.connectionForWrite(), user.id, id, "read");
+    if (!scope) return null;
     const brand = await dao.version(scope.ownerId, id, version.data);
     if (!brand) return null;
-    const editing = canManage && query.edit === "1" && query.version === undefined && brand.status === "active";
+    const editing = scope.role === "owner" && query.edit === "1" && query.version === undefined && brand.status === "active";
     return {
+      scope,
       brand, editing, draft: editing ? await dao.draft(scope.ownerId, id) : null,
       retention: editing ? null : await dao.retentionView(scope.ownerId, id),
     };
@@ -520,7 +521,9 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
     );
   }
   if (!result.data) notFound();
-  const { brand, editing, draft, retention } = result.data;
+  const { scope, brand, editing, draft, retention } = result.data;
+  const canManage = scope.role === "owner";
+  const canWrite = scope.role !== "read_only";
   const messages = getMessages(locale).brands;
   if (editing) return (
     <BrandFrame title={t("editTitle")} back={href} backLabel={t("viewBrand")}>

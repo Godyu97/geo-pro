@@ -54,6 +54,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，商业报价订单 `/dashboard/commercial/orders` 与套餐权益 `/dashboard/commercial/entitlements`（及 `/api/commercial/orders`、`/api/commercial/entitlements`）已接入组内品牌授权与 `?brandId=...` 上下文，写入保持品牌原 `ownerId` 归属。开发环境已实测持久 `member` 从 `/dashboard/settings` 进入并带 `?brandId=674a4755` 分别登记报价订单、套餐权益 v1/v2 与用量并由 `owner` 回读，`readonly` 仅可查看并隐藏/拒绝写入（`403`），`outsider` 不可访问或读写（`404`）。见 [#213 组内品牌报价订单与套餐权益](M2-213-commercial-orders-entitlements-authorization.md)。
 
+2026-12-01，组内通过团队授权提升为 `owner` 的品牌负责人（非品牌原始创建者）已接入 `/dashboard/brands` 归档/冻结列表、`/dashboard/brands/[id]`、`/dashboard/brands/[id]/delete`、`/dashboard/brands/[id]/recovery` 与 `/api/brands`（`executeBrandCommand`、`readDeletionPreview`、`readDeletionRecovery`），在事务行锁后重验权限并保持原 `owner_id` 归属。开发环境已实测提升后的 `owner` 完成编辑回读、归档与恢复、删除影响预览与冻结并在重新登录后从 `/recovery` 恢复重开，`member`、`read_only` 与 `outsider` 均被拒绝执行管理写操作（`404`）。见 [#215 组内提升负责人品牌管理](M1-215-group-owner-brand-management.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

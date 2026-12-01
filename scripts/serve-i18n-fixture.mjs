@@ -675,33 +675,49 @@ await writeFile(entityRevisions, entityRevisionsSource
 
 const deletionService = path.join(fixture, "src/features/brands/service.ts");
 const deletionServiceSource = await readFile(deletionService, "utf8");
-const deletionPreview = `export async function readDeletionPreview(ownerId: string, brandId: string) {
-  return readBrandData((dao) => dao.deletionImpact(ownerId, brandId));
+const deletionPreview = `export async function readDeletionPreview(actorId: string, brandId: string) {
+  return readBrandData(async (dao) => {
+    const scope = await authorizeBrandOwner(dao.connectionForWrite(), actorId, brandId);
+    if (!scope) return null;
+    return dao.deletionImpact(scope.ownerId, brandId);
+  });
 }`;
-const deletionRecovery = `export async function readDeletionRecovery(ownerId: string, brandId: string) {
-  return readBrandData((dao) => dao.deletionState(ownerId, brandId));
+const deletionRecovery = `export async function readDeletionRecovery(actorId: string, brandId: string) {
+  return readBrandData(async (dao) => {
+    const scope = await authorizeBrandOwner(dao.connectionForWrite(), actorId, brandId, { allowFrozen: true });
+    if (!scope) return null;
+    return dao.deletionState(scope.ownerId, brandId);
+  });
 }`;
 assert.ok(deletionServiceSource.includes(deletionPreview) && deletionServiceSource.includes(deletionRecovery));
 await writeFile(deletionService, deletionServiceSource
-  .replace(deletionPreview, `export async function readDeletionPreview(ownerId: string, brandId: string) {
+  .replace(deletionPreview, `export async function readDeletionPreview(actorId: string, brandId: string) {
   if ((await (await import("next/headers")).cookies()).get("geo-brand-deletion-read")?.value === "slow-unavailable") {
     await new Promise(resolve => setTimeout(resolve, 1800));
     throw new Error("Private brand deletion fixture failure");
   }
-  return readBrandData((dao) => dao.deletionImpact(ownerId, brandId));
+  return readBrandData(async (dao) => {
+    const scope = await authorizeBrandOwner(dao.connectionForWrite(), actorId, brandId);
+    if (!scope) return null;
+    return dao.deletionImpact(scope.ownerId, brandId);
+  });
 }`)
-  .replace(deletionRecovery, `export async function readDeletionRecovery(ownerId: string, brandId: string) {
+  .replace(deletionRecovery, `export async function readDeletionRecovery(actorId: string, brandId: string) {
   if ((await (await import("next/headers")).cookies()).get("geo-brand-recovery-read")?.value === "slow-unavailable") {
     await new Promise(resolve => setTimeout(resolve, 1800));
     throw new Error("Private brand recovery fixture failure");
   }
-  return readBrandData((dao) => dao.deletionState(ownerId, brandId));
+  return readBrandData(async (dao) => {
+    const scope = await authorizeBrandOwner(dao.connectionForWrite(), actorId, brandId, { allowFrozen: true });
+    if (!scope) return null;
+    return dao.deletionState(scope.ownerId, brandId);
+  });
 }`));
 
 const deletionCommands = path.join(fixture, "src/features/brands/commands.ts");
 const deletionCommandSource = await readFile(deletionCommands, "utf8");
 const deletionCommand = `export async function executeBrandCommand(
-  connection: DatabaseConnection, ownerId: string, command: BrandCommand,
+  connection: DatabaseConnection, actorId: string, command: BrandCommand,
   session?: BrandRecoverySession, clock = () => new Date(), cache?: CacheStore,
 ): Promise<CommandResult> {`;
 assert.ok(deletionCommandSource.includes(deletionCommand));

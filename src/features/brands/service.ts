@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { getConnection } from "@/lib/db/connection";
+import { authorizeBrandOwner } from "../team-access/brand-scope";
 import { BrandDao } from "./dao";
 
 export function brandUnavailable() {
@@ -26,10 +27,18 @@ export async function readNewBrandWorkspace(ownerId: string) {
   });
 }
 
-export async function readDeletionPreview(ownerId: string, brandId: string) {
-  return readBrandData((dao) => dao.deletionImpact(ownerId, brandId));
+export async function readDeletionPreview(actorId: string, brandId: string) {
+  return readBrandData(async (dao) => {
+    const scope = await authorizeBrandOwner(dao.connectionForWrite(), actorId, brandId);
+    if (!scope) return null;
+    return dao.deletionImpact(scope.ownerId, brandId);
+  });
 }
 
-export async function readDeletionRecovery(ownerId: string, brandId: string) {
-  return readBrandData((dao) => dao.deletionState(ownerId, brandId));
+export async function readDeletionRecovery(actorId: string, brandId: string) {
+  return readBrandData(async (dao) => {
+    const scope = await authorizeBrandOwner(dao.connectionForWrite(), actorId, brandId, { allowFrozen: true });
+    if (!scope) return null;
+    return dao.deletionState(scope.ownerId, brandId);
+  });
 }
