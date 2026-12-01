@@ -62,6 +62,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，账户设置的试点额度按工作区品牌读授权展示，往返用量明细保留同一 `brandId`。开发环境已实测无自建品牌的 `read_only` 账号回读两个授权品牌的采样和生成额度，`member` 可读取指定授权品牌，`outsider` 无法读取组外额度。见 [#218 账户设置的组内品牌额度](M1-218-settings-brand-quotas.md)。
 
+2026-12-01，`draftContentFromBrief`（`POST /api/content` `action: "draft-from-facts"`）已接入 `authorizeBrandActor` 品牌写授权与事务重验，写入保持原负责人 `ownerId` 归属、事实绑定（`withEligibleFacts`）与 `operationId` 幂等重放，并将浏览器端 `FactDraftButton` 操作号切换为 `createOperationId()`。开发环境已实测持久 `member` 从 `/dashboard/content?brandId=674a4755` 打开已确认 Brief `cb7c7b49` 生成待审草稿并由 `owner` 共享回读，`read_only` 页面不展示生成按钮且写接口返回 `403`，`outsider` 返回 `404`。见 [#220 组内成员按品牌写权限生成事实绑定内容草稿](M1-220-member-fact-drafts.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

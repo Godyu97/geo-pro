@@ -4,6 +4,7 @@ import { useState, useTransition, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { createOperationId } from "@/lib/operation-id";
 
 export function FactDraftButton({
   brandId,
@@ -38,7 +39,7 @@ export function FactDraftButton({
           action: "draft-from-facts",
           brandId,
           briefId,
-          operationId: crypto.randomUUID(),
+          operationId: createOperationId(),
         }),
       });
       const payload: unknown = await response.json().catch(() => null);

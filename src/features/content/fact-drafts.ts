@@ -3,12 +3,13 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AiResponseError, createAiResponse, isAiConfigured } from "../../lib/ai/responses.ts";
-import type { DatabaseConnection } from "../../lib/db/connection.ts";
+import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { FactDao } from "../brand-facts/dao.ts";
 import type { FactVersion } from "../brand-facts/contracts.ts";
 import { usableFactVersions, withEligibleFacts } from "../brand-facts/service.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import {
   briefDraftFieldsSchema,
   defaultLabelingProfileVersion,
@@ -18,7 +19,7 @@ import {
   type ContentError,
   type DraftFromFactsInput,
 } from "./contracts.ts";
-import { ContentDao, type BriefVersionRow } from "./dao.ts";
+import { ContentDao, type BatchRow, type BriefVersionRow } from "./dao.ts";
 import { computeApprovalFingerprint } from "./package.ts";
 import { contentBriefGaps } from "./rules.ts";
 
@@ -116,9 +117,39 @@ function fieldsFromVersion(version: BriefVersionRow): BriefDraftFields | null {
   }
 }
 
+async function resolveDraftWriteOwner(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+  now: string,
+): Promise<{ ownerId: string } | DraftFailure> {
+  const writeScope = await authorizeBrandActor(db, actorId, brandId, "write", now);
+  if (writeScope) return { ownerId: writeScope.ownerId };
+  const readScope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+  return failure(readScope?.role === "read_only" ? "FORBIDDEN" : "NOT_FOUND");
+}
+
+async function replayDraft(
+  dao: ContentDao,
+  ownerId: string,
+  command: DraftFromFactsInput,
+  existing: BatchRow,
+) {
+  if (existing.ownerId !== ownerId) return failure("NOT_FOUND");
+  const units = await dao.listUnits(existing.id);
+  const versionId = units.find((unit) => unit.briefId === command.briefId && unit.contentVersionId)?.contentVersionId;
+  if (!versionId) return failure("OPERATION_CONFLICT");
+  const version = await dao.getContentVersion(ownerId, versionId);
+  if (!version || version.briefId !== command.briefId || version.status !== "draft") return failure("OPERATION_CONFLICT");
+  return {
+    version: { id: version.id, status: version.status, title: version.title, briefId: version.briefId },
+    replayed: true,
+  };
+}
+
 export async function draftContentFromBrief(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: DraftFromFactsInput,
   options: DraftOptions = {},
 ) {
@@ -126,6 +157,9 @@ export async function draftContentFromBrief(
   if (!parsed.success) return failure("INVALID_INPUT");
   const command = parsed.data;
   const clock = options.clock ?? (() => new Date().toISOString());
+  const access = await resolveDraftWriteOwner(db, actorId, command.brandId, clock());
+  if ("error" in access) return access;
+  const ownerId = access.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, command.brandId);
   if (!brand || brand.status !== "active") return failure("NOT_FOUND");
 
@@ -134,18 +168,7 @@ export async function draftContentFromBrief(
   if (!brief) return failure("NOT_FOUND");
 
   const existing = await dao.getBatchByOperation(command.brandId, command.operationId);
-  if (existing) {
-    if (existing.ownerId !== ownerId) return failure("NOT_FOUND");
-    const units = await dao.listUnits(existing.id);
-    const versionId = units.find((unit) => unit.briefId === command.briefId && unit.contentVersionId)?.contentVersionId;
-    if (!versionId) return failure("OPERATION_CONFLICT");
-    const version = await dao.getContentVersion(ownerId, versionId);
-    if (!version || version.briefId !== command.briefId || version.status !== "draft") return failure("OPERATION_CONFLICT");
-    return {
-      version: { id: version.id, status: version.status, title: version.title, briefId: version.briefId },
-      replayed: true,
-    };
-  }
+  if (existing) return replayDraft(dao, ownerId, command, existing);
 
   if (brief.status === "invalidated") return failure("INVALID_INPUT");
   const latest = await dao.latestBriefVersion(brief.id);
@@ -229,78 +252,89 @@ export async function draftContentFromBrief(
     factVersionIds,
   });
 
-  const bound = await withEligibleFacts(
-    db,
-    { ownerId, brandId: command.brandId },
-    { factVersionIds, contentVersionId, stage: "review" },
-    async (tx) => {
-      const txDao = new ContentDao(tx);
-      const now = clock();
-      const batchId = randomUUID();
-      const unitId = randomUUID();
-      await txDao.insertBatch({
-        id: batchId,
-        brandId: command.brandId,
-        ownerId,
-        status: "completed",
-        reservationId: null,
-        operationId: command.operationId,
-        costLedgerJson: JSON.stringify({
-          mode: "unknown_pending",
-          reservationId: null,
-          attempts: [{ attemptId: randomUUID(), briefId: command.briefId, outcome: "succeeded" }],
-          upperMinor: 0,
-          currency: "CNY",
-        }),
-        createdAt: now,
-        updatedAt: now,
-      });
-      await txDao.insertUnit({
-        id: unitId,
-        batchId,
-        briefId: command.briefId,
-        brandId: command.brandId,
-        status: "succeeded",
-        attemptCount: 1,
-        contentVersionId,
-        lastError: null,
-        blockedReason: null,
-        createdAt: now,
-        updatedAt: now,
-      });
-      await txDao.insertContentVersion({
-        id: contentVersionId,
-        brandId: command.brandId,
-        ownerId,
-        briefId: command.briefId,
-        briefVersionId: latest.id,
-        batchUnitId: unitId,
-        templateKind: fields.templateKind,
-        title: draft.title,
-        bodyMarkdown: draft.body,
-        claimsJson: JSON.stringify(draft.claims),
-        status: "draft",
-        fingerprint,
-        targetChannel: defaultTargetChannel,
-        labelingProfileVersion: defaultLabelingProfileVersion,
-        labelingProfileStatus: "unverified",
-        imageAssetIdsJson: "[]",
-        factVersionIdsJson: JSON.stringify(factVersionIds),
-        createdAt: now,
-        updatedAt: now,
-      });
-      return { id: contentVersionId };
-    },
-    () => new Date(clock()),
-  );
+  return db.transaction(async (tx) => {
+    if (!await new BrandDao(tx).lockOwner(ownerId)) return failure("NOT_FOUND");
+    const current = await resolveDraftWriteOwner(tx, actorId, command.brandId, clock());
+    if ("error" in current) return current;
+    if (current.ownerId !== ownerId) return failure("NOT_FOUND");
+    const txDao = new ContentDao(tx);
+    const concurrent = await txDao.getBatchByOperation(command.brandId, command.operationId);
+    if (concurrent) return replayDraft(txDao, ownerId, command, concurrent);
 
-  if ("error" in bound) {
-    if (bound.error === "factInvalid") return failure("FACT_INVALID");
-    if (bound.error === "conflict") return failure("OPERATION_CONFLICT");
-    return failure("NOT_FOUND");
-  }
-  return {
-    version: { id: bound.data.id, status: "draft" as const, title: draft.title, briefId: command.briefId },
-    replayed: false,
-  };
+    const bound = await withEligibleFacts(
+      db,
+      { ownerId, brandId: command.brandId },
+      { factVersionIds, contentVersionId, stage: "review" },
+      async (innerTx) => {
+        const innerDao = new ContentDao(innerTx);
+        const now = clock();
+        const batchId = randomUUID();
+        const unitId = randomUUID();
+        await innerDao.insertBatch({
+          id: batchId,
+          brandId: command.brandId,
+          ownerId,
+          status: "completed",
+          reservationId: null,
+          operationId: command.operationId,
+          costLedgerJson: JSON.stringify({
+            mode: "unknown_pending",
+            reservationId: null,
+            attempts: [{ attemptId: randomUUID(), briefId: command.briefId, outcome: "succeeded" }],
+            upperMinor: 0,
+            currency: "CNY",
+          }),
+          createdAt: now,
+          updatedAt: now,
+        });
+        await innerDao.insertUnit({
+          id: unitId,
+          batchId,
+          briefId: command.briefId,
+          brandId: command.brandId,
+          status: "succeeded",
+          attemptCount: 1,
+          contentVersionId,
+          lastError: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        await innerDao.insertContentVersion({
+          id: contentVersionId,
+          brandId: command.brandId,
+          ownerId,
+          briefId: command.briefId,
+          briefVersionId: latest.id,
+          batchUnitId: unitId,
+          templateKind: fields.templateKind,
+          title: draft.title,
+          bodyMarkdown: draft.body,
+          claimsJson: JSON.stringify(draft.claims),
+          status: "draft",
+          fingerprint,
+          targetChannel: defaultTargetChannel,
+          labelingProfileVersion: defaultLabelingProfileVersion,
+          labelingProfileStatus: "unverified",
+          imageAssetIdsJson: "[]",
+          factVersionIdsJson: JSON.stringify(factVersionIds),
+          createdAt: now,
+          updatedAt: now,
+        });
+        return { id: contentVersionId };
+      },
+      () => new Date(clock()),
+      tx,
+    );
+
+    if ("error" in bound) {
+      if (bound.error === "factInvalid") return failure("FACT_INVALID");
+      if (bound.error === "conflict") return failure("OPERATION_CONFLICT");
+      return failure("NOT_FOUND");
+    }
+    return {
+      version: { id: bound.data.id, status: "draft" as const, title: draft.title, briefId: command.briefId },
+      replayed: false,
+    };
+  });
 }

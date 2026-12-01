@@ -744,7 +744,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       brandId: brand,
       briefId: saved.briefId,
       operationId: randomUUID(),
-    }, { clock })).error, "NOT_FOUND");
+    }, { clock })).error, "FORBIDDEN");
     assert.equal((await generateBatch(db, reader, {
       action: "generate-batch",
       brandId: brand,

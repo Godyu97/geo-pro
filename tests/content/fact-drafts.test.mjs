@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
-import { readContentVersion, saveBriefDraft } from "../../src/features/content/commands.ts";
+import { confirmBrief, readContentVersion, saveBriefDraft } from "../../src/features/content/commands.ts";
+import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import {
   contentErrors,
   contentWriteSchema,
@@ -115,10 +116,11 @@ test("fact draft contract rejects an empty brief and keeps ungrounded claims una
   }).success, true);
   assert.equal(contentErrors.EVIDENCE_REQUIRED, 422);
   assert.equal(contentErrors.UNGROUNDED_CLAIM, 422);
+  assert.equal(contentErrors.FORBIDDEN, 403);
   assert.equal(contentErrors.NOT_FOUND, 404);
   const zhCN = JSON.parse(readFileSync("src/lib/i18n/messages/zh-CN.json", "utf8"));
   const en = JSON.parse(readFileSync("src/lib/i18n/messages/en.json", "utf8"));
-  for (const key of ["EVIDENCE_REQUIRED", "UNGROUNDED_CLAIM", "generateFactDraft", "factDraftHint"]) {
+  for (const key of ["EVIDENCE_REQUIRED", "UNGROUNDED_CLAIM", "FORBIDDEN", "generateFactDraft", "factDraftHint"]) {
     assert.equal(zhCN.content[key].trim().length > 0, true);
     assert.equal(en.content[key].trim().length > 0, true);
     assert.equal(zhCN.content[key].includes("127.0.0.1"), false);
@@ -289,6 +291,145 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(await versions(), 1);
       assert.equal(await approvals(), 0);
       assert.equal(await packages(), 0);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test(`${kind}: group members draft with owner attribution, read_only gets 403, outsider gets 404`, async () => {
+    const fixture = await testDatabase(kind);
+    try {
+      const db = fixture.connection;
+      const [owner, member, reader, outsider] = await Promise.all([
+        account(db),
+        account(db),
+        account(db),
+        account(db),
+      ]);
+      const brand = randomUUID();
+      const brands = new BrandDao(db);
+      await brands.insertBrand(owner, brand, time);
+      await brands.insertVersion(brand, 1, fields, time);
+      await grantBrandMember(db, owner, { userId: member, brandId: brand, role: "member", expiresAt: null }, time);
+      await grantBrandMember(db, owner, { userId: reader, brandId: brand, role: "read_only", expiresAt: null }, time);
+      const factId = await approveFact(db, owner, brand);
+
+      const saved = await saveBriefDraft(db, owner, {
+        action: "save-brief-draft",
+        brandId: brand,
+        operationId: randomUUID(),
+        fields: completeFields([factId]),
+      }, clock);
+      assert.equal(saved.error, undefined);
+      const confirmed = await confirmBrief(db, owner, {
+        action: "confirm-brief",
+        brandId: brand,
+        briefId: saved.briefId,
+        operationId: randomUUID(),
+      }, clock);
+      assert.equal(confirmed.error, undefined);
+
+      let aiCalls = 0;
+      let onAiCall = null;
+      const fetchImpl = async () => {
+        aiCalls += 1;
+        if (onAiCall) await onAiCall();
+        return new Response(JSON.stringify({
+          id: "resp_loopback",
+          status: "completed",
+          model: "loopback-model",
+          output: [{
+            type: "message",
+            role: "assistant",
+            content: [{
+              type: "output_text",
+              text: JSON.stringify({
+                title: "成员事实草稿",
+                body: "公开售价 100 元。",
+                claims: [{ factVersionId: factId, text: "公开售价 100 元" }],
+              }),
+            }],
+          }],
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      };
+      const options = { clock, env, fetchImpl };
+
+      const readOnlyDenied = await draftContentFromBrief(db, reader, {
+        action: "draft-from-facts",
+        brandId: brand,
+        briefId: saved.briefId,
+        operationId: randomUUID(),
+      }, options);
+      assert.equal(readOnlyDenied.error, "FORBIDDEN");
+      assert.equal(aiCalls, 0);
+
+      const outsiderDenied = await draftContentFromBrief(db, outsider, {
+        action: "draft-from-facts",
+        brandId: brand,
+        briefId: saved.briefId,
+        operationId: randomUUID(),
+      }, options);
+      assert.equal(outsiderDenied.error, "NOT_FOUND");
+      assert.equal(aiCalls, 0);
+
+      const operationId = randomUUID();
+      const memberDrafted = await draftContentFromBrief(db, member, {
+        action: "draft-from-facts",
+        brandId: brand,
+        briefId: saved.briefId,
+        operationId,
+      }, options);
+      assert.equal(memberDrafted.error, undefined);
+      assert.equal(memberDrafted.replayed, false);
+      assert.equal(memberDrafted.version.status, "draft");
+      assert.equal(aiCalls, 1);
+
+      const [memberDetail, ownerDetail, replayMember, replayOwner] = await Promise.all([
+        readContentVersion(db, member, memberDrafted.version.id),
+        readContentVersion(db, owner, memberDrafted.version.id),
+        draftContentFromBrief(db, member, {
+          action: "draft-from-facts",
+          brandId: brand,
+          briefId: saved.briefId,
+          operationId,
+        }, options),
+        draftContentFromBrief(db, owner, {
+          action: "draft-from-facts",
+          brandId: brand,
+          briefId: saved.briefId,
+          operationId,
+        }, options),
+      ]);
+      assert.equal(memberDetail.error, undefined);
+      assert.equal(ownerDetail.error, undefined);
+      assert.equal(ownerDetail.version.ownerId, owner);
+      assert.deepEqual(JSON.parse(ownerDetail.version.factVersionIdsJson), [factId]);
+      assert.equal(replayMember.replayed, true);
+      assert.equal(replayMember.version.id, memberDrafted.version.id);
+      assert.equal(replayOwner.replayed, true);
+      assert.equal(replayOwner.version.id, memberDrafted.version.id);
+      assert.equal(aiCalls, 1);
+
+      const [batchRow] = await queryWithParameters(
+        db,
+        'SELECT owner_id AS "ownerId" FROM content_batch WHERE brand_id = ? AND operation_id = ?',
+        [brand, operationId],
+      );
+      assert.equal(batchRow.ownerId, owner);
+
+      // Downgrading the member while the AI call is in flight blocks persistence cleanly.
+      onAiCall = async () => {
+        await grantBrandMember(db, owner, { userId: member, brandId: brand, role: "read_only", expiresAt: null }, time);
+      };
+      const downgradedInFlight = await draftContentFromBrief(db, member, {
+        action: "draft-from-facts",
+        brandId: brand,
+        briefId: saved.briefId,
+        operationId: randomUUID(),
+      }, options);
+      assert.equal(downgradedInFlight.error, "FORBIDDEN");
+      assert.equal(await count(db, "content_version", brand), 1);
+      assert.equal(await count(db, "content_batch", brand), 1);
     } finally {
       await fixture.cleanup();
     }
