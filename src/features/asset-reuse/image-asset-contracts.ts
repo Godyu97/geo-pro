@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
+import type { VersionStatus } from "../content/contracts.ts";
 
 export const IMAGE_RIGHTS = ["active", "revoked", "expired"] as const;
 export type ImageRights = (typeof IMAGE_RIGHTS)[number];
 
 export const imageAssetLimit = 50;
 export const imageAssetUseLimit = 100;
+export const imageAssetContentLimit = 100;
 
 export const imageAssetErrors = {
   NOT_FOUND: 404,
@@ -90,6 +92,17 @@ export type ImageAssetDetail = {
 };
 
 export type ImageAssetList = { assets: ImageAssetDetail[]; canManage: boolean } | { error: "NOT_FOUND" };
+
+export type ImageAssetContentVersionView = {
+  id: string;
+  title: string;
+  targetChannel: string;
+  status: VersionStatus;
+};
+
+export type ImageAssetContentVersionList =
+  | { versions: ImageAssetContentVersionView[] }
+  | { error: "NOT_FOUND" | "FORBIDDEN" };
 
 export type ImageAssetRead = ImageAssetDetail | { error: "NOT_FOUND" };
 

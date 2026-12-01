@@ -3,7 +3,8 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { IMAGE_RIGHTS, imageAssetLimit, imageAssetUseLimit } from "./image-asset-contracts.ts";
+import { versionStatusSchema } from "../content/contracts.ts";
+import { IMAGE_RIGHTS, imageAssetContentLimit, imageAssetLimit, imageAssetUseLimit } from "./image-asset-contracts.ts";
 
 const timeSchema = z.iso.datetime();
 const versionSchema = z.number().int().min(1).max(2_147_483_647);
@@ -207,6 +208,34 @@ export async function contentVersionOwnedBy(db: QueryConnection, ownerId: string
     [id, brandId, ownerId],
   );
   return Boolean(row);
+}
+
+const contentVersionOptionSchema = z.object({
+  id: brandIdSchema,
+  title: z.string(),
+  targetChannel: z.string().min(1),
+  status: versionStatusSchema,
+});
+
+export function brandContentVersionsQuery(ownerId: string, brandId: string, limit = imageAssetContentLimit) {
+  return {
+    sql: `SELECT id, title, target_channel AS "targetChannel", status
+      FROM content_version
+      WHERE owner_id = ? AND brand_id = ?
+      ORDER BY created_at DESC, id DESC
+      LIMIT ?`,
+    values: [ownerId, brandId, limit] as QueryValue[],
+  };
+}
+
+export async function listBrandContentVersions(
+  db: QueryConnection,
+  ownerId: string,
+  brandId: string,
+  limit = imageAssetContentLimit,
+) {
+  const query = brandContentVersionsQuery(ownerId, brandId, limit);
+  return z.array(contentVersionOptionSchema).parse(await queryWithParameters(db, query.sql, query.values));
 }
 
 export async function insertImageAssetUse(db: QueryConnection, row: ImageAssetUseInsert) {

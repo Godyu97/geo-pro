@@ -6,6 +6,7 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
+import type { VersionStatus } from "../content/contracts.ts";
 import { workspaceBrand } from "../team-access/brand-scope.ts";
 import {
   expireImageAssetAction,
@@ -13,8 +14,8 @@ import {
   registerImageAssetUseAction,
   revokeImageAssetAction,
 } from "./image-asset-actions.ts";
-import { listImageAssets } from "./image-asset-commands.ts";
-import type { ImageAssetDetail, ImageRights } from "./image-asset-contracts.ts";
+import { listImageAssetContentVersions, listImageAssets } from "./image-asset-commands.ts";
+import type { ImageAssetContentVersionView, ImageAssetDetail, ImageRights } from "./image-asset-contracts.ts";
 import { ImageRightsConfirmation } from "./image-rights-confirmation.tsx";
 
 const assetsPath = "/dashboard/content/assets";
@@ -39,6 +40,14 @@ function rightsKey(status: ImageRights) {
   return "rightsExpired" as const;
 }
 
+function versionStatusKey(status: VersionStatus) {
+  if (status === "draft") return "versionStatus_draft" as const;
+  if (status === "in_review") return "versionStatus_in_review" as const;
+  if (status === "approved") return "versionStatus_approved" as const;
+  if (status === "rejected") return "versionStatus_rejected" as const;
+  return "versionStatus_invalidated" as const;
+}
+
 export async function generateMetadata() {
   const t = await getTranslator("imageAssets");
   return { title: t("title"), robots: { index: false, follow: false } };
@@ -57,7 +66,22 @@ async function loadAssets(userId: string, requestedBrandId: string | string[] | 
     brandId = scope.brandId;
     const listed = await listImageAssets(connection, userId, brandId);
     if ("error" in listed) return { state: "notFound" } as const;
-    return { state: "ready", brandId, canManage: listed.canManage, assets: listed.assets } as const;
+    let contentVersions: ImageAssetContentVersionView[] = [];
+    if (listed.canManage) {
+      const versions = await listImageAssetContentVersions(connection, userId, brandId);
+      if ("error" in versions) {
+        if (versions.error === "NOT_FOUND") return { state: "notFound" } as const;
+      } else {
+        contentVersions = versions.versions;
+      }
+    }
+    return {
+      state: "ready",
+      brandId,
+      canManage: listed.canManage,
+      assets: listed.assets,
+      contentVersions,
+    } as const;
   } catch {
     console.error("image-asset-list-unavailable");
     return { state: "unavailable", brandId } as const;
@@ -96,7 +120,7 @@ export default async function ImageAssetsPage({
     );
   }
 
-  const { brandId, canManage, assets } = workspace;
+  const { brandId, canManage, assets, contentVersions } = workspace;
   return (
     <div className="min-w-0 space-y-6">
       <header className="space-y-3">
@@ -153,7 +177,14 @@ export default async function ImageAssetsPage({
         ) : (
           <ul className="space-y-4">
             {assets.map((item) => (
-              <AssetCard key={item.asset.id} item={item} brandId={brandId} canManage={canManage} t={t} />
+              <AssetCard
+                key={item.asset.id}
+                item={item}
+                brandId={brandId}
+                canManage={canManage}
+                contentVersions={contentVersions}
+                t={t}
+              />
             ))}
           </ul>
         )}
@@ -162,7 +193,19 @@ export default async function ImageAssetsPage({
   );
 }
 
-function AssetCard({ item, brandId, canManage, t }: { item: ImageAssetDetail; brandId: string; canManage: boolean; t: Translator }) {
+function AssetCard({
+  item,
+  brandId,
+  canManage,
+  contentVersions,
+  t,
+}: {
+  item: ImageAssetDetail;
+  brandId: string;
+  canManage: boolean;
+  contentVersions: readonly ImageAssetContentVersionView[];
+  t: Translator;
+}) {
   const closed = item.asset.rightsStatus !== "active";
   return (
     <li className="min-w-0 rounded-xl border bg-card p-4 text-sm text-card-foreground">
@@ -201,13 +244,38 @@ function AssetCard({ item, brandId, canManage, t }: { item: ImageAssetDetail; br
         </ul>
       )}
 
-      {!canManage || closed ? null : (
-        <form action={registerImageAssetUseAction} className="mt-4 space-y-3">
+      {!canManage || closed ? null : contentVersions.length === 0 ? (
+        <div className="mt-4 space-y-2 rounded-lg border border-dashed px-3 py-3 text-xs leading-5 text-muted-foreground">
+          <p>{t("noContentVersions")}</p>
+          <Button asChild variant="outline" size="sm" className={actionClass}>
+            <Link href={`${contentPath}?brandId=${encodeURIComponent(brandId)}`} prefetch={false}>
+              {t("goContent")}
+            </Link>
+          </Button>
+        </div>
+      ) : (
+        <form action={registerImageAssetUseAction} className="mt-4 min-w-0 space-y-3">
           <input type="hidden" name="brandId" value={brandId} />
           <input type="hidden" name="id" value={item.asset.id} />
-          <label className="block">
+          <label className="block min-w-0">
             <span className="mb-1 block text-muted-foreground">{t("contentVersion")}</span>
-            <Input className="min-h-10" name="contentVersionId" required maxLength={36} />
+            <select
+              name="contentVersionId"
+              required
+              defaultValue=""
+              className="min-h-10 w-full min-w-0 max-w-full rounded-lg border border-input bg-background px-2.5 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <option value="">{t("selectContentVersion")}</option>
+              {contentVersions.map((version) => (
+                <option key={version.id} value={version.id}>
+                  {t("contentVersionOption", {
+                    title: version.title,
+                    channel: version.targetChannel,
+                    status: t(versionStatusKey(version.status)),
+                  })}
+                </option>
+              ))}
+            </select>
           </label>
           <Button type="submit" className={actionClass}>{t("addUse")}</Button>
         </form>

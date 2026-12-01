@@ -5,6 +5,7 @@ import type { DatabaseConnection, QueryConnection } from "../../lib/db/connectio
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { authorizeAssetRead, withLockedAssetWrite } from "./brand-access.ts";
 import type {
+  ImageAssetContentVersionList,
   ImageAssetDetail,
   ImageAssetExpiry,
   ImageAssetList,
@@ -24,6 +25,7 @@ import {
   insertImageAsset,
   insertImageAssetTodos,
   insertImageAssetUse,
+  listBrandContentVersions,
   listImageAssetLinks,
   listImageAssetLinksForAsset,
   listOwnedImageAssets,
@@ -99,6 +101,18 @@ export async function listImageAssets(db: QueryConnection, actorId: string, bran
     assets: assets.map((asset) => detail(asset, grouped.get(asset.id) ?? [])),
     canManage: brandDutyAllows(scope.role, "write"),
   };
+}
+
+export async function listImageAssetContentVersions(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+  now = clock(),
+): Promise<ImageAssetContentVersionList> {
+  const scope = await authorizeAssetRead(db, actorId, brandId, now);
+  if (!scope) return { error: "NOT_FOUND" };
+  if (!brandDutyAllows(scope.role, "write")) return { error: "FORBIDDEN" };
+  return { versions: await listBrandContentVersions(db, scope.ownerId, brandId) };
 }
 
 export async function readImageAsset(

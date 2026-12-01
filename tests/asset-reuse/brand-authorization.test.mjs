@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import {
   expireImageAsset,
+  listImageAssetContentVersions,
   listImageAssets,
   readImageAsset,
   registerImageAsset,
@@ -193,6 +194,10 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal("assets" in memberList, true);
       assert.equal(memberList.canManage, true);
       assert.equal(memberList.assets.some((item) => item.asset.id === ownerAsset.asset.id), true);
+      const memberContentVersions = await listImageAssetContentVersions(db, member, brandId, now);
+      assert.equal("versions" in memberContentVersions, true);
+      assert.deepEqual(memberContentVersions.versions.map((v) => v.id), [versionId]);
+      assert.equal(JSON.stringify(memberContentVersions).includes(otherVersionId), false);
 
       const memberAsset = await registerImageAsset(db, member, {
         brandId,
@@ -248,6 +253,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal("asset" in roRead, true);
       assert.equal(roRead.todos.length, 1);
       assert.deepEqual(await registerImageAsset(db, readOnly, { brandId, fileName: "ro.png" }, now), { error: "FORBIDDEN" });
+      assert.deepEqual(await listImageAssetContentVersions(db, readOnly, brandId, now), { error: "FORBIDDEN" });
       assert.deepEqual(await registerImageAssetUse(db, readOnly, { brandId, id: ownerAsset.asset.id, contentVersionId: versionId }, now), { error: "FORBIDDEN" });
       assert.deepEqual(await revokeImageAsset(db, readOnly, { brandId, id: ownerAsset.asset.id }, now), { error: "FORBIDDEN" });
       assert.deepEqual(await expireImageAsset(db, readOnly, { brandId, id: ownerAsset.asset.id }, now), { error: "FORBIDDEN" });
@@ -255,6 +261,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       // Outsider receives NOT_FOUND with zero leakage
       const outAssetList = await listImageAssets(db, outsider, brandId);
       assert.deepEqual(outAssetList, { error: "NOT_FOUND" });
+      assert.deepEqual(await listImageAssetContentVersions(db, outsider, brandId, now), { error: "NOT_FOUND" });
       assert.deepEqual(await readImageAsset(db, outsider, { brandId, id: memberAsset.asset.id }, now), { error: "NOT_FOUND" });
       assert.deepEqual(await registerImageAsset(db, outsider, { brandId, fileName: "out.png" }, now), { error: "NOT_FOUND" });
       assert.deepEqual(await registerImageAssetUse(db, outsider, { brandId, id: memberAsset.asset.id, contentVersionId: versionId }, now), { error: "NOT_FOUND" });
@@ -366,6 +373,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         [now, member, brandId],
       );
       assert.deepEqual(await listImageAssets(db, member, brandId), { error: "NOT_FOUND" });
+      assert.deepEqual(await listImageAssetContentVersions(db, member, brandId, now), { error: "NOT_FOUND" });
       assert.deepEqual(await registerImageAsset(db, member, { brandId, fileName: "revoked-member.png" }, now), { error: "NOT_FOUND" });
       assert.deepEqual(await listContentTemplates(db, member, brandId), { error: "NOT_FOUND" });
       assert.deepEqual(

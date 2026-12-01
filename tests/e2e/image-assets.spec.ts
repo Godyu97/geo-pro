@@ -14,16 +14,18 @@ const copy = {
   "zh-CN": {
     title: "图片素材", open: "图片素材", setup: "前往品牌", start: "开始登记素材", list: "已登记素材",
     view: "查看已登记素材", empty: "还没有图片素材。", file: "文件名", version: "素材版本",
-    register: "登记素材", citation: "内容版本 ID", addCitation: "登记引用", revoke: "撤销使用权",
+    register: "登记素材", citation: "内容稿件版本", addCitation: "登记引用", revoke: "撤销使用权",
     confirm: "确认撤销", expire: "标记到期", confirmExpire: "确认到期", cancel: "取消",
     loading: "正在加载图片素材…", unavailable: "图片素材暂时不能读取。请稍后重试。", retry: "重新载入",
+    noVersions: "当前品牌还没有可关联的稿件版本，请先前往内容页生成稿件。", goContent: "前往内容生成稿件",
   },
   en: {
     title: "Image assets", open: "Image assets", setup: "Go to brands", start: "Start asset registration", list: "Registered assets",
     view: "View registered assets", empty: "No image assets yet.", file: "File name", version: "Asset version",
-    register: "Register asset", citation: "Content version ID", addCitation: "Register citation", revoke: "Revoke right",
+    register: "Register asset", citation: "Content version", addCitation: "Register citation", revoke: "Revoke right",
     confirm: "Confirm revocation", expire: "Mark expired", confirmExpire: "Confirm expiration", cancel: "Cancel",
     loading: "Loading image assets…", unavailable: "Image assets are temporarily unavailable. Try again later.", retry: "Reload",
+    noVersions: "No content versions are available for this brand yet. Create a draft in Content first.", goContent: "Go to content",
   },
 } as const;
 const locales = ["zh-CN", "en"] as const;
@@ -116,9 +118,6 @@ test("image assets preserve citations through confirmed rights changes and recov
     const ownedBrandId: string = (await brand.json()).id;
     brandId = ownedBrandId;
     const target = `${path}?brandId=${ownedBrandId}`;
-    const contentId = await seedContentVersion(sql, ownedBrandId, owner);
-    const contentRow = () => sql`select status, fingerprint, image_asset_ids_json from content_version where id = ${contentId}`;
-    const originalContent = await contentRow();
     const main = page.getByRole("main");
 
     await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
@@ -143,12 +142,25 @@ test("image assets preserve citations through confirmed rights changes and recov
     await main.getByRole("textbox", { name: zh.version }).fill("3");
     await activate(page, main.getByRole("button", { name: zh.register }));
     await expect(main.getByRole("status")).toContainText("已登记素材。");
+    await expect(main.getByText(zh.noVersions)).toBeVisible();
+    await expect(main.getByRole("link", { name: zh.goContent })).toHaveAttribute(
+      "href",
+      `/dashboard/content?brandId=${ownedBrandId}`,
+    );
+
+    const contentId = await seedContentVersion(sql, ownedBrandId, owner);
+    const contentRow = () => sql`select status, fingerprint, image_asset_ids_json from content_version where id = ${contentId}`;
+    const originalContent = await contentRow();
+    await visit("zh-CN", 375, target);
+
     const [asset] = await sql`select id, version, byte_size from image_asset where brand_id = ${ownedBrandId}`;
     expect(asset).toMatchObject({ version: 3, byte_size: null });
     const assetId: string = asset.id;
     const assetApi = `${api}/${assetId}`;
     const statuses = () => sql`select rights_status from image_asset where brand_id = ${ownedBrandId} and id = ${assetId}`;
-    await main.getByRole("textbox", { name: zh.citation }).fill(contentId);
+    const versionSelect = main.getByRole("combobox", { name: zh.citation });
+    await expect(versionSelect.locator(`option[value="${contentId}"]`)).toContainText("Synthetic title · primary_page · 草稿");
+    await versionSelect.selectOption(contentId);
     await activate(page, main.getByRole("button", { name: zh.addCitation }));
     await expect(main.getByRole("status")).toContainText("已按当前素材版本登记引用。");
 
@@ -183,7 +195,7 @@ test("image assets preserve citations through confirmed rights changes and recov
     await page.keyboard.press("Enter");
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(main.getByRole("status")).toContainText("使用权已撤销");
-    await expect(main.getByRole("textbox", { name: zh.citation })).toHaveCount(0);
+    await expect(main.getByRole("combobox", { name: zh.citation })).toHaveCount(0);
     const history = main.getByRole("listitem").filter({ has: page.getByRole("heading", { name: fileName }) });
     await expect(history.getByText(`固定素材版本 3 · 内容版本 ${contentId}`, { exact: true })).toBeVisible();
     await expect(history.getByText(`待办 · 固定素材版本 3 · 内容版本 ${contentId}`, { exact: true })).toBeVisible();

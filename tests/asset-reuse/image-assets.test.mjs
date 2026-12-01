@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
   expireImageAsset,
+  listImageAssetContentVersions,
   listImageAssets,
   readImageAsset,
   registerImageAsset,
@@ -12,7 +13,12 @@ import {
   revokeImageAsset,
 } from "../../src/features/asset-reuse/image-asset-commands.ts";
 import { registerImageAssetSchema, registerImageAssetUseSchema } from "../../src/features/asset-reuse/image-asset-contracts.ts";
-import { activeImageUsesQuery, imageAssetUsesQuery, ownedImageAssetsQuery } from "../../src/features/asset-reuse/image-asset-dao.ts";
+import {
+  activeImageUsesQuery,
+  brandContentVersionsQuery,
+  imageAssetUsesQuery,
+  ownedImageAssetsQuery,
+} from "../../src/features/asset-reuse/image-asset-dao.ts";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
@@ -165,6 +171,20 @@ for (const kind of ["sqlite", "postgresql"]) {
       const secondVersion = await seedVersion(db, brand, owner);
       const thirdVersion = await seedVersion(db, brand, owner);
       const strangerVersion = await seedVersion(db, strangerBrand, stranger);
+      const ownerVersions = await listImageAssetContentVersions(db, owner, brand, time);
+      assert.equal("versions" in ownerVersions, true);
+      assert.deepEqual(
+        ownerVersions.versions.map((item) => item.id).sort(),
+        [firstVersion, secondVersion, thirdVersion].sort(),
+      );
+      assert.deepEqual(ownerVersions.versions[0], {
+        id: ownerVersions.versions[0].id,
+        title: "合成标题",
+        targetChannel: "primary_page",
+        status: "draft",
+      });
+      assert.equal(JSON.stringify(ownerVersions).includes(strangerVersion), false);
+      assert.deepEqual(await listImageAssetContentVersions(db, stranger, brand, time), { error: "NOT_FOUND" });
       const packagesBefore = await countOf(db, "content_delivery_package");
 
       const registered = await registerImageAsset(db, owner, {
@@ -279,6 +299,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         await db.query("ANALYZE image_asset");
         await db.query("ANALYZE image_asset_use");
         await db.query("ANALYZE image_asset_todo");
+        await db.query("ANALYZE content_version");
       }
       const planFor = async (sql, values) => db.kind === "postgresql"
         ? db.transaction(async (tx) => {
@@ -289,14 +310,18 @@ for (const kind of ["sqlite", "postgresql"]) {
       const usesQuery = imageAssetUsesQuery(assetId);
       const listQuery = ownedImageAssetsQuery(owner, brand);
       const activeQuery = activeImageUsesQuery(owner, brand, [firstVersion, secondVersion]);
+      const contentQuery = brandContentVersionsQuery(owner, brand);
       const usesPlan = await planFor(usesQuery.sql, usesQuery.values);
       const listPlan = await planFor(listQuery.sql, listQuery.values);
+      const contentPlan = await planFor(contentQuery.sql, contentQuery.values);
       assert.match(usesPlan, /image_asset_use_asset_idx/);
       assert.match(listPlan, /image_asset_owner_idx/);
       assert.match(await planFor(activeQuery.sql, activeQuery.values), /image_asset_use_content_idx/);
+      assert.match(contentPlan, /content_version_(?:brand|owner)_idx/);
       if (db.kind === "postgresql") {
         assert.doesNotMatch(usesPlan, /Seq Scan on image_asset_use/);
         assert.doesNotMatch(listPlan, /Seq Scan on image_asset/);
+        assert.doesNotMatch(contentPlan, /Seq Scan on content_version/);
       }
       const defined = JSON.stringify(await structure(db));
       assert.match(defined, /image_asset_owner_idx/);
