@@ -25,7 +25,7 @@ import {
   thirdPartySupportSummary,
 } from "../source-opportunities/rules.ts";
 import { isNativeCitationOrigin } from "../evidence/contracts.ts";
-import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandReadScope, type BrandScope } from "../team-access/brand-scope.ts";
 import type {
   BriefStatusInput,
   CompetitorError,
@@ -56,9 +56,9 @@ async function authorizeCompetitorRead(
   actorId: string,
   brandId: string,
   now: string,
-): Promise<BrandScope | Failure> {
+): Promise<BrandReadScope | Failure> {
   if (!brandIdSchema.safeParse(brandId).success) return denied("NOT_FOUND");
-  const access = await authorizeBrandActor(db, actorId, brandId, "read", now);
+  const access = await authorizeBrandViewer(db, actorId, brandId, now);
   return access ?? denied("NOT_FOUND");
 }
 

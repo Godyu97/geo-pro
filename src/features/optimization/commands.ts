@@ -16,7 +16,7 @@ import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { canReadOriginalAnswer, readObservation } from "../evidence/commands.ts";
-import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import type {
   CheckPagesInput,
   GenerateFromEvidenceInput,
@@ -427,7 +427,7 @@ export async function listPrioritizedTasks(
   limit = 20,
 ) {
   if (!brandIdSchema.safeParse(brandId).success) return denied("NOT_FOUND");
-  const access = await authorizeBrandActor(db, actorId, brandId, "read");
+  const access = await authorizeBrandViewer(db, actorId, brandId);
   if (!access) return denied("NOT_FOUND");
 
   const dao = new OptimizationDao(db);
@@ -466,7 +466,7 @@ export async function readTaskDetail(
   const dao = new OptimizationDao(db);
   const identity = await dao.taskIdentity(taskId);
   if (!identity) return denied("NOT_FOUND");
-  const access = await authorizeBrandActor(db, actorId, identity.brandId, "read");
+  const access = await authorizeBrandViewer(db, actorId, identity.brandId);
   if (!access || access.ownerId !== identity.ownerId) return denied("NOT_FOUND");
   const task = await dao.getTask(access.ownerId, identity.brandId, taskId);
   if (!task) return denied("NOT_FOUND");
@@ -475,7 +475,7 @@ export async function readTaskDetail(
     dao.listPageChecks(access.ownerId, task.brandId, task.id),
   ]);
   const originalAnswerIds = new Set<string>();
-  const canOpenAnswer = canReadOriginalAnswer(access.role);
+  const canOpenAnswer = canReadOriginalAnswer(access.role, access.isPlatformAdmin);
   const findings = rows.map(({ originalAnswerId, ...finding }) => {
     if (canOpenAnswer && originalAnswerId) originalAnswerIds.add(originalAnswerId);
     return finding;

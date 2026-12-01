@@ -28,6 +28,7 @@ import { retestBrandUnavailable } from "@/features/formal-retest/workspace";
 import { localPresenceBrandUnavailable } from "@/features/local-presence/brand-access";
 import { questionEntryBrandUnavailable } from "@/features/prompts/service";
 import { scopedWorkspaceBrandUnavailable } from "@/features/team-access/brand-scope";
+import { getUserPlatformRole } from "@/features/team-access/platform-role";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslator("common");
@@ -54,6 +55,9 @@ export default async function DashboardLayout({
     || await feedbackBrandUnavailable(user.id, requestPath)
     || await calendarBrandUnavailable(user.id, requestPath)
     || await scopedWorkspaceBrandUnavailable(connection, user.id, requestPath)) notFound();
+  const isPlatformAdmin = await getUserPlatformRole(connection, user.id)
+    .then((role) => role === "admin")
+    .catch(() => false);
   const locale = await getLocale();
   const messages = getMessages(locale);
   const t = await getTranslator("common");
@@ -65,6 +69,7 @@ export default async function DashboardLayout({
   const locationLabels: Record<WorkspaceSectionId, string> = {
     overview: t("overview"),
     assistant: messages.dashboard.assistant,
+    admin: t("admin"),
     maintenance: t("maintenance"),
     settings: t("accountSettings"),
     brands: messages.modules.brandsTitle,
@@ -84,7 +89,7 @@ export default async function DashboardLayout({
   return (
     <TooltipProvider>
       <SidebarProvider>
-        <AppSidebar messages={messages.dashboard} modules={messages.modules} brandIntake={brandIntake} />
+        <AppSidebar messages={messages.dashboard} modules={messages.modules} brandIntake={brandIntake} isPlatformAdmin={isPlatformAdmin} />
         <SidebarInset className="min-w-0 bg-background">
           <SessionMonitor userId={user.id} />
           <header className="flex min-h-18 flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-3 sm:px-8">

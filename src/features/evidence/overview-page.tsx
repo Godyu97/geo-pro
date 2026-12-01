@@ -5,7 +5,7 @@ import { getConnection } from "@/lib/db/connection";
 import { formatDateTime, formatNumber, formatPercent } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
-import { workspaceBrand } from "../team-access/brand-scope";
+import { workspaceBrandViewer } from "../team-access/brand-scope";
 import { Button } from "@/components/ui/button";
 import { TaskSummaryList } from "../optimization/task-summary.tsx";
 import { clusterLabel } from "./answer-list.ts";
@@ -126,7 +126,7 @@ export default async function EvidenceOverviewPage({
   const labels = getMessages(locale).evidenceOverview;
   const connection = getConnection();
   const requested = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
-  const scope = await workspaceBrand(connection, session.user.id, requested, "read");
+  const scope = await workspaceBrandViewer(connection, session.user.id, requested);
   const brandId = scope?.brandId;
 
   const brandsAction = (

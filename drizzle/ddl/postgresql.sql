@@ -163,6 +163,26 @@ CREATE TABLE "retention_policy" (
     and length("retention_policy"."summary_en") between 1 and 2000)
 );
 
+CREATE TABLE "admin_brand_audit" (
+	"id" text PRIMARY KEY NOT NULL,
+	"actor_id" text NOT NULL,
+	"target_brand_id" text NOT NULL,
+	"target_group_id" text,
+	"target_user_id" text,
+	"action" text NOT NULL,
+	"cross_group" integer NOT NULL,
+	"summary" text NOT NULL,
+	"occurred_at" text NOT NULL,
+	CONSTRAINT "admin_brand_audit_state_check" CHECK ("admin_brand_audit"."action" in ('brand.profile.update', 'brand.member.grant', 'brand.member.revoke', 'brand.member.promote')
+    and "admin_brand_audit"."cross_group" in (0, 1)
+    and length("admin_brand_audit"."actor_id") between 1 and 128
+    and length("admin_brand_audit"."target_brand_id") between 1 and 128
+    and ("admin_brand_audit"."target_group_id" is null or length("admin_brand_audit"."target_group_id") between 1 and 128)
+    and ("admin_brand_audit"."target_user_id" is null or length("admin_brand_audit"."target_user_id") between 1 and 128)
+    and length("admin_brand_audit"."summary") between 1 and 500
+    and length("admin_brand_audit"."occurred_at") between 20 and 40)
+);
+
 CREATE TABLE "brand_group" (
 	"brand_id" text PRIMARY KEY NOT NULL,
 	"group_id" text NOT NULL,
@@ -2907,6 +2927,8 @@ ALTER TABLE "brand_purged_cost" ADD CONSTRAINT "brand_purged_cost_brand_id_brand
 ALTER TABLE "brand_retention_acceptance" ADD CONSTRAINT "brand_retention_acceptance_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "brand_retention_acceptance" ADD CONSTRAINT "brand_retention_acceptance_policy_version_retention_policy_version_fk" FOREIGN KEY ("policy_version") REFERENCES "public"."retention_policy"("version") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "brand_version" ADD CONSTRAINT "brand_version_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "admin_brand_audit" ADD CONSTRAINT "admin_brand_audit_actor_id_user_id_fk" FOREIGN KEY ("actor_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "admin_brand_audit" ADD CONSTRAINT "admin_brand_audit_target_brand_id_brand_id_fk" FOREIGN KEY ("target_brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "brand_group" ADD CONSTRAINT "brand_group_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "brand_group" ADD CONSTRAINT "brand_group_group_id_team_group_id_fk" FOREIGN KEY ("group_id") REFERENCES "public"."team_group"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "platform_account_role" ADD CONSTRAINT "platform_account_role_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;
@@ -3150,6 +3172,8 @@ CREATE UNIQUE INDEX "brand_active_owner_uidx" ON "brand" USING btree ("owner_id"
 CREATE INDEX "brand_due_purge_idx" ON "brand" USING btree ("restore_until","id") WHERE "brand"."restore_until" is not null;
 CREATE INDEX "brand_owner_frozen_idx" ON "brand" USING btree ("owner_id","frozen_at","id") WHERE "brand"."frozen_at" is not null;
 CREATE INDEX "brand_owner_status_created_idx" ON "brand" USING btree ("owner_id","status","created_at","id");
+CREATE INDEX "admin_brand_audit_brand_time_idx" ON "admin_brand_audit" USING btree ("target_brand_id","occurred_at","id");
+CREATE INDEX "admin_brand_audit_actor_time_idx" ON "admin_brand_audit" USING btree ("actor_id","occurred_at","id");
 CREATE INDEX "brand_group_group_idx" ON "brand_group" USING btree ("group_id","brand_id");
 CREATE INDEX "platform_role_audit_actor_time_idx" ON "platform_role_audit" USING btree ("actor_id","occurred_at","id");
 CREATE UNIQUE INDEX "team_group_personal_uidx" ON "team_group" USING btree ("owner_user_id") WHERE "team_group"."kind" = 'personal';

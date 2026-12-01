@@ -10,7 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { accountAccessPath } from "@/features/account/email/contracts";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
-import { authorizeBrandActor } from "@/features/team-access/brand-scope";
+import { authorizeBrandViewer } from "@/features/team-access/brand-scope";
 import { TeamAccessDao } from "@/features/team-access/dao";
 import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
@@ -492,7 +492,7 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
   if (!brandIdSchema.safeParse(id).success || (query.version !== undefined && !version.success)) notFound();
   const href = "/dashboard/brands/" + id;
   const result = await readBrandData(async (dao) => {
-    const scope = await authorizeBrandActor(dao.connectionForWrite(), user.id, id, "read");
+    const scope = await authorizeBrandViewer(dao.connectionForWrite(), user.id, id);
     if (!scope) return null;
     const brand = await dao.version(scope.ownerId, id, version.data);
     if (!brand) return null;
@@ -523,7 +523,7 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
   if (!result.data) notFound();
   const { scope, brand, editing, draft, retention } = result.data;
   const canManage = scope.role === "owner";
-  const canWrite = scope.role !== "read_only";
+  const canWrite = scope.role !== null && scope.role !== "read_only";
   const messages = getMessages(locale).brands;
   if (editing) return (
     <BrandFrame title={t("editTitle")} back={href} backLabel={t("viewBrand")}>

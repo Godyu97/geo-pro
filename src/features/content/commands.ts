@@ -10,7 +10,7 @@ import {
 import { containsExecutableInstruction } from "../../lib/http/public-page-policy.ts";
 import { delegatedOwnerId, openApprovalScope, rejectIfSeparated } from "../approval-policy/enforce.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import type { BrandAccessAction } from "../team-access/rules.ts";
 import { FactDao } from "../brand-facts/dao.ts";
 import { usableFactVersions, withEligibleFacts } from "../brand-facts/service.ts";
@@ -959,7 +959,7 @@ export async function readPlan(
   brandId: string,
   planId: string,
 ) {
-  const adopted = await authorizeBrandActor(db, ownerId, brandId, "read");
+  const adopted = await authorizeBrandViewer(db, ownerId, brandId);
   if (!adopted) return denied("NOT_FOUND");
   ownerId = adopted.ownerId;
   const dao = new ContentDao(db);
@@ -995,8 +995,8 @@ export async function readPlan(
   return { plan, clusterPlan };
 }
 
-function resolveReadOnlyReason(role: "owner" | "member" | "read_only", brandStatus: string): "grant" | "archived" | null {
-  if (role === "read_only") return "grant";
+function resolveReadOnlyReason(role: "owner" | "member" | "read_only" | null, brandStatus: string): "grant" | "archived" | null {
+  if (role === null || role === "read_only") return "grant";
   return brandStatus === "archived" ? "archived" : null;
 }
 
@@ -1016,7 +1016,7 @@ export async function listBriefs(
   limit = 20,
   now = new Date().toISOString(),
 ) {
-  const adopted = await authorizeBrandActor(db, ownerId, brandId, "read", now);
+  const adopted = await authorizeBrandViewer(db, ownerId, brandId, now);
   if (!adopted) return denied("NOT_FOUND");
   ownerId = adopted.ownerId;
   const brands = new BrandDao(db);
@@ -1068,10 +1068,10 @@ export async function listApprovedBriefFacts(
   brandId: string,
   now = new Date().toISOString(),
 ) {
-  const adopted = await adoptOwner(db, actorId, brandId, "read", now);
+  const adopted = await authorizeBrandViewer(db, actorId, brandId, now);
   if (!adopted) return [] as Array<{ id: string; title: string; claim: string }>;
   const today = now.slice(0, 10);
-  const scope = { ownerId: adopted, brandId };
+  const scope = { ownerId: adopted.ownerId, brandId };
   const versions = await new FactDao(db, scope).latestVersions();
   return (await usableFactVersions(db, scope, versions, today))
     .map((fact) => ({ id: fact.id, title: fact.fields.title, claim: fact.fields.claim }));
@@ -1085,7 +1085,7 @@ export async function readBatch(
   const dao = new ContentDao(db);
   const identity = await dao.batchIdentity(batchId);
   if (!identity) return denied("NOT_FOUND");
-  const scope = await authorizeBrandActor(db, ownerId, identity.brandId, "read");
+  const scope = await authorizeBrandViewer(db, ownerId, identity.brandId);
   if (!scope || scope.ownerId !== identity.ownerId) return denied("NOT_FOUND");
   ownerId = scope.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, identity.brandId);
@@ -1171,7 +1171,7 @@ export async function readContentVersion(
   const dao = new ContentDao(db);
   const identity = await dao.contentVersionIdentity(versionId);
   if (!identity) return denied("NOT_FOUND");
-  const scope = await authorizeBrandActor(db, actorId, identity.brandId, "read");
+  const scope = await authorizeBrandViewer(db, actorId, identity.brandId);
   const ownerId = scope?.ownerId ?? await delegatedOwnerId(db, actorId, identity.brandId, "content");
   if (ownerId !== identity.ownerId) return denied("NOT_FOUND");
   const version = await dao.getContentVersion(ownerId, versionId);
@@ -1180,9 +1180,13 @@ export async function readContentVersion(
   const brand = await new BrandDao(db).owned(ownerId, version.brandId);
   if (!brand) return denied("NOT_FOUND");
   const restricted = scope?.role === "read_only";
-  const readOnlyReason: "grant" | "archived" | null = restricted ? "grant" : brand.status === "archived" ? "archived" : null;
+  const readOnlyReason: "grant" | "archived" | null = restricted || scope?.isPlatformAdmin
+    ? "grant"
+    : brand.status === "archived"
+      ? "archived"
+      : null;
   const attachedContentIds = parseIds(version.imageAssetIdsJson);
-  const loadEditableImages = !restricted && brand.status === "active";
+  const loadEditableImages = !restricted && !scope?.isPlatformAdmin && brand.status === "active";
   const [approvals, packageRows, assets, publications, publicationPredecessors, imageUses, brandAssets, brandImageAssets] = await Promise.all([
     dao.listApprovals(ownerId, version.id),
     restricted ? [] : dao.listPackagesForVersion(ownerId, version.id),
@@ -1245,9 +1249,9 @@ export async function listContentVersions(
   limit = 20,
   filter?: ContentVersionFilter,
 ) {
-  const adopted = await adoptOwner(db, ownerId, brandId, "read");
+  const adopted = await authorizeBrandViewer(db, ownerId, brandId);
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted;
+  ownerId = adopted.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, brandId);
   if (!brand) return denied("NOT_FOUND");
   const statuses = filter === "pending_review" ? ["in_review"] : filter === "deliverable" ? ["approved"] : undefined;
@@ -1288,7 +1292,7 @@ export async function readBriefDetail(
   const dao = new ContentDao(db);
   const identity = await dao.briefIdentity(briefId);
   if (!identity) return denied("NOT_FOUND");
-  const scope = await authorizeBrandActor(db, ownerId, identity.brandId, "read");
+  const scope = await authorizeBrandViewer(db, ownerId, identity.brandId);
   if (!scope || scope.ownerId !== identity.ownerId) return denied("NOT_FOUND");
   ownerId = scope.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, identity.brandId);
@@ -2953,9 +2957,11 @@ export async function readPublication(
   const publication = owned ?? await dao.getPublicationById(publicationId);
   if (!publication) return denied("NOT_FOUND");
   let ownerId = actorId;
+  let viewerScope: Awaited<ReturnType<typeof authorizeBrandViewer>> = null;
   if (!owned) {
-    const delegated = await delegatedOwnerId(db, actorId, publication.brandId, "content");
-    if (!delegated || delegated !== publication.ownerId) return denied("NOT_FOUND");
+    viewerScope = await authorizeBrandViewer(db, actorId, publication.brandId);
+    const resolvedOwner = viewerScope?.ownerId ?? await delegatedOwnerId(db, actorId, publication.brandId, "content");
+    if (!resolvedOwner || resolvedOwner !== publication.ownerId) return denied("NOT_FOUND");
     ownerId = publication.ownerId;
   }
   const brand = await new BrandDao(db).owned(ownerId, publication.brandId);
@@ -2966,12 +2972,15 @@ export async function readPublication(
     dao.getContentVersion(ownerId, publication.contentVersionId),
   ]);
   if (!version) return denied("NOT_FOUND");
+  const readOnly = brand.status !== "active"
+    || Boolean(viewerScope?.isPlatformAdmin)
+    || viewerScope?.role === "read_only";
   return {
     publication,
     checks,
     actions,
     version: { id: version.id, title: version.title, status: version.status },
-    readOnly: brand.status !== "active",
+    readOnly,
   };
 }
 

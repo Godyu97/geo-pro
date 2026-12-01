@@ -1,6 +1,7 @@
 export type WorkspaceSectionId =
   | "overview"
   | "assistant"
+  | "admin"
   | "maintenance"
   | "settings"
   | "brands"
@@ -29,6 +30,7 @@ const prefixes: Array<[WorkspaceSectionId, string]> = [
   ["content", "/dashboard/content"],
   ["reports", "/dashboard/reports"],
   ["settings", "/dashboard/settings"],
+  ["admin", "/dashboard/admin"],
   ["maintenance", "/dashboard/maintenance"],
   ["assistant", "/dashboard/assistant"],
 ];

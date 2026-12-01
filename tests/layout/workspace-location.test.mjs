@@ -10,6 +10,8 @@ test("workspace location follows the current dashboard section", () => {
   assert.equal(resolveWorkspaceSection("/dashboard/"), "overview");
   assert.equal(resolveWorkspaceSection("/dashboard?ready=1"), "overview");
   assert.equal(resolveWorkspaceSection("/dashboard/assistant"), "assistant");
+  assert.equal(resolveWorkspaceSection("/dashboard/admin"), "admin");
+  assert.equal(resolveWorkspaceSection("/dashboard/admin/brands/brand-1"), "admin");
   assert.equal(resolveWorkspaceSection("/dashboard/maintenance/support"), "maintenance");
   assert.equal(resolveWorkspaceSection("/dashboard/settings/team"), "settings");
   assert.equal(resolveWorkspaceSection("/dashboard/brands/brand-1/facts"), "brands");

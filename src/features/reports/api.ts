@@ -5,6 +5,7 @@ import { requireSession } from "@/lib/auth/session";
 import { allowsOptionalApiOrigin } from "@/lib/http/web-cors";
 import { getTranslator } from "@/lib/i18n/server";
 import { authorizeBrandActor } from "../team-access/brand-scope";
+import { authorizePlatformAdmin } from "../team-access/platform-role";
 import {
   generateReport,
   listReports,
@@ -84,7 +85,8 @@ export async function reportSnapshotResponse(request: Request, snapshotId: strin
   const connection = getConnection();
   const result = await readSnapshot(connection, session.user.id, snapshotId);
   if ("error" in result) return reportSnapshotFileResponse(null, reportErrors[result.error]);
-  const downloadable = await authorizeBrandActor(connection, session.user.id, result.snapshot.brandId, "download");
+  const downloadable = await authorizeBrandActor(connection, session.user.id, result.snapshot.brandId, "download")
+    ?? await authorizePlatformAdmin(connection, session.user.id);
   if (!downloadable) return reportSnapshotFileResponse(null, reportErrors.NOT_FOUND);
   const filename = format === "html" ? `report-${result.snapshot.id}.html` : `report-${result.snapshot.id}.json`;
   return reportSnapshotFileResponse(format === "html" ? result.html : result.json, 200, {

@@ -12,6 +12,13 @@ export type BrandScope = {
   role: TeamRole;
 };
 
+export type BrandReadScope = {
+  ownerId: string;
+  brandId: string;
+  role: TeamRole | null;
+  isPlatformAdmin: boolean;
+};
+
 function expired(expiresAt: string | null, now: string) {
   return expiresAt !== null && expiresAt <= now;
 }
@@ -74,6 +81,37 @@ export async function workspaceBrand(
   const own = allowed.find((row) => row.ownerId === actorId && row.role === "owner");
   const chosen = own ?? allowed[0];
   return chosen ? { ownerId: chosen.ownerId, brandId: chosen.brandId, role: chosen.role } : null;
+}
+
+export async function authorizeBrandViewer(
+  db: QueryConnection,
+  actorId: string,
+  brandId: string,
+  now = new Date().toISOString(),
+): Promise<BrandReadScope | null> {
+  const row = await new TeamAccessDao(db).brandActor(actorId, brandId);
+  if (!row || row.frozenAt) return null;
+  const role = resolveBrandRole(row, actorId, now);
+  if (role && brandDutyAllows(role, "read") && (role === "owner" || row.status === "active")) {
+    return { ownerId: row.ownerId, brandId, role, isPlatformAdmin: false };
+  }
+  if (row.platformRole === "admin") {
+    return { ownerId: row.ownerId, brandId, role: null, isPlatformAdmin: true };
+  }
+  return null;
+}
+
+export async function workspaceBrandViewer(
+  db: QueryConnection,
+  actorId: string,
+  requested: string | undefined,
+  now = new Date().toISOString(),
+): Promise<BrandReadScope | null> {
+  if (requested !== undefined && requested.trim() !== "") {
+    return authorizeBrandViewer(db, actorId, requested.trim(), now);
+  }
+  const scope = await workspaceBrand(db, actorId, undefined, "read", now);
+  return scope ? { ...scope, isPlatformAdmin: false } : null;
 }
 
 const brandScopedWorkspacePaths = new Set([

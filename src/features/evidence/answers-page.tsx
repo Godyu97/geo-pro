@@ -7,7 +7,7 @@ import { formatCount, formatNumber } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIntakeOrigin } from "@/features/brands/intake";
 import { ApplyMockEvidenceButton } from "@/features/functional-mock/run-buttons";
-import { workspaceBrand } from "../team-access/brand-scope";
+import { workspaceBrandViewer } from "../team-access/brand-scope";
 import { Button } from "@/components/ui/button";
 import {
   answerListFilterActive,
@@ -91,7 +91,7 @@ export default async function EvidenceAnswersPage({
   const te = await getTranslator("evidence");
   const connection = getConnection();
   const requested = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
-  const scope = await workspaceBrand(connection, session.user.id, requested, "read");
+  const scope = await workspaceBrandViewer(connection, session.user.id, requested);
   const mockLane = brandIntakeOrigin(await headers())?.mode === "mock";
   const title = t("answersTitle");
   const brandsAction = (
@@ -198,7 +198,7 @@ export default async function EvidenceAnswersPage({
   );
   const overviewHref = overviewScopePath("/dashboard/monitoring/overview", parsed.data);
   const listFiltered = answerListFilterActive(filters.data);
-  const canWrite = scope.role !== "read_only";
+  const canWrite = scope.role !== null && scope.role !== "read_only";
   const manualContext = canWrite ? await readManualEvidenceContext(connection, session.user.id, parsed.data.brandId) : null;
   const answerCount = formatCount(locale, visible.length, listFiltered
     ? { one: messages.listResultCountOne, other: messages.listResultCountOther }

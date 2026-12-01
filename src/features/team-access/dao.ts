@@ -120,12 +120,13 @@ export function brandActorQuery(actorId: string, brandId: string) {
     sql: `SELECT b.owner_id AS "ownerId", bg.group_id AS "groupId", b.status, b.frozen_at AS "frozenAt",
         g.role AS "role", g.active AS "active", g.expires_at AS "expiresAt",
         (SELECT 1 FROM brand_member_grant x WHERE x.brand_id = b.id LIMIT 1) AS "hasGrant",
-        (SELECT gm.active FROM team_group_member gm WHERE gm.group_id = bg.group_id AND gm.user_id = ? LIMIT 1) AS "groupActive"
+        (SELECT gm.active FROM team_group_member gm WHERE gm.group_id = bg.group_id AND gm.user_id = ? LIMIT 1) AS "groupActive",
+        (SELECT r.role FROM platform_account_role r WHERE r.user_id = ? LIMIT 1) AS "platformRole"
       FROM brand b
       LEFT JOIN brand_group bg ON bg.brand_id = b.id
       LEFT JOIN brand_member_grant g ON g.user_id = ? AND g.brand_id = b.id
       WHERE b.id = ?`,
-    values: [actorId, actorId, brandId] as QueryValue[],
+    values: [actorId, actorId, actorId, brandId] as QueryValue[],
   };
 }
 
@@ -267,6 +268,7 @@ export class TeamAccessDao {
       expiresAt: z.string().nullable(),
       hasGrant: z.preprocess(flag, z.union([z.literal(1), z.null()])),
       groupActive: z.preprocess(activeFlag, z.union([z.literal(0), z.literal(1), z.null()])),
+      platformRole: platformRoleSchema.nullable().default(null),
     }).parse(row);
   }
 

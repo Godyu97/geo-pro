@@ -4,7 +4,7 @@ import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import { clusterForAnswer, type AnswerCluster } from "./answer-list.ts";
 import { EvidenceDao } from "./dao.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 
 export type AnswerListRow = {
   answerText: string;
@@ -36,7 +36,7 @@ export async function readAnswerListContext(
   brandId: string,
   observationIds: readonly string[],
 ) {
-  const adopted = await authorizeBrandActor(db, ownerId, brandId, "read");
+  const adopted = await authorizeBrandViewer(db, ownerId, brandId);
   if (!adopted) return { rows: new Map(), linked: new Map(), latest: null };
   ownerId = adopted.ownerId;
   const rows = await new EvidenceDao(db).listAnswerContexts(ownerId, brandId, observationIds);

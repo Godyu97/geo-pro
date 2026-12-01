@@ -3,7 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, workspaceBrandViewer } from "../team-access/brand-scope.ts";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { draftContent, maxDraftQuestions, promptCommand, promptScope, type DraftContent, type PromptCursor, type PromptScope } from "./contracts.ts";
 import type { BrandFields } from "../brands/contracts.ts";
@@ -19,7 +19,7 @@ const fail = <T extends string>(error: T) => ({ error });
 type ReadQuery = { version?: string; after?: PromptCursor };
 
 export async function readPromptWorkspace(db: QueryConnection, scope: PromptScope, query: ReadQuery) {
-  const access = await authorizeBrandActor(db, scope.ownerId, scope.brandId, "read");
+  const access = await authorizeBrandViewer(db, scope.ownerId, scope.brandId);
   if (!access) return null;
   const brand = await new BrandDao(db).version(access.ownerId, scope.brandId);
   if (!brand) return null;
@@ -44,7 +44,7 @@ export async function readPromptWorkspace(db: QueryConnection, scope: PromptScop
     const last = versions[pageSize - 1];
     return {
     brandName: brand.fields.name,
-    readOnly: brand.status !== "active" || access.role === "read_only",
+    readOnly: brand.status !== "active" || access.role === null || access.role === "read_only",
     brand: fallback,
     terms,
     onboarding: brand.fields.questions.filter((text) => !editor.questions.some((question) => question.text === text)),
@@ -249,11 +249,11 @@ export function promptUnavailable() {
 export async function readQuestionEntry(db: QueryConnection, ownerId: string, requestedBrandId?: string) {
   if (requestedBrandId !== undefined) {
     if (!brandIdSchema.safeParse(requestedBrandId).success) return { kind: "not-found" as const };
-    const scope = await authorizeBrandActor(db, ownerId, requestedBrandId, "read");
+    const scope = await authorizeBrandViewer(db, ownerId, requestedBrandId);
     if (!scope) return { kind: "not-found" as const };
     return { kind: "active" as const, brandId: scope.brandId };
   }
-  const scope = await workspaceBrand(db, ownerId, undefined, "read");
+  const scope = await workspaceBrandViewer(db, ownerId, undefined);
   if (!scope) return { kind: "no-brand" as const };
   return { kind: "active" as const, brandId: scope.brandId };
 }

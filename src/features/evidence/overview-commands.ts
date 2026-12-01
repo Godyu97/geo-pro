@@ -31,7 +31,7 @@ import {
   type OverviewPayload,
 } from "./overview-cache.ts";
 import { officialChannelKey, overviewScopePath, unknownOfficialChannel, type OverviewScope } from "./overview-contracts.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 
 type Failure = { error: EvidenceError };
 
@@ -65,7 +65,7 @@ export async function readEvidenceOverview(
   cache: CacheStore = openCache(),
   now: () => string = () => new Date().toISOString(),
 ): Promise<OverviewPayload | Failure> {
-  const adopted = await authorizeBrandActor(db, ownerId, scope.brandId, "read", now());
+  const adopted = await authorizeBrandViewer(db, ownerId, scope.brandId, now());
   if (!adopted) return denied("NOT_FOUND");
   ownerId = adopted.ownerId;
   const dao = new EvidenceDao(db);

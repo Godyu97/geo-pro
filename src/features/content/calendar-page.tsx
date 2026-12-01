@@ -6,7 +6,7 @@ import { getConnection } from "@/lib/db/connection";
 import { getTranslator } from "@/lib/i18n/server";
 import { Button } from "@/components/ui/button";
 import { WorkspaceJump } from "@/components/layout/workspace-jump";
-import { workspaceBrand } from "../team-access/brand-scope";
+import { workspaceBrandViewer } from "../team-access/brand-scope";
 import { scanExpiredMaintenanceAction, settleMaintenanceAction } from "./actions";
 import { contentCalendarPath } from "./calendar-workspace";
 import { calendarErrorCodes, calendarQuerySchema } from "./contracts";
@@ -91,7 +91,7 @@ export default async function ContentCalendarPage({
   });
   if (!query.success) notFound();
   const { brandId, factVersionId } = query.data;
-  const requested = brandId ?? (await workspaceBrand(connection, session.user.id, undefined, "read"))?.brandId;
+  const requested = brandId ?? (await workspaceBrandViewer(connection, session.user.id, undefined))?.brandId;
   const brandsAction = (
     <Button asChild className={actionClass}>
       <Link href="/dashboard/brands" prefetch={false}>{t("goBrands")}</Link>

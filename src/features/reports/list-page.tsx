@@ -6,7 +6,8 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
-import { authorizeBrandActor, workspaceBrand } from "@/features/team-access/brand-scope";
+import { authorizeBrandActor, workspaceBrandViewer } from "@/features/team-access/brand-scope";
+import { authorizePlatformAdmin } from "@/features/team-access/platform-role";
 import { interventionsPath, observationsPath, retestHref } from "@/features/formal-retest/workspace";
 import { feedbackHref, leadsPath, qualityPath, suggestionsPath } from "@/features/business-feedback/workspace";
 import { brandIdSchema } from "@/features/brands/contracts";
@@ -374,7 +375,7 @@ export default async function ReportsListPage({
     : null;
   const connection = getConnection();
   const requestedBrand = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
-  const scope = await workspaceBrand(connection, session.user.id, requestedBrand, "read");
+  const scope = await workspaceBrandViewer(connection, session.user.id, requestedBrand);
   const reportsHref = requestedBrand
     ? `/dashboard/reports?brandId=${encodeURIComponent(requestedBrand)}`
     : "/dashboard/reports";
@@ -443,10 +444,12 @@ export default async function ReportsListPage({
     );
   }
 
-  const [canWrite, canDownload] = await Promise.all([
+  const [canWrite, canBrandDownload, isAdmin] = await Promise.all([
     authorizeBrandActor(connection, session.user.id, brandId, "write").then(Boolean),
     authorizeBrandActor(connection, session.user.id, brandId, "download").then(Boolean),
+    authorizePlatformAdmin(connection, session.user.id).then(Boolean),
   ]);
+  const canDownload = canBrandDownload || isAdmin;
   let publications: ReportPublicationOption[] = [];
   if (canWrite) {
     try {

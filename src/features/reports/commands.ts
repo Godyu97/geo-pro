@@ -8,7 +8,7 @@ import { LeadFeedbackDao } from "../business-feedback/feedback-dao.ts";
 import { LeadQualityDao } from "../business-feedback/quality-dao.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { CrawlerObservationDao } from "../data-connections/crawler-dao.ts";
-import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import { saveStoredObject, type ObjectStorageClient } from "../stored-objects/commands.ts";
 import { MAX_STORED_OBJECT_BYTES } from "../stored-objects/contracts.ts";
 import { loadBrandObjectsByIds, markObjectFailed } from "../stored-objects/dao.ts";
@@ -553,7 +553,7 @@ export async function readSnapshot(
 ): Promise<{ error: ReportError } | { snapshot: ReportSnapshotRow; html: string; json: string; source: SnapshotSourceView }> {
   const identity = await new ReportDao(db).snapshotIdentity(snapshotId);
   if (!identity) return { error: "NOT_FOUND" };
-  const adopted = await authorizeBrandActor(db, ownerId, identity.brandId, "read");
+  const adopted = await authorizeBrandViewer(db, ownerId, identity.brandId);
   if (!adopted || adopted.ownerId !== identity.ownerId) return { error: "NOT_FOUND" };
   ownerId = adopted.ownerId;
   const snapshot = await new ReportDao(db).findSnapshot(ownerId, snapshotId);
@@ -580,7 +580,7 @@ export async function listReports(
   limit = 20,
   options: SnapshotStorageOptions = {},
 ) {
-  const adopted = await authorizeBrandActor(db, ownerId, brandId, "read");
+  const adopted = await authorizeBrandViewer(db, ownerId, brandId);
   if (!adopted) return { error: "NOT_FOUND" as ReportError };
   ownerId = adopted.ownerId;
   const brand = await requireOwnedBrand(db, ownerId, brandId);
@@ -915,7 +915,7 @@ export async function listBrandDecisions(
   brandId: string,
   snapshotIds: readonly string[],
 ) {
-  const adopted = await authorizeBrandActor(db, actorId, brandId, "read");
+  const adopted = await authorizeBrandViewer(db, actorId, brandId);
   if (!adopted) return { error: "NOT_FOUND" as const };
   const brand = await requireOwnedBrand(db, adopted.ownerId, brandId);
   if (!brand) return { error: "NOT_FOUND" as const };
@@ -931,7 +931,7 @@ export async function readSnapshotDecisions(
 ) {
   const identity = await new ReportDao(db).snapshotIdentity(snapshotId);
   if (!identity) return { error: "NOT_FOUND" as const };
-  const adopted = await authorizeBrandActor(db, actorId, identity.brandId, "read");
+  const adopted = await authorizeBrandViewer(db, actorId, identity.brandId);
   if (!adopted || adopted.ownerId !== identity.ownerId) return { error: "NOT_FOUND" as const };
   const brand = await requireOwnedBrand(db, adopted.ownerId, identity.brandId);
   if (!brand) return { error: "NOT_FOUND" as const };

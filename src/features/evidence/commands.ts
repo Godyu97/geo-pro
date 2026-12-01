@@ -5,7 +5,7 @@ import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import {
@@ -771,8 +771,8 @@ export async function reviseAnalysis(
   return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
 }
 
-export function canReadOriginalAnswer(role: BrandScope["role"]) {
-  return role !== "read_only";
+export function canReadOriginalAnswer(role: BrandScope["role"] | null, isPlatformAdmin = false) {
+  return isPlatformAdmin || (role !== null && role !== "read_only");
 }
 
 export async function readObservation(
@@ -783,8 +783,8 @@ export async function readObservation(
   const dao = new EvidenceDao(db);
   const identity = await dao.observationIdentity(observationId);
   if (!identity) return null;
-  const adopted = await authorizeBrandActor(db, ownerId, identity.brandId, "read");
-  if (!adopted || !canReadOriginalAnswer(adopted.role) || adopted.ownerId !== identity.ownerId) return null;
+  const adopted = await authorizeBrandViewer(db, ownerId, identity.brandId);
+  if (!adopted || !canReadOriginalAnswer(adopted.role, adopted.isPlatformAdmin) || adopted.ownerId !== identity.ownerId) return null;
   ownerId = adopted.ownerId;
   const observation = await dao.observationForOwner(ownerId, observationId);
   if (!observation) return null;
@@ -822,8 +822,8 @@ export async function readObservationBySlot(
   brandId: string,
   slotId: string,
 ) {
-  const adopted = await authorizeBrandActor(db, ownerId, brandId, "read");
-  if (!adopted || !canReadOriginalAnswer(adopted.role)) return null;
+  const adopted = await authorizeBrandViewer(db, ownerId, brandId);
+  if (!adopted || !canReadOriginalAnswer(adopted.role, adopted.isPlatformAdmin)) return null;
   ownerId = adopted.ownerId;
   const dao = new EvidenceDao(db);
   const observation = await dao.observationBySlot(ownerId, brandId, slotId);

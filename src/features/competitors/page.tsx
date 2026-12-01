@@ -7,7 +7,7 @@ import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Button } from "@/components/ui/button";
 import { BrandDao } from "../brands/dao";
-import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope";
+import { authorizeBrandActor, authorizeBrandViewer, workspaceBrand } from "../team-access/brand-scope";
 import {
   briefStatusAction,
   createContentBriefFromResearchAction,
@@ -153,7 +153,7 @@ export default async function CompetitorAnalysisPage({
   }
 
   const [readScope, writeScope] = await Promise.all([
-    authorizeBrandActor(connection, session.user.id, brandId, "read"),
+    authorizeBrandViewer(connection, session.user.id, brandId),
     authorizeBrandActor(connection, session.user.id, brandId, "write"),
   ]);
   const brandSummary = readScope ? await new BrandDao(connection).ownedSummary(readScope.ownerId, brandId) : null;

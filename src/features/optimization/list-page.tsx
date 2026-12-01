@@ -4,7 +4,7 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts";
-import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope";
+import { authorizeBrandActor, workspaceBrandViewer } from "../team-access/brand-scope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { listActionDrafts } from "./action-drafts";
@@ -43,7 +43,7 @@ export default async function OptimizationListPage({
   const connection = getConnection();
   const requested = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
   const validRequest = requested ? brandIdSchema.safeParse(requested).success : true;
-  const scope = validRequest ? await workspaceBrand(connection, session.user.id, requested, "read") : null;
+  const scope = validRequest ? await workspaceBrandViewer(connection, session.user.id, requested) : null;
   const brandId = scope?.brandId;
   const brandsAction = (
     <Button asChild className={actionClass}>

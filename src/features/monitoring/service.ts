@@ -10,7 +10,7 @@ import { PromptDao } from "../prompts/dao";
 import { QuotaDao } from "../quotas/dao";
 import { grantState } from "../quotas/ledger";
 import { MonitoringDao } from "./dao";
-import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope";
+import { authorizeBrandViewer, workspaceBrandViewer } from "../team-access/brand-scope";
 import { SamplingProtocolDao } from "./protocol-dao";
 import {
   classifyMonitoringReadiness,
@@ -28,8 +28,8 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
     if (requested && !requested.success) return { kind: "not-found" as const };
     const requestedPromptSet = promptSetId === undefined ? null : brandIdSchema.safeParse(promptSetId.trim());
     const scope = requested?.success
-      ? await authorizeBrandActor(connection, actorId, requested.data, "read")
-      : await workspaceBrand(connection, actorId, undefined, "read");
+      ? await authorizeBrandViewer(connection, actorId, requested.data)
+      : await workspaceBrandViewer(connection, actorId, undefined);
     if (!scope) return requested?.success ? { kind: "not-found" as const } : { kind: "no-brand" as const };
     const selected = await brands.version(scope.ownerId, scope.brandId);
     if (!selected) return requested?.success ? { kind: "not-found" as const } : { kind: "no-brand" as const };
@@ -53,7 +53,7 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
     return {
       kind: "ready" as const,
       brand,
-      role: scope.role,
+      role: scope.role ?? "read_only",
       selectedPromptSetId: promptSelection.selectedPromptSetId,
       promptSetMismatch: promptSelection.promptSetMismatch,
       sets: promptSelection.sets.map((item) => ({
@@ -176,7 +176,7 @@ export async function readOwnedRun(ownerId: string, runId: string) {
     const dao = new MonitoringDao(connection);
     const identity = await dao.runIdentity(runId);
     if (!identity) return null;
-    const adopted = await authorizeBrandActor(connection, ownerId, identity.brandId, "read");
+    const adopted = await authorizeBrandViewer(connection, ownerId, identity.brandId);
     if (!adopted || adopted.ownerId !== identity.ownerId) return null;
     ownerId = adopted.ownerId;
     const run = await dao.runForOwner(ownerId, runId);
@@ -190,7 +190,7 @@ export async function readOwnedRun(ownerId: string, runId: string) {
     const text = new Map((prompt?.content.questions ?? []).map((question) => [question.id, question.text]));
     return {
       ...run,
-      role: adopted.role,
+      role: adopted.role ?? "read_only",
       entityVersion: prompt?.entityVersion ?? null,
       protocol,
       attempts,

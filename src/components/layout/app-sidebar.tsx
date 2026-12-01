@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { ArrowUpRight, ClipboardList, LayoutDashboard, CircleHelp, Settings, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, ClipboardList, LayoutDashboard, CircleHelp, Settings, Shield, ShieldCheck } from "lucide-react";
 
 import { BrandMark } from "@/components/layout/brand-mark";
 import { getModuleLinks, workspaceEntryHrefs } from "@/components/layout/module-links";
@@ -36,10 +36,11 @@ const sidebarCopy = {
   closed: "sidebarEmpty",
 } as const;
 
-export function AppSidebar({ messages, modules, brandIntake }: {
+export function AppSidebar({ messages, modules, brandIntake, isPlatformAdmin = false }: {
   messages: Messages["dashboard"];
   modules: Messages["modules"];
   brandIntake: BrandIntakeMode | "closed" | "dev-denied";
+  isPlatformAdmin?: boolean;
 }) {
   const { locale, t: common } = useLocale();
   const t = createTranslator(locale, messages);
@@ -85,6 +86,16 @@ export function AppSidebar({ messages, modules, brandIntake }: {
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+                {isPlatformAdmin && (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton asChild isActive={sectionActive("admin")} className="h-auto min-h-10 rounded-lg py-2">
+                      <Link href="/dashboard/admin" prefetch={false} aria-current={sectionActive("admin") ? "page" : undefined} onClick={() => setOpenMobile(false)}>
+                        <Shield aria-hidden="true" />
+                        <span className="whitespace-normal">{common("admin")}</span>
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                )}
                 <SidebarMenuItem>
                   <SidebarMenuButton asChild isActive={sectionActive("maintenance")} className="h-auto min-h-10 rounded-lg py-2">
                     <Link href="/dashboard/maintenance" aria-current={sectionActive("maintenance") ? "page" : undefined} onClick={() => setOpenMobile(false)}>

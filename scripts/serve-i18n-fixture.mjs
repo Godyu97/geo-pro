@@ -239,7 +239,7 @@ const reportList = `export async function listReports(
   limit = 20,
   options: SnapshotStorageOptions = {},
 ) {
-  const adopted = await authorizeBrandActor(db, ownerId, brandId, "read");`;
+  const adopted = await authorizeBrandViewer(db, ownerId, brandId);`;
 assert.ok((await readFile(reportCommands, "utf8")).includes(reportList));
 await writeFile(reportCommands, (await readFile(reportCommands, "utf8")).replace(reportList, `export async function listReports(
   db: QueryConnection,
@@ -251,7 +251,7 @@ await writeFile(reportCommands, (await readFile(reportCommands, "utf8")).replace
   if ((await (await import("next/headers")).cookies()).get("geo-reports-unavailable")?.value === "1") {
     throw new Error("Private report fixture failure");
   }
-  const adopted = await authorizeBrandActor(db, ownerId, brandId, "read");`));
+  const adopted = await authorizeBrandViewer(db, ownerId, brandId);`));
 
 const observationCommands = path.join(fixture, "src/features/formal-retest/commands.ts");
 const observationList = "export async function listFormalObservations(db: DatabaseConnection, actorId: string, brandId: string) {";

@@ -6,7 +6,7 @@ import { delegatedOwnerId, openApprovalScope, rejectIfSeparated } from "../appro
 import { activeSourceFragmentIds, readActiveSourceFragment } from "../asset-reuse/dao.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import {
   factCommand, factIdsSchema, factScope, factStage,
@@ -37,10 +37,10 @@ export async function readFactWorkspace(db: QueryConnection, scope: FactScope, q
   let canReadOriginal = true;
   let brand = await new BrandDao(db).ownedSummary(scope.ownerId, scope.brandId);
   if (!brand) {
-    const memberScope = await authorizeBrandActor(db, scope.ownerId, scope.brandId, "read", clock().toISOString());
+    const memberScope = await authorizeBrandViewer(db, scope.ownerId, scope.brandId, clock().toISOString());
     if (memberScope) {
       effective = { ownerId: memberScope.ownerId, brandId: scope.brandId };
-      readOnlyMember = memberScope.role === "read_only";
+      readOnlyMember = memberScope.role === "read_only" || memberScope.isPlatformAdmin;
       brand = await new BrandDao(db).ownedSummary(memberScope.ownerId, scope.brandId);
     } else {
       const delegated = await delegatedOwnerId(db, scope.ownerId, scope.brandId, "fact");

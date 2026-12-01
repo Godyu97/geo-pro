@@ -11,7 +11,7 @@ import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { triStateSchema } from "../evidence/contracts.ts";
 import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { authorizeOptimizationWrite } from "./commands.ts";
 import type {
   ConfirmActionDraftInput,
@@ -320,7 +320,7 @@ export async function listActionDrafts(
 ) {
   if (!brandIdSchema.safeParse(brandId).success) return failed("INVALID_INPUT");
   if (evidenceId && !brandIdSchema.safeParse(evidenceId).success) return failed("INVALID_INPUT");
-  const access = await authorizeBrandActor(db, actorId, brandId, "read");
+  const access = await authorizeBrandViewer(db, actorId, brandId);
   if (!access) return failed("NOT_FOUND");
   const drafts = await new OptimizationDao(db).listOpenActionDrafts(access.ownerId, brandId, 20, evidenceId);
   return { drafts: drafts.map(publicDraft) };

@@ -7,7 +7,7 @@ import { formatNumber } from "@/lib/i18n/format";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { brandFixtureOrigin, brandIntakeOrigin } from "../brands/intake";
 import { ApplyMockContentButton, ApplyMockPublicationButton } from "@/features/functional-mock/run-buttons";
-import { workspaceBrand } from "../team-access/brand-scope";
+import { workspaceBrandViewer } from "../team-access/brand-scope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { exportConfirmAction, exportPreflightAction, generateBatchAction, saveBriefAction } from "./actions";
@@ -379,7 +379,7 @@ export default async function ContentListPage({
   const t = await getTranslator("content");
   const connection = getConnection();
   const requested = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
-  const scope = await workspaceBrand(connection, session.user.id, requested, "read");
+  const scope = await workspaceBrandViewer(connection, session.user.id, requested);
   const brandId = scope?.brandId;
   const brandsAction = (
     <Button asChild className={actionClass}>

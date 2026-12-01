@@ -69,3 +69,26 @@ export const platformRoleAudit = sqliteTable("platform_role_audit", {
     and (${table.role} is null or ${table.role} in ('admin', 'user'))
     and length(${table.occurredAt}) between 20 and 40`),
 ]);
+
+export const adminBrandAudit = sqliteTable("admin_brand_audit", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  targetBrandId: text("target_brand_id").notNull().references(() => brand.id, { onDelete: "cascade" }),
+  targetGroupId: text("target_group_id"),
+  targetUserId: text("target_user_id"),
+  action: text("action").notNull(),
+  crossGroup: integer("cross_group").notNull(),
+  summary: text("summary").notNull(),
+  occurredAt: text("occurred_at").notNull(),
+}, (table) => [
+  index("admin_brand_audit_brand_time_idx").on(table.targetBrandId, table.occurredAt, table.id),
+  index("admin_brand_audit_actor_time_idx").on(table.actorId, table.occurredAt, table.id),
+  check("admin_brand_audit_state_check", sql`${table.action} in ('brand.profile.update', 'brand.member.grant', 'brand.member.revoke', 'brand.member.promote')
+    and ${table.crossGroup} in (0, 1)
+    and length(${table.actorId}) between 1 and 128
+    and length(${table.targetBrandId}) between 1 and 128
+    and (${table.targetGroupId} is null or length(${table.targetGroupId}) between 1 and 128)
+    and (${table.targetUserId} is null or length(${table.targetUserId}) between 1 and 128)
+    and length(${table.summary}) between 1 and 500
+    and length(${table.occurredAt}) between 20 and 40`),
+]);
