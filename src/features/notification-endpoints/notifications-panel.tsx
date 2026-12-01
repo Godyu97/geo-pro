@@ -16,6 +16,7 @@ import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
 import {
   notificationEndpointErrors,
+  notificationSettingsHref,
   type NotificationEndpointError,
   type NotificationEndpointView,
 } from "./contracts.ts";
@@ -24,10 +25,8 @@ type Copy = Messages["notificationEndpoints"];
 type Translator = (key: keyof Copy, params?: Record<string, string | number>) => string;
 type Notice = NotificationEndpointError | "saved" | "revokedSaved" | "sent" | "notSent";
 
-const path = "/dashboard/settings/notifications";
 const api = "/api/settings/notifications";
 const actionClass = "h-auto min-h-10 max-w-full py-2 whitespace-normal aria-disabled:opacity-50";
-const selectClass = "min-h-10 w-full min-w-0 scroll-mt-20 rounded-lg border border-input bg-transparent px-2.5 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm";
 const bodyClass = "min-h-24 w-full rounded-lg border border-input bg-transparent px-2.5 py-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm";
 
 function isEndpointError(code: string): code is NotificationEndpointError {
@@ -56,16 +55,15 @@ function OperationNotice({ notice, t }: { notice: Notice | null; t: Translator }
   );
 }
 
-export function NotificationsPanel({ brands, endpoints, labels, brandFieldId, messages }: {
-  brands: { id: string }[];
+export function NotificationsPanel({ brand, endpoints, canWrite, labelFieldId, messages }: {
+  brand?: { id: string; name: string };
   endpoints: NotificationEndpointView[];
-  labels: { brandId: string; name: string }[];
-  brandFieldId: string;
+  canWrite: boolean;
+  labelFieldId: string;
   messages: Copy;
 }) {
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
-  const labelFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
 
   return (
     <>
@@ -74,18 +72,17 @@ export function NotificationsPanel({ brands, endpoints, labels, brandFieldId, me
         {endpoints.length === 0 ? (
           <p className="rounded-xl border border-dashed bg-card p-4 text-sm leading-6 text-muted-foreground">{t("emptyEndpoints")}</p>
         ) : endpoints.map((endpoint) => (
-          <EndpointCard key={endpoint.id} endpoint={endpoint} label={labelFor(endpoint.brandId)} locale={locale} t={t} />
+          <EndpointCard key={endpoint.id} endpoint={endpoint} label={brand?.name ?? endpoint.brandId} canWrite={canWrite} locale={locale} t={t} />
         ))}
       </section>
-      {brands.length > 0 ? <RegisterForm brands={brands} brandFieldId={brandFieldId} labelFor={labelFor} t={t} /> : null}
+      {brand && canWrite ? <RegisterForm brandId={brand.id} labelFieldId={labelFieldId} t={t} /> : null}
     </>
   );
 }
 
-function RegisterForm({ brands, brandFieldId, labelFor, t }: {
-  brands: { id: string }[];
-  brandFieldId: string;
-  labelFor: (brandId: string) => string;
+function RegisterForm({ brandId, labelFieldId, t }: {
+  brandId: string;
+  labelFieldId: string;
   t: Translator;
 }) {
   const router = useRouter();
@@ -100,16 +97,15 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
     setPending(true);
     setNotice(null);
     try {
-      const response = await fetch(api, {
+      const response = await fetch(`${api}?brandId=${encodeURIComponent(brandId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          brandId: String(data.get("brandId") ?? ""),
           label: String(data.get("label") ?? "").trim(),
         }),
       });
       if (response.status === 401) {
-        window.location.replace(loginPath(path, "session-required"));
+        window.location.replace(loginPath(notificationSettingsHref(brandId), "session-required"));
         return;
       }
       if (!response.ok) {
@@ -129,16 +125,10 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
   return (
     <form onSubmit={submit} aria-labelledby="notification-endpoint-registration" className="min-w-0 space-y-4 rounded-xl border bg-card p-4">
       <h2 id="notification-endpoint-registration" className="text-lg font-semibold">{t("register")}</h2>
-      <label className="block min-w-0 space-y-1 text-sm">
-        <span>{t("brand")}</span>
-        <select id={brandFieldId} name="brandId" required className={selectClass} defaultValue={brands[0]?.id}>
-          {brands.map((brand) => <option key={brand.id} value={brand.id}>{labelFor(brand.id)}</option>)}
-        </select>
-      </label>
       <div className="min-w-0 space-y-1 text-sm">
-        <label htmlFor="notification-endpoint-label">{t("label")}</label>
-        <Input id="notification-endpoint-label" name="label" required maxLength={80} autoComplete="off"
-          className="min-h-10" aria-describedby="notification-endpoint-label-hint" />
+        <label htmlFor={labelFieldId}>{t("label")}</label>
+        <Input id={labelFieldId} name="label" required maxLength={80} autoComplete="off"
+          className="min-h-10 scroll-mt-20" aria-describedby="notification-endpoint-label-hint" />
         <p id="notification-endpoint-label-hint" className="text-muted-foreground">{t("labelHint")}</p>
       </div>
       <Button type="submit" aria-disabled={pending} className={actionClass}>{pending ? t("registering") : t("register")}</Button>
@@ -147,9 +137,10 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
   );
 }
 
-function EndpointCard({ endpoint, label, locale, t }: {
+function EndpointCard({ endpoint, label, canWrite, locale, t }: {
   endpoint: NotificationEndpointView;
   label: string;
+  canWrite: boolean;
   locale: Locale;
   t: Translator;
 }) {
@@ -168,13 +159,13 @@ function EndpointCard({ endpoint, label, locale, t }: {
     setPending(action);
     setNotice(null);
     try {
-      const response = await fetch(`${api}/${endpoint.id}/${action}`, {
+      const response = await fetch(`${api}/${endpoint.id}/${action}?brandId=${encodeURIComponent(endpoint.brandId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       if (response.status === 401) {
-        window.location.replace(loginPath(path, "session-required"));
+        window.location.replace(loginPath(notificationSettingsHref(endpoint.brandId), "session-required"));
         return;
       }
       if (!response.ok) {
@@ -210,7 +201,7 @@ function EndpointCard({ endpoint, label, locale, t }: {
         <dt className="font-medium">{t("status")}</dt>
         <dd><Badge variant={revoked ? "outline" : "secondary"}>{t(revoked ? "statusRevoked" : "statusVerified")}</Badge></dd>
       </dl>
-      {revoked ? <p className="text-sm leading-6 text-muted-foreground">{t("revokedNote")}</p> : (
+      {revoked ? <p className="text-sm leading-6 text-muted-foreground">{t("revokedNote")}</p> : canWrite ? (
         <Dialog open={confirming} onOpenChange={(open) => {
           if (pending) return;
           setNotice(null);
@@ -241,8 +232,8 @@ function EndpointCard({ endpoint, label, locale, t }: {
             </DialogFooter>
           </DialogContent>
         </Dialog>
-      )}
-      <form
+      ) : null}
+      {canWrite ? <form
         aria-label={t("requestDelivery")}
         className="space-y-3"
         onSubmit={(event) => {
@@ -259,7 +250,7 @@ function EndpointCard({ endpoint, label, locale, t }: {
         <Button type="submit" aria-disabled={pending !== null} className={actionClass}>
           {pending === "deliveries" ? t("requesting") : t("requestDelivery")}
         </Button>
-      </form>
+      </form> : null}
       <OperationNotice notice={confirming ? null : notice} t={t} />
       <div className="space-y-2">
         <h4 className="text-sm font-medium">{t("deliveries")}</h4>

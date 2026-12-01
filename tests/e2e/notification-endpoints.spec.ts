@@ -67,11 +67,11 @@ async function checkLayout(page: Page, action: Locator, width: number, shot: str
 }
 
 function nextResponse(page: Page, endpoint: string) {
-  return page.waitForResponse((response) => response.url() === origin + endpoint && response.request().method() === "POST", { timeout: 10_000 });
+  return page.waitForResponse((response) => new URL(response.url()).pathname === endpoint && response.request().method() === "POST", { timeout: 10_000 });
 }
 
 function simulateUnavailable(page: Page, apiPath: string) {
-  return page.route(`**${apiPath}`, (route) => route.fulfill({
+  return page.route((url) => url.pathname === apiPath, (route) => route.fulfill({
     status: 503, json: { error: { code: "SERVICE_UNAVAILABLE" } },
   }), { times: 1 });
 }
@@ -131,12 +131,9 @@ test("notification endpoints have a keyboard workflow and keep local delivery hi
 
     await visit(page, "zh-CN", 375);
     const form = main.getByRole("form", { name: zh.register, exact: true });
-    const brandField = form.getByRole("combobox", { name: zh.brand, exact: true });
-    await activate(page, main.getByRole("link", { name: zh.startRegistration, exact: true }));
-    await expect(brandField).toBeFocused();
-    await expect(brandField).toHaveValue(createdBrand);
-    await page.keyboard.press("Tab");
+    await expect(main.getByText(brandName, { exact: false })).toBeVisible();
     const label = form.getByRole("textbox", { name: zh.label, exact: true });
+    await activate(page, main.getByRole("link", { name: zh.startRegistration, exact: true }));
     await expect(label).toBeFocused();
     await label.fill(endpointName);
     await page.keyboard.press("Tab");
@@ -310,6 +307,9 @@ test("notification endpoints have a keyboard workflow and keep local delivery hi
     expect((await outsider.request.get(`${api}/${id}`, { headers })).status()).toBe(404);
     expect((await outsider.request.post(revokePath, { headers, data: {} })).status()).toBe(404);
     expect((await outsider.request.post(deliveriesPath, { headers, data: { body: "Denied fixture" } })).status()).toBe(404);
+    const inaccessiblePage = await otherPage.goto(`${path}?brandId=${brandId}`);
+    expect(inaccessiblePage?.status()).toBe(404);
+    await expect(otherPage.getByRole("main")).not.toContainText(endpointName);
     expect(await readStored()).toEqual(stored);
   } finally {
     await outsider.close();

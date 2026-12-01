@@ -22,6 +22,8 @@ import {
   notificationEndpointListQuery,
 } from "../../src/features/notification-endpoints/dao.ts";
 import { classifyNoticeBody, decideDelivery } from "../../src/features/notification-endpoints/rules.ts";
+import { grantBrandMember, revokeBrandGrant } from "../../src/features/team-access/commands.ts";
+import { ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
@@ -82,12 +84,13 @@ test("notification copy tells both locales that revocation stops the next send a
   assert.equal(zhCN.notificationEndpoints.NOT_FOUND.includes("端点名称"), false);
 });
 
-function watch(db) {
+function watch(db, onQuery) {
   const captured = [];
   const wrap = (target) => ({
     kind: target.kind,
     query(sql, values) {
       captured.push({ sql, values });
+      onQuery?.(sql);
       return target.query(sql, values);
     },
     transaction: target.transaction
@@ -139,6 +142,81 @@ async function rowsContaining(db, secret) {
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: group members manage the brand owner's endpoint and readers cannot mutate it`, async () => {
+    const fixture = await testDatabase(kind);
+    try {
+      const db = fixture.connection;
+      const [owner, member, reader, outsider] = await Promise.all(Array.from({ length: 4 }, () => account(db)));
+      const brandId = randomUUID();
+      const ownBrandId = randomUUID();
+      const brands = new BrandDao(db);
+      await brands.insertBrand(owner, brandId, time, await ensurePersonalGroup(db, owner, "Test group", time));
+      await brands.insertBrand(member, ownBrandId, time);
+      const memberGrant = await grantBrandMember(db, owner, { brandId, userId: member, role: "member" }, time);
+      assert.equal(memberGrant.grant.role, "member");
+      assert.equal((await grantBrandMember(db, owner, { brandId, userId: reader, role: "read_only" }, time)).grant.role, "read_only");
+
+      const input = { brandId, label: "Group desk" };
+      const { endpoint } = await registerNotificationEndpoint(db, member, input);
+      const { id } = endpoint;
+      assert.equal((await listNotificationEndpoints(db, member)).brandId, ownBrandId);
+      const shared = await listNotificationEndpoints(db, member, brandId);
+      assert.equal(shared.canWrite, true);
+      assert.deepEqual(shared.endpoints, [endpoint]);
+      assert.deepEqual(new Set(shared.brands.map((brand) => brand.id)), new Set([brandId, ownBrandId]));
+      assert.deepEqual(await getNotificationEndpoint(db, reader, id), { endpoint });
+      assert.equal((await listNotificationEndpoints(db, reader, brandId)).canWrite, false);
+      assert.deepEqual(await listNotificationEndpoints(db, outsider, brandId), { error: "NOT_FOUND" });
+      assert.deepEqual(await getNotificationEndpoint(db, member, id, ownBrandId), { error: "NOT_FOUND" });
+      assert.deepEqual(await revokeNotificationEndpoint(db, member, id, { brandId: ownBrandId }), { error: "NOT_FOUND" });
+      assert.deepEqual(await registerNotificationEndpoint(db, reader, input), { error: "FORBIDDEN" });
+      assert.deepEqual(await requestNotificationDelivery(db, reader, id, { body: "Denied" }, { brandId }), { error: "FORBIDDEN" });
+      assert.deepEqual(await revokeNotificationEndpoint(db, reader, id, { brandId }), { error: "FORBIDDEN" });
+      assert.deepEqual(await revokeNotificationEndpoint(db, reader, randomUUID(), { brandId }), { error: "NOT_FOUND" });
+
+      const allowed = await requestNotificationDelivery(db, member, id, { body: "Weekly summary" }, { brandId });
+      assert.equal(allowed.delivery.sent, true);
+      const revoked = await revokeNotificationEndpoint(db, member, id, { brandId });
+      assert.equal(revoked.endpoint.status, "revoked");
+      assert.deepEqual(revoked.endpoint.deliveries, [allowed.delivery]);
+      assert.equal((await requestNotificationDelivery(db, member, id, { body: "Later reminder" })).delivery.sent, false);
+      assert.deepEqual(await getNotificationEndpoint(db, owner, id), await getNotificationEndpoint(db, member, id, brandId));
+      const owners = await queryWithParameters(db, `SELECT owner_id AS "ownerId" FROM notification_endpoint WHERE id = ?
+        UNION ALL SELECT owner_id AS "ownerId" FROM notification_delivery WHERE endpoint_id = ?`, [id, id]);
+      assert.deepEqual(owners.map((row) => row.ownerId), [owner, owner, owner]);
+
+      if (kind === "postgresql") {
+        const revokedGrant = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const grantLock = Promise.withResolvers();
+        const update = db.transaction(async (tx) => {
+          await queryWithParameters(tx, "UPDATE brand_member_grant SET role = 'read_only' WHERE id = ?", [memberGrant.grant.id]);
+          revokedGrant.resolve();
+          await release.promise;
+        });
+        await Promise.race([revokedGrant.promise, update]);
+        const { connection } = watch(db, (sql) => {
+          if (/FROM brand_member_grant WHERE .* FOR SHARE/.test(sql)) grantLock.resolve();
+        });
+        const attempt = registerNotificationEndpoint(connection, member, input);
+        try {
+          await Promise.race([grantLock.promise, attempt.then(() => assert.fail("Write did not wait on the grant lock"))]);
+        } finally {
+          release.resolve();
+          await update;
+        }
+        assert.deepEqual(await attempt, { error: "FORBIDDEN" });
+        assert.equal((await listNotificationEndpoints(db, owner, brandId)).endpoints.length, 1);
+      }
+
+      assert.equal((await revokeBrandGrant(db, owner, memberGrant.grant.id)).grant.active, 0);
+      assert.deepEqual(await getNotificationEndpoint(db, member, id), { error: "NOT_FOUND" });
+      assert.deepEqual(await requestNotificationDelivery(db, member, id, { body: "Denied after grant revocation" }), { error: "NOT_FOUND" });
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   test(`${kind}: revocation stops the next notice, customer text is not stored, and another user gets nothing`, async () => {
     const fixture = await testDatabase(kind);
     try {
@@ -183,7 +261,7 @@ for (const kind of ["sqlite", "postgresql"]) {
 
         const clean = `weekly local reminder ${randomUUID()}`;
         const allowedWatch = watch(db);
-        const allowed = await requestNotificationDelivery(allowedWatch.connection, owner, endpointId, { body: clean }, clock);
+        const allowed = await requestNotificationDelivery(allowedWatch.connection, owner, endpointId, { body: clean }, { clock });
         const allowedRow = allowed.endpoint.deliveries.at(-1);
         assert.deepEqual(allowed.delivery, allowedRow);
         assert.equal(allowedRow.sent, true);
@@ -198,7 +276,7 @@ for (const kind of ["sqlite", "postgresql"]) {
 
         const customer = `客户原文 ${randomUUID()}`;
         const leakedWatch = watch(db);
-        const leaked = await requestNotificationDelivery(leakedWatch.connection, owner, endpointId, { body: customer }, clock);
+        const leaked = await requestNotificationDelivery(leakedWatch.connection, owner, endpointId, { body: customer }, { clock });
         const leakedRow = leaked.endpoint.deliveries.at(-1);
         assert.equal(leakedRow.sent, false);
         assert.equal(leakedRow.bodyHasCustomerText, true);
@@ -212,26 +290,26 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.equal(leaked.endpoint.deliveries[0].sent, true);
         assert.equal(leaked.endpoint.deliveries.length, 2);
 
-        const invalid = await requestNotificationDelivery(db, owner, endpointId, { body: customer, token: "secret" }, clock);
+        const invalid = await requestNotificationDelivery(db, owner, endpointId, { body: customer, token: "secret" }, { clock });
         assert.deepEqual(invalid, { error: "INVALID_INPUT" });
         assert.equal(JSON.stringify(invalid).includes(customer), false);
         assert.equal((await queryWithParameters(db, "SELECT id FROM notification_delivery WHERE endpoint_id = ?", [endpointId])).length, 2);
 
         const beforeRevoke = leaked.endpoint.deliveries.length;
-        const revoked = await revokeNotificationEndpoint(db, owner, endpointId, clock);
+        const revoked = await revokeNotificationEndpoint(db, owner, endpointId, { clock });
         assert.equal(revoked.endpoint.status, "revoked");
         assert.equal(revoked.endpoint.deliveries.length, beforeRevoke);
         assert.equal(revoked.endpoint.deliveries[0].sent, true);
         assert.equal(revoked.endpoint.deliveries[0].bodyHash, hash(clean));
 
         const stoppedBody = `weekly local reminder ${randomUUID()}`;
-        const stopped = await requestNotificationDelivery(db, owner, endpointId, { body: stoppedBody }, clock);
+        const stopped = await requestNotificationDelivery(db, owner, endpointId, { body: stoppedBody }, { clock });
         assert.equal(stopped.endpoint.deliveries.length, beforeRevoke + 1);
         assert.equal(stopped.endpoint.deliveries.at(-1).sent, false);
         assert.equal(stopped.endpoint.deliveries.at(-1).bodyHasCustomerText, false);
         assert.equal(stopped.endpoint.deliveries[0].sent, true);
         assert.equal(await rowsContaining(db, stoppedBody), false);
-        const again = await revokeNotificationEndpoint(db, owner, endpointId, clock);
+        const again = await revokeNotificationEndpoint(db, owner, endpointId, { clock });
         assert.equal(again.endpoint.status, "revoked");
         assert.equal(again.endpoint.deliveries.length, stopped.endpoint.deliveries.length);
 
@@ -240,10 +318,10 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.deepEqual(denied, { error: "NOT_FOUND" });
         assert.equal(JSON.stringify(denied).includes(label), false);
         assert.equal(deniedWatch.captured.some((item) => isSelect(item.sql, "notification_delivery")), false);
-        const deniedDelivery = await requestNotificationDelivery(db, outsider, endpointId, { body: clean }, clock);
+        const deniedDelivery = await requestNotificationDelivery(db, outsider, endpointId, { body: clean }, { clock });
         assert.deepEqual(deniedDelivery, { error: "NOT_FOUND" });
         assert.equal(JSON.stringify(deniedDelivery).includes(label), false);
-        const deniedRevoke = await revokeNotificationEndpoint(db, outsider, endpointId, clock);
+        const deniedRevoke = await revokeNotificationEndpoint(db, outsider, endpointId, { clock });
         assert.deepEqual(deniedRevoke, { error: "NOT_FOUND" });
 
         const ownerRead = await getNotificationEndpoint(db, owner, endpointId);
@@ -318,8 +396,8 @@ for (const kind of ["sqlite", "postgresql"]) {
           await db.query("ANALYZE notification_delivery");
         }
         const explain = db.kind === "postgresql" ? "EXPLAIN (COSTS OFF) " : "EXPLAIN QUERY PLAN ";
-        const endpointQuery = notificationEndpointListQuery(owner);
-        const deliveryQuery = notificationDeliveryListQuery(owner, endpointId);
+        const endpointQuery = notificationEndpointListQuery({ ownerId: owner, brandId: brand });
+        const deliveryQuery = notificationDeliveryListQuery({ ownerId: owner, brandId: brand }, endpointId);
         const endpointPlan = JSON.stringify(await queryWithParameters(db, explain + endpointQuery.sql, endpointQuery.values));
         const deliveryPlan = JSON.stringify(await queryWithParameters(db, explain + deliveryQuery.sql, deliveryQuery.values));
         assert.match(endpointPlan, /notification_endpoint_owner_idx/);
@@ -336,7 +414,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         ) VALUES ${history.map(() => "(?, ?, ?, ?, 1, 0, ?, ?)").join(", ")}`,
         history.flatMap((id) => [id, endpointId, brand, owner, hex, older]));
         const afterLimit = "another local reminder after revoking";
-        const limited = await requestNotificationDelivery(db, owner, endpointId, { body: afterLimit }, clock);
+        const limited = await requestNotificationDelivery(db, owner, endpointId, { body: afterLimit }, { clock });
         assert.equal(limited.endpoint.deliveries.length, notificationDeliveryListLimit);
         assert.equal(limited.endpoint.deliveries.every((delivery) => delivery.sent), true);
         assert.equal(limited.delivery.sent, false);

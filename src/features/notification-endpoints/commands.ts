@@ -1,8 +1,10 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { DatabaseConnection } from "../../lib/db/connection.ts";
-import { BrandDao } from "../brands/dao.ts";
+import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
+import { authorizeBrandActor, workspaceBrand, type BrandScope } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
+import { brandDutyAllows } from "../team-access/rules.ts";
 import { notifyNext } from "../external-connections/rules.ts";
 import {
   registerNotificationEndpointSchema,
@@ -19,9 +21,10 @@ import {
 import { classifyNoticeBody } from "./rules.ts";
 
 type Clock = () => string;
-type EndpointResult = { endpoint: NotificationEndpointView } | { error: "NOT_FOUND" | "INVALID_INPUT" };
-type DeliveryResult = { endpoint: NotificationEndpointView; delivery: NotificationDeliveryView } | { error: "NOT_FOUND" | "INVALID_INPUT" };
-type RegisterResult = { endpoint: NotificationEndpointView } | { error: "NOT_FOUND" | "INVALID_INPUT" };
+type EndpointResult = { endpoint: NotificationEndpointView } | { error: "NOT_FOUND" | "FORBIDDEN" | "INVALID_INPUT" };
+type DeliveryResult = { endpoint: NotificationEndpointView; delivery: NotificationDeliveryView } | Extract<EndpointResult, { error: string }>;
+type WriteScope = { scope: BrandScope } | { error: "FORBIDDEN" | "NOT_FOUND" };
+type EndpointWriteOptions = { brandId?: string; clock?: Clock };
 
 const systemClock: Clock = () => new Date().toISOString();
 
@@ -51,48 +54,82 @@ function toEndpoint(row: NotificationEndpointRecord, deliveries: readonly Notifi
   };
 }
 
-async function ownedEndpoint(dao: NotificationEndpointDao, brands: BrandDao, ownerId: string, endpointId: string, lock: boolean) {
-  const endpoint = await dao.endpointForOwner(ownerId, endpointId, lock);
-  if (!endpoint) return null;
-  const owned = await brands.owned(ownerId, endpoint.brandId);
-  return owned ? endpoint : null;
-}
-
-export async function listNotificationEndpoints(db: DatabaseConnection, ownerId: string): Promise<NotificationEndpointList> {
+export async function listNotificationEndpoints(
+  db: DatabaseConnection,
+  actorId: string,
+  requestedBrandId?: string,
+): Promise<NotificationEndpointList | { error: "NOT_FOUND" }> {
   return db.transaction(async (tx) => {
+    const now = systemClock();
+    const scope = await workspaceBrand(tx, actorId, requestedBrandId, "read", now);
+    if (!scope) {
+      if (requestedBrandId) return { error: "NOT_FOUND" };
+      return { brandId: null, brands: [], canWrite: false, endpoints: [] };
+    }
+
+    const access = new TeamAccessDao(tx);
+    const accessible = await access.accessibleBrands(actorId, now);
+    const ids = [...new Set([scope.brandId, ...accessible.map((brand) => brand.brandId)])];
+    const labels = new Map((await access.brandLabels(ids)).map((brand) => [brand.brandId, brand.name]));
+    const brands = ids.map((id) => ({ id, name: labels.get(id) ?? id }));
+    const canWrite = Boolean(await authorizeBrandActor(tx, actorId, scope.brandId, "write", now));
+
     const dao = new NotificationEndpointDao(tx);
-    const brands = await dao.activeBrandIds(ownerId);
-    const endpoints = await dao.endpointsForOwner(ownerId);
-    const deliveries = await dao.deliveriesForEndpoints(ownerId, endpoints.map((row) => row.id));
-    return { brands, endpoints: endpoints.map((row) => toEndpoint(row, deliveries)) };
+    const endpoints = await dao.endpointsForBrand(scope);
+    const deliveries = await dao.deliveriesForEndpoints(scope, endpoints.map((row) => row.id));
+    return { brandId: scope.brandId, brands, canWrite, endpoints: endpoints.map((row) => toEndpoint(row, deliveries)) };
   });
 }
 
-export async function getNotificationEndpoint(db: DatabaseConnection, ownerId: string, endpointId: string): Promise<EndpointResult> {
+async function endpointScope(
+  db: QueryConnection, dao: NotificationEndpointDao, actorId: string, endpointId: string, requestedBrandId?: string,
+) {
+  // Existing endpoint URLs can infer the brand from the endpoint ID, then check the same permissions.
+  const brandId = requestedBrandId ?? await dao.endpointBrandId(endpointId);
+  return brandId ? authorizeBrandActor(db, actorId, brandId, "read") : null;
+}
+
+export async function getNotificationEndpoint(
+  db: DatabaseConnection, actorId: string, endpointId: string, requestedBrandId?: string,
+): Promise<EndpointResult> {
   return db.transaction(async (tx) => {
     const dao = new NotificationEndpointDao(tx);
-    const endpoint = await ownedEndpoint(dao, new BrandDao(tx), ownerId, endpointId, false);
-    if (!endpoint) return { error: "NOT_FOUND" as const };
-    const deliveries = await dao.deliveriesForEndpoint(ownerId, endpoint.id);
+    const scope = await endpointScope(tx, dao, actorId, endpointId, requestedBrandId);
+    if (!scope) return { error: "NOT_FOUND" };
+    const endpoint = await dao.endpoint(scope, endpointId);
+    if (!endpoint) return { error: "NOT_FOUND" };
+    const deliveries = await dao.deliveriesForEndpoint(scope, endpoint.id);
     return { endpoint: toEndpoint(endpoint, deliveries) };
   });
 }
 
+async function resolveWriteScope(tx: QueryConnection, actorId: string, readScope: BrandScope): Promise<WriteScope> {
+  const scope = await authorizeBrandActor(tx, actorId, readScope.brandId, "write");
+  if (scope?.ownerId === readScope.ownerId) return { scope };
+  const readable = await authorizeBrandActor(tx, actorId, readScope.brandId, "read");
+  return { error: readable?.ownerId === readScope.ownerId ? "FORBIDDEN" as const : "NOT_FOUND" as const };
+}
+
 export async function registerNotificationEndpoint(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: unknown,
   clock: Clock = systemClock,
-): Promise<RegisterResult> {
+): Promise<EndpointResult> {
   const parsed = registerNotificationEndpointSchema.safeParse(input);
   if (!parsed.success) return { error: "INVALID_INPUT" };
   return db.transaction(async (tx) => {
-    const owned = await new BrandDao(tx).owned(ownerId, parsed.data.brandId);
-    if (!owned || owned.status !== "active") return { error: "NOT_FOUND" as const };
+    const readScope = await authorizeBrandActor(tx, actorId, parsed.data.brandId, "read");
+    if (!readScope) return { error: "NOT_FOUND" };
+    if (!brandDutyAllows(readScope.role, "write")) return { error: "FORBIDDEN" };
+    await new TeamAccessDao(tx).lockBrandActor(actorId, readScope.brandId);
+    const access = await resolveWriteScope(tx, actorId, readScope);
+    if ("error" in access) return access;
+    const { ownerId, brandId } = access.scope;
     const now = clock();
     const row: NotificationEndpointRecord = {
       id: randomUUID(),
-      brandId: parsed.data.brandId,
+      brandId,
       ownerId,
       label: parsed.data.label,
       status: "verified",
@@ -104,41 +141,60 @@ export async function registerNotificationEndpoint(
   });
 }
 
+async function lockEndpointForWrite(
+  tx: QueryConnection, dao: NotificationEndpointDao, actorId: string, endpointId: string, brandId?: string,
+): Promise<{ scope: BrandScope; endpoint: NotificationEndpointRecord } | Extract<WriteScope, { error: string }>> {
+  const readScope = await endpointScope(tx, dao, actorId, endpointId, brandId);
+  if (!readScope) return { error: "NOT_FOUND" as const };
+  if (!brandDutyAllows(readScope.role, "write")) {
+    const endpoint = await dao.endpoint(readScope, endpointId);
+    return { error: endpoint ? "FORBIDDEN" as const : "NOT_FOUND" as const };
+  }
+  await new TeamAccessDao(tx).lockBrandActor(actorId, readScope.brandId);
+  const endpoint = await dao.endpoint(readScope, endpointId, true);
+  if (!endpoint) return { error: "NOT_FOUND" as const };
+  const access = await resolveWriteScope(tx, actorId, readScope);
+  if ("error" in access) return access;
+  return { scope: access.scope, endpoint };
+}
+
 export async function revokeNotificationEndpoint(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   endpointId: string,
-  clock: Clock = systemClock,
+  { brandId, clock = systemClock }: EndpointWriteOptions = {},
 ): Promise<EndpointResult> {
   return db.transaction(async (tx) => {
     const dao = new NotificationEndpointDao(tx);
-    const current = await ownedEndpoint(dao, new BrandDao(tx), ownerId, endpointId, true);
-    if (!current) return { error: "NOT_FOUND" as const };
+    const access = await lockEndpointForWrite(tx, dao, actorId, endpointId, brandId);
+    if ("error" in access) return access;
+    const { endpoint: current, scope } = access;
     if (current.status === "revoked") {
-      const deliveries = await dao.deliveriesForEndpoint(ownerId, current.id);
+      const deliveries = await dao.deliveriesForEndpoint(scope, current.id);
       return { endpoint: toEndpoint(current, deliveries) };
     }
     const now = clock();
-    const saved = await dao.markRevoked(ownerId, current.id, now);
-    if (!saved) return { error: "NOT_FOUND" as const };
-    const deliveries = await dao.deliveriesForEndpoint(ownerId, current.id);
+    const saved = await dao.markRevoked(scope, current.id, now);
+    if (!saved) return { error: "NOT_FOUND" };
+    const deliveries = await dao.deliveriesForEndpoint(scope, current.id);
     return { endpoint: toEndpoint({ ...current, status: "revoked", updatedAt: now }, deliveries) };
   });
 }
 
 export async function requestNotificationDelivery(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   endpointId: string,
   input: unknown,
-  clock: Clock = systemClock,
+  { brandId, clock = systemClock }: EndpointWriteOptions = {},
 ): Promise<DeliveryResult> {
   const parsed = requestNotificationDeliverySchema.safeParse(input);
   if (!parsed.success) return { error: "INVALID_INPUT" };
   return db.transaction(async (tx) => {
     const dao = new NotificationEndpointDao(tx);
-    const endpoint = await ownedEndpoint(dao, new BrandDao(tx), ownerId, endpointId, true);
-    if (!endpoint) return { error: "NOT_FOUND" as const };
+    const access = await lockEndpointForWrite(tx, dao, actorId, endpointId, brandId);
+    if ("error" in access) return access;
+    const { endpoint, scope } = access;
     const classified = classifyNoticeBody(parsed.data.body);
     const decision = notifyNext({
       revoked: endpoint.status === "revoked",
@@ -147,15 +203,15 @@ export async function requestNotificationDelivery(
     const delivery: NotificationDeliveryRecord = {
       id: randomUUID(),
       endpointId: endpoint.id,
-      brandId: endpoint.brandId,
-      ownerId,
+      brandId: scope.brandId,
+      ownerId: scope.ownerId,
       sent: bit(decision.send && !decision.historyDeleted),
       bodyHasCustomerText: bit(classified.bodyHasCustomerText),
       bodyHash: classified.bodyHash,
       createdAt: clock(),
     };
     await dao.insertDelivery(delivery);
-    const deliveries = await dao.deliveriesForEndpoint(ownerId, endpoint.id);
+    const deliveries = await dao.deliveriesForEndpoint(scope, endpoint.id);
     return { endpoint: toEndpoint(endpoint, deliveries), delivery: toDelivery(delivery) };
   });
 }

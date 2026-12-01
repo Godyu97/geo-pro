@@ -345,12 +345,12 @@ ${syncAuthorizationLabels}`));
 
 const notificationsPage = path.join(fixture, "src/features/notification-endpoints/notifications-page.tsx");
 const notificationsSource = await readFile(notificationsPage, "utf8");
-const notificationLabels = "    const labels = await loadOwnedLabels(connection, workspace.brands.map((brand) => brand.id));";
-assert.ok(notificationsSource.includes(notificationLabels));
-await writeFile(notificationsPage, notificationsSource.replace(notificationLabels, `    const probe = (await (await import("next/headers")).cookies()).get("geo-notification-endpoints-read")?.value;
+const notificationRead = "    return await listNotificationEndpoints(getConnection(), actorId, brandId);";
+assert.ok(notificationsSource.includes(notificationRead));
+await writeFile(notificationsPage, notificationsSource.replace(notificationRead, `    const probe = (await (await import("next/headers")).cookies()).get("geo-notification-endpoints-read")?.value;
     if (probe === "slow") await new Promise(resolve => setTimeout(resolve, 1800));
     if (probe === "unavailable") throw new Error("Private notification endpoints fixture failure");
-${notificationLabels}`));
+${notificationRead}`));
 
 const externalConnectionsPage = path.join(fixture, "src/features/external-connections/connections-page.tsx");
 const externalConnectionsSource = await readFile(externalConnectionsPage, "utf8");

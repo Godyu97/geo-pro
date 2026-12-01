@@ -3671,6 +3671,8 @@
     "noBrands": "Set up a brand before registering a notification endpoint.",
     "emptyEndpoints": "No notification endpoints yet.",
     "brand": "Brand",
+    "switchBrand": "Switch brand",
+    "readOnly": "You can view this brand’s notification endpoints and delivery history.",
     "label": "Endpoint name",
     "labelHint": "Use a local name only. Do not enter a password, access token, or external address.",
     "register": "Register endpoint",

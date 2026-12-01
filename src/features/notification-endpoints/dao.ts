@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import type { BrandScope } from "../team-access/brand-scope.ts";
 import { notificationDeliveryListLimit, notificationEndpointListLimit } from "./contracts.ts";
 
 const timestampSchema = z.iso.datetime({ precision: 3 });
@@ -39,44 +40,36 @@ const endpointColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", label
 const deliveryColumns = `id, endpoint_id AS "endpointId", brand_id AS "brandId", owner_id AS "ownerId",
   sent, body_has_customer_text AS "bodyHasCustomerText", body_hash AS "bodyHash", created_at AS "createdAt"`;
 
-export function ownedBrandQuery(ownerId: string) {
-  return {
-    sql: `SELECT id FROM brand
-      WHERE owner_id = ? AND status = 'active' AND frozen_at IS NULL
-      ORDER BY created_at ASC, id ASC
-      LIMIT ?`,
-    values: [ownerId, 20] as QueryValue[],
-  };
-}
+type NotificationScope = Pick<BrandScope, "ownerId" | "brandId">;
 
-export function notificationEndpointListQuery(ownerId: string) {
+export function notificationEndpointListQuery({ ownerId, brandId }: NotificationScope) {
   return {
     sql: `SELECT ${endpointColumns} FROM notification_endpoint
-      WHERE owner_id = ?
-      ORDER BY brand_id ASC, created_at DESC, id ASC
+      WHERE owner_id = ? AND brand_id = ?
+      ORDER BY created_at DESC, id ASC
       LIMIT ?`,
-    values: [ownerId, notificationEndpointListLimit] as QueryValue[],
+    values: [ownerId, brandId, notificationEndpointListLimit] as QueryValue[],
   };
 }
 
-export function notificationDeliveryListQuery(ownerId: string, endpointId: string) {
+export function notificationDeliveryListQuery({ ownerId, brandId }: NotificationScope, endpointId: string) {
   return {
     sql: `SELECT ${deliveryColumns} FROM notification_delivery
-      WHERE owner_id = ? AND endpoint_id = ?
+      WHERE owner_id = ? AND endpoint_id = ? AND brand_id = ?
       ORDER BY created_at ASC, id ASC
       LIMIT ?`,
-    values: [ownerId, endpointId, notificationDeliveryListLimit] as QueryValue[],
+    values: [ownerId, endpointId, brandId, notificationDeliveryListLimit] as QueryValue[],
   };
 }
 
-export function notificationDeliveriesQuery(ownerId: string, endpointIds: readonly string[]) {
+function notificationDeliveriesQuery({ ownerId, brandId }: NotificationScope, endpointIds: readonly string[]) {
   if (endpointIds.length === 0) return null;
   return {
     sql: `SELECT ${deliveryColumns} FROM notification_delivery
-      WHERE owner_id = ? AND endpoint_id IN (${endpointIds.map(() => "?").join(", ")})
+      WHERE owner_id = ? AND brand_id = ? AND endpoint_id IN (${endpointIds.map(() => "?").join(", ")})
       ORDER BY endpoint_id ASC, created_at ASC, id ASC
       LIMIT ?`,
-    values: [ownerId, ...endpointIds, notificationDeliveryListLimit] as QueryValue[],
+    values: [ownerId, brandId, ...endpointIds, notificationDeliveryListLimit] as QueryValue[],
   };
 }
 
@@ -85,12 +78,6 @@ export class NotificationEndpointDao {
 
   constructor(db: QueryConnection) {
     this.db = db;
-  }
-
-  async activeBrandIds(ownerId: string) {
-    const query = ownedBrandQuery(ownerId);
-    const rows = await queryWithParameters(this.db, query.sql, query.values);
-    return z.array(z.object({ id: brandIdSchema })).parse(rows);
   }
 
   async insertEndpoint(row: NotificationEndpointRecord) {
@@ -115,42 +102,47 @@ export class NotificationEndpointDao {
     );
   }
 
-  async endpointForOwner(ownerId: string, endpointId: string, lock: boolean) {
+  async endpointBrandId(endpointId: string) {
+    const [row] = await queryWithParameters(this.db, 'SELECT brand_id AS "brandId" FROM notification_endpoint WHERE id = ?', [endpointId]);
+    return row ? brandIdSchema.parse(row.brandId) : null;
+  }
+
+  async endpoint({ ownerId, brandId }: NotificationScope, endpointId: string, lock = false) {
     const clause = lock && this.db.kind === "postgresql" ? " FOR UPDATE" : "";
     const [row] = await queryWithParameters(
       this.db,
-      `SELECT ${endpointColumns} FROM notification_endpoint WHERE id = ? AND owner_id = ? LIMIT 1${clause}`,
-      [endpointId, ownerId],
+      `SELECT ${endpointColumns} FROM notification_endpoint WHERE id = ? AND owner_id = ? AND brand_id = ?${clause}`,
+      [endpointId, ownerId, brandId],
     );
     return row ? endpointRow.parse(row) : null;
   }
 
-  async endpointsForOwner(ownerId: string) {
-    const query = notificationEndpointListQuery(ownerId);
+  async endpointsForBrand(scope: NotificationScope) {
+    const query = notificationEndpointListQuery(scope);
     const rows = await queryWithParameters(this.db, query.sql, query.values);
     return z.array(endpointRow).parse(rows);
   }
 
-  async deliveriesForEndpoint(ownerId: string, endpointId: string) {
-    const query = notificationDeliveryListQuery(ownerId, endpointId);
+  async deliveriesForEndpoint(scope: NotificationScope, endpointId: string) {
+    const query = notificationDeliveryListQuery(scope, endpointId);
     const rows = await queryWithParameters(this.db, query.sql, query.values);
     return z.array(deliveryRow).parse(rows);
   }
 
-  async deliveriesForEndpoints(ownerId: string, endpointIds: readonly string[]) {
-    const query = notificationDeliveriesQuery(ownerId, endpointIds);
+  async deliveriesForEndpoints(scope: NotificationScope, endpointIds: readonly string[]) {
+    const query = notificationDeliveriesQuery(scope, endpointIds);
     if (!query) return [];
     const rows = await queryWithParameters(this.db, query.sql, query.values);
     return z.array(deliveryRow).parse(rows);
   }
 
-  async markRevoked(ownerId: string, endpointId: string, updatedAt: string) {
+  async markRevoked({ ownerId, brandId }: NotificationScope, endpointId: string, updatedAt: string) {
     const rows = await queryWithParameters(
       this.db,
       `UPDATE notification_endpoint SET status = 'revoked', updated_at = ?
-       WHERE id = ? AND owner_id = ? AND status = 'verified'
+       WHERE id = ? AND owner_id = ? AND brand_id = ? AND status = 'verified'
        RETURNING id`,
-      [updatedAt, endpointId, ownerId],
+      [updatedAt, endpointId, ownerId, brandId],
     );
     return rows.length === 1;
   }

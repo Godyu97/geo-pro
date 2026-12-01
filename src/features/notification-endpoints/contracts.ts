@@ -4,6 +4,12 @@ import { brandIdSchema } from "../brands/contracts.ts";
 export const notificationEndpointListLimit = 50;
 export const notificationDeliveryListLimit = 200;
 
+export const notificationSettingsPath = "/dashboard/settings/notifications";
+
+export function notificationSettingsHref(brandId?: string | null) {
+  return brandId ? `${notificationSettingsPath}?brandId=${encodeURIComponent(brandId)}` : notificationSettingsPath;
+}
+
 const labelSchema = z.string().trim().refine((value) => {
   const length = [...value].length;
   return length >= 1 && length <= 80
@@ -64,6 +70,8 @@ export type NotificationEndpointView = {
 };
 
 export type NotificationEndpointList = {
-  brands: { id: string }[];
+  brandId: string | null;
+  brands: { id: string; name: string }[];
+  canWrite: boolean;
   endpoints: NotificationEndpointView[];
 };

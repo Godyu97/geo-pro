@@ -3671,6 +3671,8 @@
     "noBrands": "请先建立品牌，再登记通知端点。",
     "emptyEndpoints": "还没有通知端点。",
     "brand": "品牌",
+    "switchBrand": "切换品牌",
+    "readOnly": "你可以查看该品牌的通知端点和投递历史。",
     "label": "端点名称",
     "labelHint": "只写本地名称。不要填写口令、访问令牌或外部地址。",
     "register": "登记端点",

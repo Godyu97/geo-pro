@@ -6,8 +6,10 @@ import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import { SignOutButton } from "@/components/layout/sign-out-button";
 import { Card, CardContent } from "@/components/ui/card";
 import { brandIntakeDecision } from "@/features/brands/intake";
+import { brandIdSchema } from "@/features/brands/contracts";
 import { DataExportPanel } from "@/features/data-exports/settings-panel";
 import { MonitoringCapabilityPanel } from "@/features/capabilities/settings-panel";
+import { notificationSettingsHref } from "@/features/notification-endpoints/contracts";
 import { PilotQuotaPanel } from "@/features/quotas/settings-panel";
 import { requireSession } from "@/lib/auth/session";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
@@ -34,6 +36,7 @@ export default async function AccountSettingsPage({
   const email = await getTranslator("accountEmail");
   const brandManagementAvailable = brandIntakeDecision(await headers(), user.email).state === "open";
   const emailVerified = hasVerifiedEmail(user);
+  const notificationBrand = brandIdSchema.safeParse((await searchParams).brandId);
 
   return (
     <div className="space-y-6">
@@ -114,7 +117,7 @@ export default async function AccountSettingsPage({
           </section>
           <section id="notification-endpoints" aria-labelledby="notification-endpoints-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="notification-endpoints-heading" className="font-medium">{t("notificationEndpoints")}</h2>
-            <Link href="/dashboard/settings/notifications" prefetch={false} className="text-sm underline underline-offset-4">{t("openNotificationEndpoints")}</Link>
+            <Link href={notificationSettingsHref(notificationBrand.data)} prefetch={false} className="text-sm underline underline-offset-4">{t("openNotificationEndpoints")}</Link>
           </section>
           <section id="delegations" aria-labelledby="delegations-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="delegations-heading" className="font-medium">{t("delegations")}</h2>
