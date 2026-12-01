@@ -208,6 +208,7 @@ export default async function ContentPublicationPage({
   const canEdit = !readOnly;
   const status = publication.status;
   const action = headerAction(status, readOnly);
+  const backHref = `/dashboard/content?brandId=${encodeURIComponent(publication.brandId)}`;
   const links = [
     ...(publication.predecessorId ? [{
       href: `/dashboard/content/publications/${publication.predecessorId}`,
@@ -218,7 +219,7 @@ export default async function ContentPublicationPage({
       label: t("publicationSuccessor"),
     }] : []),
     { href: `/dashboard/content/versions/${version.id}`, label: t("backToVersion") },
-    ...back,
+    { href: backHref, label: t("backToList") },
     { href: `/dashboard/brands/${publication.brandId}/facts`, label: t("brandFactsLink") },
     ...(status === "verified_public" || status === "verified_manual" ? [
       { href: `/dashboard/monitoring/new?brandId=${encodeURIComponent(publication.brandId)}`, label: t("startRetestMonitoring") },

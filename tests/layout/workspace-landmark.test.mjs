@@ -157,6 +157,7 @@ test("content publication keeps the next check and recovery in the workspace can
   assert.match(publication, /publicationTaskDraft/);
   assert.match(publication, /publicationUnavailable/);
   assert.match(publication, /relatedEntries/);
+  assert.match(publication, /\/dashboard\/content\?brandId=\$\{encodeURIComponent\(publication\.brandId\)\}/);
   assert.match(publication, /runPublicCheck/);
   assert.match(publication, /submitManualEvidence/);
   assert.match(publication, /\[overflow-wrap:anywhere\]/);

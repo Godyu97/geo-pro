@@ -82,6 +82,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，将工作台侧栏 `AppSidebar` 的品牌上下文解析抽离为 `resolveSidebarBrandId` / `sidebarEntryHref`（`src/components/layout/sidebar-brand.ts`），同时识别当前 URL 的 `?brandId=…`（仅单个合法 UUID）及 `/dashboard/brands/[id]`（含 `/facts`、`/questions` 等品牌路径页）中的有效品牌 ID，并将其透传至侧栏全部 9 个接收品牌上下文的入口（`monitoring`、`prompts`、`citations`、`competitors`、`optimization`、`content`、`reports`、`assistant`、`settings`），同时保持 `overview`、`brands` 与 `maintenance` 不附带 `brandId`。开发环境 Chrome 使用持久多品牌 `member` 账号（`dev-member@geopro.test`）在中英文下打开非默认品牌 `674a4755`（`GeoPro 智搜监测`）详情页及 `/facts` 页，依次点击全部 9 个侧栏入口均保持该品牌而不回落默认品牌 `16234aa9`；持久 `outsider`（`dev-outsider@geopro.test`）带非法或无权 `brandId` 访问时，非法 ID 不被侧栏透传且无权请求在各目标页被拒绝且不泄露品牌名称。见 [#233 工作台侧栏全部分品牌模块及品牌详情内页保留当前品牌](https://github.com/Godyu97/geo-pro/issues/233)。
 
+2026-12-01，在 `ContentPublicationPage`（`src/features/content/publication-page.tsx`）成功读取发布记录后，为「返回内容列表」链接补齐 `?brandId=${encodeURIComponent(publication.brandId)}`（与 `brief-page.tsx`、`batch-page.tsx`、`version-page.tsx` 与 `calendar-page.tsx` 一致），并在 `tests/layout/workspace-landmark.test.mjs` 与 `tests/e2e/content-publication.spec.ts` 补齐断言。开发环境 Chrome 使用持久多品牌 `reviewer`（`dev-reviewer@geopro.test`，默认品牌为 `999e0ccf`）在中英文下从非默认双人复核品牌 `16234aa9` 的版本 `94d5e420` 进入发布记录 `f6d54080` 并点击「返回内容列表」/「Back to content」，跳转到 `/dashboard/content?brandId=16234aa9-4a5b-4c8e-9887-d1c9b5f854ae` 并回读同一品牌列表而不回落默认品牌；同时复核品牌 `owner`（`dev-member@geopro.test`）正常返回及 `read_only` / `outsider` 继续被隔离拒绝。见 [#234 从发布核验详情返回内容列表时保留当前品牌](https://github.com/Godyu97/geo-pro/issues/234)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

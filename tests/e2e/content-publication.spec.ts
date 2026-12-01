@@ -21,6 +21,7 @@ const copy = {
     version: "关联稿件",
     none: "无（草稿/受限不计生效）",
     related: "相关入口",
+    backToList: "返回内容列表",
     unavailable: "暂时无法读取这条发布记录。请稍后重试。",
     reload: "重新载入",
     missing: "找不到这个页面",
@@ -40,6 +41,7 @@ const copy = {
     version: "Content version",
     none: "None (draft/restricted pages never set it)",
     related: "Related entries",
+    backToList: "Back to content",
     unavailable: "This publication record could not be loaded. Try again shortly.",
     reload: "Reload",
     missing: "Page not found",
@@ -207,6 +209,10 @@ test("publication backfill keeps the next check readable and recoverable", async
         await expect(main.getByText(current.none, { exact: true })).toBeVisible();
         await expect(main.getByText(claimedAt, { exact: true })).toBeVisible();
         await expect(main.getByRole("navigation", { name: current.related })).toBeVisible();
+        await expect(main.getByRole("link", { name: current.backToList, exact: true })).toHaveAttribute(
+          "href",
+          `/dashboard/content?brandId=${encodeURIComponent(brandId)}`,
+        );
         await expect(main.locator("section").filter({ hasText: current.url }).getByText(longUrl, { exact: true })).toBeVisible();
         await expect(main.locator("section").filter({ hasText: current.version }).getByText(versionTitle, { exact: true })).toBeVisible();
         if (width === 375) {
