@@ -7,7 +7,9 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
 import {
+  cancelBatch,
   confirmBrief,
+  exportPreflight,
   generateBatch,
   listBriefs,
   pauseBatch,
@@ -19,6 +21,7 @@ import {
   retryFailed,
   saveBriefDraft,
 } from "../../src/features/content/commands.ts";
+import { draftContentFromBrief } from "../../src/features/content/fact-drafts.ts";
 import {
   ContentDao,
   clusterPublicationsQuery,
@@ -657,5 +660,138 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.match(batchPlan, /content_brief_version_rev_uidx|content_brief_version_brand_idx|sqlite_autoindex/);
     assert.match(citationsPlan, /answer_observation_(owner_idx|brand_idx)|answer_citation_(brand_idx|observation_idx)/);
     assert.match(pubsPlan, /content_publication_(brand_idx|owner_idx)/);
+  });
+
+  test(`${kind}: read-only members and archived brands expose readOnly flags and block brief/batch writes`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const owner = await account(db);
+    const member = await account(db);
+    const reader = await account(db);
+    const brand = randomUUID();
+    const brands = new BrandDao(db);
+    await brands.insertBrand(owner, brand, time);
+    await brands.insertVersion(brand, 1, fields, time);
+    await grantBrandMember(db, owner, { userId: member, brandId: brand, role: "member", expiresAt: null }, time);
+    await grantBrandMember(db, owner, { userId: reader, brandId: brand, role: "read_only", expiresAt: null }, time);
+
+    const factId = await approveFact(db, owner, brand);
+    const saved = await saveBriefDraft(db, owner, {
+      action: "save-brief-draft",
+      brandId: brand,
+      operationId: randomUUID(),
+      questionCluster: "只读门禁",
+      fields: completeFields([factId]),
+    }, clock);
+    assert.equal(saved.error, undefined);
+    const confirmed = await confirmBrief(db, owner, {
+      action: "confirm-brief",
+      brandId: brand,
+      briefId: saved.briefId,
+      operationId: randomUUID(),
+    }, clock);
+    assert.equal(confirmed.error, undefined);
+
+    const paused = await generateBatch(db, owner, {
+      action: "generate-batch",
+      brandId: brand,
+      operationId: randomUUID(),
+      briefIds: [saved.briefId],
+      fixtures: { pauseAfter: 0 },
+    }, clock);
+    assert.equal(paused.error, undefined);
+
+    for (const actor of [owner, member]) {
+      const listView = await listBriefs(db, actor, brand, 20, time);
+      assert.equal(listView.readOnly, false);
+      assert.equal(listView.readOnlyReason, null);
+      const briefView = await readBriefDetail(db, actor, saved.briefId);
+      assert.equal(briefView.readOnly, false);
+      assert.equal(briefView.readOnlyReason, null);
+      const batchView = await readBatch(db, actor, paused.batch.id);
+      assert.equal(batchView.readOnly, false);
+      assert.equal(batchView.readOnlyReason, null);
+    }
+
+    const readerList = await listBriefs(db, reader, brand, 20, time);
+    assert.equal(readerList.readOnly, true);
+    assert.equal(readerList.readOnlyReason, "grant");
+    const readerBrief = await readBriefDetail(db, reader, saved.briefId);
+    assert.equal(readerBrief.readOnly, true);
+    assert.equal(readerBrief.readOnlyReason, "grant");
+    assert.equal(readerBrief.brief.id, saved.briefId);
+    const readerBatch = await readBatch(db, reader, paused.batch.id);
+    assert.equal(readerBatch.readOnly, true);
+    assert.equal(readerBatch.readOnlyReason, "grant");
+    assert.equal(readerBatch.batch.id, paused.batch.id);
+
+    assert.equal((await saveBriefDraft(db, reader, {
+      action: "save-brief-draft",
+      brandId: brand,
+      briefId: saved.briefId,
+      operationId: randomUUID(),
+      fields: completeFields([factId]),
+    }, clock)).error, "NOT_FOUND");
+    assert.equal((await confirmBrief(db, reader, {
+      action: "confirm-brief",
+      brandId: brand,
+      briefId: saved.briefId,
+      operationId: randomUUID(),
+    }, clock)).error, "NOT_FOUND");
+    assert.equal((await draftContentFromBrief(db, reader, {
+      action: "draft-from-facts",
+      brandId: brand,
+      briefId: saved.briefId,
+      operationId: randomUUID(),
+    }, { clock })).error, "NOT_FOUND");
+    assert.equal((await generateBatch(db, reader, {
+      action: "generate-batch",
+      brandId: brand,
+      operationId: randomUUID(),
+      briefIds: [saved.briefId],
+    }, clock)).error, "NOT_FOUND");
+    assert.equal((await pauseBatch(db, reader, {
+      action: "pause-batch",
+      brandId: brand,
+      batchId: paused.batch.id,
+      operationId: randomUUID(),
+    }, clock)).error, "NOT_FOUND");
+    assert.equal((await resumeBatch(db, reader, {
+      action: "resume-batch",
+      brandId: brand,
+      batchId: paused.batch.id,
+      operationId: randomUUID(),
+    }, clock)).error, "NOT_FOUND");
+    assert.equal((await cancelBatch(db, reader, {
+      action: "cancel-batch",
+      brandId: brand,
+      batchId: paused.batch.id,
+      operationId: randomUUID(),
+    }, clock)).error, "NOT_FOUND");
+    assert.equal((await retryFailed(db, reader, {
+      action: "retry-failed",
+      brandId: brand,
+      batchId: paused.batch.id,
+      operationId: randomUUID(),
+    }, clock)).error, "NOT_FOUND");
+    assert.equal((await exportPreflight(db, reader, {
+      action: "export-preflight",
+      brandId: brand,
+      operationId: randomUUID(),
+      versionIds: [randomUUID()],
+      mode: "auto",
+    }, clock)).error, "NOT_FOUND");
+
+    await queryWithParameters(db, "UPDATE brand SET status = ? WHERE id = ?", ["archived", brand]);
+    const archivedList = await listBriefs(db, owner, brand, 20, time);
+    assert.equal(archivedList.readOnly, true);
+    assert.equal(archivedList.readOnlyReason, "archived");
+    const archivedBrief = await readBriefDetail(db, owner, saved.briefId);
+    assert.equal(archivedBrief.readOnly, true);
+    assert.equal(archivedBrief.readOnlyReason, "archived");
+    const archivedBatch = await readBatch(db, owner, paused.batch.id);
+    assert.equal(archivedBatch.readOnly, true);
+    assert.equal(archivedBatch.readOnlyReason, "archived");
   });
 }

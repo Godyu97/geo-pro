@@ -90,7 +90,14 @@ function controlAllowed(action: BatchControlName, status: BatchStatus, hasFailed
   return hasFailed && canRetryFailed(status);
 }
 
-function taskCopy(t: Translate, status: BatchStatus, units: UnitRow[]) {
+function taskCopy(
+  t: Translate,
+  status: BatchStatus,
+  units: UnitRow[],
+  readOnlyReason: "grant" | "archived" | null,
+) {
+  if (readOnlyReason === "grant") return t("versionReadOnlyGrant");
+  if (readOnlyReason === "archived") return t("readOnly");
   if (canPause(status)) return t("batchTaskRunning");
   if (status === "paused") return t("batchTaskPaused");
   if (units.some((unit) => unit.status === "failed")) return t("batchTaskRetry");
@@ -150,13 +157,15 @@ export default async function ContentBatchPage({
     );
   }
 
-  const { batch, units } = detail;
+  const { batch, units, readOnly, readOnlyReason } = detail;
+  const canEdit = !readOnly;
   const hasFailed = units.some((unit) => unit.status === "failed");
-  const allowed = controlOrder.filter((action) => controlAllowed(action, batch.status, hasFailed));
+  const allowed = canEdit ? controlOrder.filter((action) => controlAllowed(action, batch.status, hasFailed)) : [];
   const primaryControl = allowed.find((action) => action !== "cancel-batch");
   const succeeded = units.find((unit) => unit.status === "succeeded" && unit.contentVersionId);
+  const backHref = `/dashboard/content?brandId=${encodeURIComponent(batch.brandId)}`;
   const links = [
-    ...back,
+    { href: backHref, label: t("backToList") },
     { href: `/dashboard/brands/${batch.brandId}/facts`, label: t("brandFactsLink") },
     { href: `/dashboard/content/sources?brandId=${encodeURIComponent(batch.brandId)}`, label: t("sourcesLink") },
   ];
@@ -167,7 +176,9 @@ export default async function ContentBatchPage({
       title={t("batchDetail")}
       summary={(
         <div className="max-w-2xl space-y-3">
-          <p className="break-words text-sm leading-7 text-muted-foreground">{taskCopy(t, batch.status, units)}</p>
+          <p role={readOnly ? "status" : undefined} className="break-words text-sm leading-7 text-muted-foreground">
+            {taskCopy(t, batch.status, units, readOnlyReason)}
+          </p>
           <Badge variant="secondary">{batch.status}</Badge>
           <p className="[overflow-wrap:anywhere] text-xs leading-5 text-muted-foreground">{batch.id}</p>
         </div>
@@ -187,7 +198,7 @@ export default async function ContentBatchPage({
         </Button>
       ) : (
         <Button asChild className={actionClass}>
-          <Link href="/dashboard/content" prefetch={false}>{t("backToList")}</Link>
+          <Link href={backHref} prefetch={false}>{t("backToList")}</Link>
         </Button>
       )}
       relatedLabel={t("relatedEntries")}

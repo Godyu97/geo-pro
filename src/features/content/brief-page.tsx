@@ -106,33 +106,43 @@ export default async function ContentBriefPage({
     );
   }
 
-  const { brief, version, gaps, fields } = detail;
+  const { brief, version, gaps, fields, readOnly, readOnlyReason } = detail;
+  const canEdit = !readOnly;
   const approvedFacts = await listApprovedBriefFacts(getConnection(), session.user.id, brief.brandId);
-  const approvedFactIds = new Set(approvedFacts.map((fact) => fact.id));
-  const otherFactIds = fields?.factVersionIds.filter((id) => !approvedFactIds.has(id)) ?? [];
+  const approvedFactsById = new Map(approvedFacts.map((fact) => [fact.id, fact]));
+  const otherFactIds = fields?.factVersionIds.filter((id) => !approvedFactsById.has(id)) ?? [];
   const heading = fields?.titleCandidates.find((item) => item.trim()) || t("briefDetail");
-  const task = gaps.length > 0
-    ? t("briefTaskGaps")
-    : brief.status === "confirmed"
-      ? t("briefTaskConfirmed")
-      : t("briefTaskReady");
+  const task = readOnlyReason === "grant"
+    ? t("versionReadOnlyGrant")
+    : readOnlyReason === "archived"
+      ? t("readOnly")
+      : gaps.length > 0
+        ? t("briefTaskGaps")
+        : brief.status === "confirmed"
+          ? t("briefTaskConfirmed")
+          : t("briefTaskReady");
   const firstGap = gaps[0] ? gapFields[gaps[0].code] : null;
+  const backHref = `/dashboard/content?brandId=${encodeURIComponent(brief.brandId)}`;
   const links = [
-    ...related,
+    { href: backHref, label: t("backToList") },
     { href: `/dashboard/brands/${brief.brandId}/facts`, label: t("brandFactsLink") },
     { href: `/dashboard/content/sources?brandId=${encodeURIComponent(brief.brandId)}`, label: t("sourcesLink") },
   ];
+  const boundFacts = (fields?.factVersionIds ?? []).map((id) => {
+    const fact = approvedFactsById.get(id);
+    return fact ? `${fact.title} — ${fact.claim}` : id;
+  });
 
   return (
     <BriefCanvas
       title={heading}
       summary={(
         <div className="max-w-2xl space-y-3">
-          <p className="break-words text-sm leading-7 text-muted-foreground">{task}</p>
+          <p role={readOnly ? "status" : undefined} className="break-words text-sm leading-7 text-muted-foreground">{task}</p>
           <Badge variant="secondary">{brief.status}</Badge>
         </div>
       )}
-      primary={firstGap ? (
+      primary={!canEdit ? null : firstGap ? (
         <Button asChild className={actionClass}>
           <a href={`#${firstGap.field}`}>{t(firstGap.action)}</a>
         </Button>
@@ -166,96 +176,145 @@ export default async function ContentBriefPage({
       ) : null}
 
       <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-5">
-        <h2 className="text-lg font-semibold">{t("editBrief")}</h2>
+        <h2 className="text-lg font-semibold">{canEdit ? t("editBrief") : t("briefDetail")}</h2>
         {fields?.primaryPage ? (
           <p className="[overflow-wrap:anywhere] text-sm leading-6 text-muted-foreground">{fields.primaryPage}</p>
         ) : null}
-        <form action={saveBriefAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
-          <input type="hidden" name="brandId" value={brief.brandId} />
-          <input type="hidden" name="briefId" value={brief.id} />
-          <label className="block min-w-0 text-sm break-words" htmlFor="brief-audience">
-            <span className="mb-1 block text-muted-foreground">{t("audience")}</span>
-            <input id="brief-audience" name="audience" defaultValue={fields?.audience ?? ""} className={`${fieldClass} scroll-mt-28`} />
-          </label>
-          <label className="block min-w-0 text-sm break-words" htmlFor="brief-target-gap">
-            <span className="mb-1 block text-muted-foreground">{t("targetGap")}</span>
-            <input id="brief-target-gap" name="targetGap" defaultValue={fields?.targetGap ?? ""} className={`${fieldClass} scroll-mt-28`} />
-          </label>
-          <label className="block min-w-0 text-sm break-words" htmlFor="brief-boundary">
-            <span className="mb-1 block text-muted-foreground">{t("boundary")}</span>
-            <input id="brief-boundary" name="applicableBoundary" defaultValue={fields?.applicableBoundary ?? ""} className={`${fieldClass} scroll-mt-28`} />
-          </label>
-          <label className="block min-w-0 text-sm break-words" htmlFor="brief-primary-page">
-            <span className="mb-1 block text-muted-foreground">{t("primaryPage")}</span>
-            <input id="brief-primary-page" name="primaryPage" defaultValue={fields?.primaryPage ?? ""} className={`${fieldClass} scroll-mt-28`} />
-          </label>
-          <label className="block min-w-0 text-sm break-words" htmlFor="brief-conversion">
-            <span className="mb-1 block text-muted-foreground">{t("conversionAction")}</span>
-            <input id="brief-conversion" name="conversionAction" defaultValue={fields?.conversionAction ?? ""} className={`${fieldClass} scroll-mt-28`} />
-          </label>
-          <label className="block min-w-0 text-sm break-words" htmlFor="brief-template">
-            <span className="mb-1 block text-muted-foreground">{t("templateKind")}</span>
-            <select id="brief-template" name="templateKind" defaultValue={fields?.templateKind ?? "fact_faq"} className={`${fieldClass} scroll-mt-28`}>
-              <option value="fact_faq">fact_faq</option>
-              <option value="scenario_solution">scenario_solution</option>
-              <option value="verifiable_comparison">verifiable_comparison</option>
-            </select>
-          </label>
-          <label className="block min-w-0 text-sm break-words sm:col-span-2" htmlFor="brief-titles">
-            <span className="mb-1 block text-muted-foreground">{t("titles")}</span>
-            <textarea
-              id="brief-titles"
-              name="titleCandidates"
-              rows={2}
-              defaultValue={(fields?.titleCandidates ?? []).join("\n")}
-              className={`${areaClass} scroll-mt-28`}
-            />
-          </label>
-          <fieldset id="brief-facts" className="min-w-0 space-y-2 text-sm scroll-mt-28 sm:col-span-2">
-            <legend className="text-muted-foreground">{t("selectApprovedFacts")}</legend>
-            {approvedFacts.length === 0 ? (
-              <p className="text-muted-foreground">{t("noApprovedFacts")}</p>
-            ) : (
-              <ul className="space-y-2">
-                {approvedFacts.map((fact) => (
-                  <li key={fact.id}>
-                    <label className="flex min-w-0 items-start gap-2.5 break-words">
-                      <input
-                        type="checkbox"
-                        name="factVersionId"
-                        value={fact.id}
-                        defaultChecked={fields?.factVersionIds.includes(fact.id) ?? false}
-                        className="mt-1 size-4 shrink-0 accent-primary focus-visible:ring-3 focus-visible:ring-ring/50"
-                      />
-                      <span className="min-w-0">
-                        <span className="font-medium">{fact.title}</span>
-                        {" — "}
-                        <span className="text-muted-foreground">{fact.claim}</span>
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </fieldset>
-          <label className="block min-w-0 text-sm break-words sm:col-span-2" htmlFor="brief-fact-ids">
-            <span className="mb-1 block text-muted-foreground">{t("factIds")}</span>
-            <textarea
-              id="brief-fact-ids"
-              name="factVersionIds"
-              rows={2}
-              defaultValue={otherFactIds.join("\n")}
-              className={`${areaClass} scroll-mt-28 [overflow-wrap:anywhere]`}
-            />
-          </label>
-          <label className="block min-w-0 text-sm break-words sm:col-span-2" htmlFor="brief-competitor">
-            <span className="mb-1 block text-muted-foreground">{t("competitorSource")}</span>
-            <input id="brief-competitor" name="competitorSource" defaultValue={fields?.competitorSource ?? ""} className={`${fieldClass} scroll-mt-28`} />
-          </label>
-          <div className="sm:col-span-2">
-            <Button type="submit" className={actionClass}>{t("saveBrief")}</Button>
-          </div>
-        </form>
+        {canEdit ? (
+          <form action={saveBriefAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <input type="hidden" name="brandId" value={brief.brandId} />
+            <input type="hidden" name="briefId" value={brief.id} />
+            <label className="block min-w-0 text-sm break-words" htmlFor="brief-audience">
+              <span className="mb-1 block text-muted-foreground">{t("audience")}</span>
+              <input id="brief-audience" name="audience" defaultValue={fields?.audience ?? ""} className={`${fieldClass} scroll-mt-28`} />
+            </label>
+            <label className="block min-w-0 text-sm break-words" htmlFor="brief-target-gap">
+              <span className="mb-1 block text-muted-foreground">{t("targetGap")}</span>
+              <input id="brief-target-gap" name="targetGap" defaultValue={fields?.targetGap ?? ""} className={`${fieldClass} scroll-mt-28`} />
+            </label>
+            <label className="block min-w-0 text-sm break-words" htmlFor="brief-boundary">
+              <span className="mb-1 block text-muted-foreground">{t("boundary")}</span>
+              <input id="brief-boundary" name="applicableBoundary" defaultValue={fields?.applicableBoundary ?? ""} className={`${fieldClass} scroll-mt-28`} />
+            </label>
+            <label className="block min-w-0 text-sm break-words" htmlFor="brief-primary-page">
+              <span className="mb-1 block text-muted-foreground">{t("primaryPage")}</span>
+              <input id="brief-primary-page" name="primaryPage" defaultValue={fields?.primaryPage ?? ""} className={`${fieldClass} scroll-mt-28`} />
+            </label>
+            <label className="block min-w-0 text-sm break-words" htmlFor="brief-conversion">
+              <span className="mb-1 block text-muted-foreground">{t("conversionAction")}</span>
+              <input id="brief-conversion" name="conversionAction" defaultValue={fields?.conversionAction ?? ""} className={`${fieldClass} scroll-mt-28`} />
+            </label>
+            <label className="block min-w-0 text-sm break-words" htmlFor="brief-template">
+              <span className="mb-1 block text-muted-foreground">{t("templateKind")}</span>
+              <select id="brief-template" name="templateKind" defaultValue={fields?.templateKind ?? "fact_faq"} className={`${fieldClass} scroll-mt-28`}>
+                <option value="fact_faq">fact_faq</option>
+                <option value="scenario_solution">scenario_solution</option>
+                <option value="verifiable_comparison">verifiable_comparison</option>
+              </select>
+            </label>
+            <label className="block min-w-0 text-sm break-words sm:col-span-2" htmlFor="brief-titles">
+              <span className="mb-1 block text-muted-foreground">{t("titles")}</span>
+              <textarea
+                id="brief-titles"
+                name="titleCandidates"
+                rows={2}
+                defaultValue={(fields?.titleCandidates ?? []).join("\n")}
+                className={`${areaClass} scroll-mt-28`}
+              />
+            </label>
+            <fieldset id="brief-facts" className="min-w-0 space-y-2 text-sm scroll-mt-28 sm:col-span-2">
+              <legend className="text-muted-foreground">{t("selectApprovedFacts")}</legend>
+              {approvedFacts.length === 0 ? (
+                <p className="text-muted-foreground">{t("noApprovedFacts")}</p>
+              ) : (
+                <ul className="space-y-2">
+                  {approvedFacts.map((fact) => (
+                    <li key={fact.id}>
+                      <label className="flex min-w-0 items-start gap-2.5 break-words">
+                        <input
+                          type="checkbox"
+                          name="factVersionId"
+                          value={fact.id}
+                          defaultChecked={fields?.factVersionIds.includes(fact.id) ?? false}
+                          className="mt-1 size-4 shrink-0 accent-primary focus-visible:ring-3 focus-visible:ring-ring/50"
+                        />
+                        <span className="min-w-0">
+                          <span className="font-medium">{fact.title}</span>
+                          {" — "}
+                          <span className="text-muted-foreground">{fact.claim}</span>
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </fieldset>
+            <label className="block min-w-0 text-sm break-words sm:col-span-2" htmlFor="brief-fact-ids">
+              <span className="mb-1 block text-muted-foreground">{t("factIds")}</span>
+              <textarea
+                id="brief-fact-ids"
+                name="factVersionIds"
+                rows={2}
+                defaultValue={otherFactIds.join("\n")}
+                className={`${areaClass} scroll-mt-28 [overflow-wrap:anywhere]`}
+              />
+            </label>
+            <label className="block min-w-0 text-sm break-words sm:col-span-2" htmlFor="brief-competitor">
+              <span className="mb-1 block text-muted-foreground">{t("competitorSource")}</span>
+              <input id="brief-competitor" name="competitorSource" defaultValue={fields?.competitorSource ?? ""} className={`${fieldClass} scroll-mt-28`} />
+            </label>
+            <div className="sm:col-span-2">
+              <Button type="submit" className={actionClass}>{t("saveBrief")}</Button>
+            </div>
+          </form>
+        ) : (
+          <dl className="grid min-w-0 gap-3 text-sm sm:grid-cols-2">
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">{t("audience")}</dt>
+              <dd className="mt-1 break-words">{fields?.audience || "—"}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">{t("targetGap")}</dt>
+              <dd className="mt-1 break-words">{fields?.targetGap || "—"}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">{t("boundary")}</dt>
+              <dd className="mt-1 break-words">{fields?.applicableBoundary || "—"}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">{t("primaryPage")}</dt>
+              <dd className="mt-1 [overflow-wrap:anywhere]">{fields?.primaryPage || "—"}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">{t("conversionAction")}</dt>
+              <dd className="mt-1 break-words">{fields?.conversionAction || "—"}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">{t("templateKind")}</dt>
+              <dd className="mt-1 break-words">{fields?.templateKind || "—"}</dd>
+            </div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-muted-foreground">{t("titleField")}</dt>
+              <dd className="mt-1 break-words">
+                {fields?.titleCandidates.length ? fields.titleCandidates.join(" · ") : "—"}
+              </dd>
+            </div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-muted-foreground">{t("factIds")}</dt>
+              <dd className="mt-1 [overflow-wrap:anywhere]">
+                {boundFacts.length === 0 ? "—" : (
+                  <ul className="list-disc space-y-1 pl-5">
+                    {boundFacts.map((fact) => <li key={fact}>{fact}</li>)}
+                  </ul>
+                )}
+              </dd>
+            </div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-muted-foreground">{t("competitorSource")}</dt>
+              <dd className="mt-1 [overflow-wrap:anywhere]">{fields?.competitorSource || "—"}</dd>
+            </div>
+          </dl>
+        )}
         <p className="break-all text-xs leading-5 text-muted-foreground">{brief.id}</p>
         {version ? (
           <p className="text-xs text-muted-foreground">

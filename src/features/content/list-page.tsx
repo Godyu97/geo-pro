@@ -52,11 +52,13 @@ function evidenceBasisLabel(t: ContentTranslator, basis: PageEvidenceBasis) {
 function ClusterPlanCard({
   cluster,
   brandId,
+  canEdit,
   locale,
   t,
 }: {
   cluster: ClusterPlanView;
   brandId: string;
+  canEdit: boolean;
   locale: Awaited<ReturnType<typeof getLocale>>;
   t: ContentTranslator;
 }) {
@@ -115,11 +117,11 @@ function ClusterPlanCard({
                           >
                             {t("planUpdateExistingAction", { title: brief.title })}
                           </Link>
-                        )) : (
+                        )) : canEdit ? (
                           <Link href={createHref} prefetch={false} className={relatedClass}>
                             {t("planCreateUpdateBrief")}
                           </Link>
-                        )}
+                        ) : null}
                       </div>
                     </li>
                   );
@@ -280,6 +282,48 @@ function relatedLinks(
 }
 
 type ExportJob = Exclude<Awaited<ReturnType<typeof readExportJob>>, { error: string }>;
+type ListedVersion = Exclude<Awaited<ReturnType<typeof listContentVersions>>, { error: string }>["versions"][number];
+
+function VersionItems({
+  versions,
+  selectable,
+  t,
+}: {
+  versions: ListedVersion[];
+  selectable: boolean;
+  t: ContentTranslator;
+}) {
+  return (
+    <ul className="space-y-3">
+      {versions.map((version) => (
+        <li key={version.id} className={itemClass}>
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 items-start gap-3">
+              {selectable ? (
+                <input
+                  type="checkbox"
+                  name="versionId"
+                  value={version.id}
+                  aria-label={t("selectForPreflight", { title: version.title })}
+                  className={checkClass}
+                />
+              ) : null}
+              <Link
+                href={`/dashboard/content/versions/${version.id}`}
+                prefetch={false}
+                className="min-w-0 break-words font-medium underline-offset-4 hover:underline"
+              >
+                {version.title}
+              </Link>
+            </div>
+            <Badge variant="secondary">{version.status}</Badge>
+          </div>
+          <p className="mt-2 break-all text-xs leading-5 text-muted-foreground">{version.targetChannel} · {version.updatedAt}</p>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function ExportNotice({ code, t }: { code: ExportUiError | undefined; t: Awaited<ReturnType<typeof getTranslator<"content">>> }) {
   if (!code) return null;
@@ -362,12 +406,19 @@ export default async function ContentListPage({
     );
   }
 
+  const canEdit = !listed.readOnly;
+  const readOnlyNotice = listed.readOnlyReason === "grant"
+    ? t("versionReadOnlyGrant")
+    : listed.readOnlyReason === "archived"
+      ? t("readOnly")
+      : null;
+
   const filter: ContentVersionFilter | undefined = params.filter === "pending_review" || params.filter === "deliverable"
     ? params.filter
     : undefined;
   const [versionList, approvedFacts] = await Promise.all([
     listContentVersions(connection, session.user.id, brandId, 50, filter),
-    listApprovedBriefFacts(connection, session.user.id, brandId),
+    canEdit ? listApprovedBriefFacts(connection, session.user.id, brandId) : Promise.resolve([]),
   ]);
   const versions = "versions" in versionList ? versionList.versions : [];
   const filters = [
@@ -387,18 +438,25 @@ export default async function ContentListPage({
   const prefillPrimaryPage = typeof params.primaryPage === "string" ? params.primaryPage : "";
   const prefillTaskId = typeof params.taskId === "string" ? params.taskId : "";
   const exportError = exportUiError(params.exportError);
-  const exported = operationId ? await readExportJob(connection, session.user.id, brandId, operationId) : null;
+  const exported = canEdit && operationId ? await readExportJob(connection, session.user.id, brandId, operationId) : null;
   const job: ExportJob | null = exported && !("error" in exported) ? exported : null;
   const jobError = exported && "error" in exported ? exportUiError(exported.error) : undefined;
 
   return (
     <ContentCanvas
       title={t("title")}
-      summary={<p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("description")}</p>}
+      summary={(
+        <div className="max-w-2xl space-y-2">
+          {readOnlyNotice ? (
+            <p role="status" className="break-words text-sm leading-7 text-muted-foreground">{readOnlyNotice}</p>
+          ) : null}
+          <p className="text-sm leading-7 text-muted-foreground">{t("description")}</p>
+        </div>
+      )}
       relatedLabel={t("relatedEntries")}
       related={related}
     >
-      {mockLane && (
+      {canEdit && mockLane && (
         <div className="space-y-2">
           <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("mockContentNote")}</p>
           <ApplyMockContentButton
@@ -418,81 +476,83 @@ export default async function ContentListPage({
         </div>
       )}
 
-      <section className={panelClass} aria-labelledby="new-brief-heading">
-        <h2 id="new-brief-heading" className="text-lg font-semibold">{t("newBrief")}</h2>
-        <form key={`${prefillCluster}::${prefillPrimaryPage}::${prefillTaskId}`} action={saveBriefAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
-          <input type="hidden" name="brandId" value={brandId} />
-          {prefillTaskId ? <input type="hidden" name="optimizationTaskId" value={prefillTaskId} /> : null}
-          <label className="block min-w-0 text-sm break-words sm:col-span-2">
-            <span className="mb-1 block text-muted-foreground">{t("questionCluster")}</span>
-            <input name="questionCluster" required defaultValue={prefillCluster} className={fieldClass} />
-          </label>
-          <label className="block min-w-0 text-sm break-words">
-            <span className="mb-1 block text-muted-foreground">{t("audience")}</span>
-            <input name="audience" className={fieldClass} />
-          </label>
-          <label className="block min-w-0 text-sm break-words">
-            <span className="mb-1 block text-muted-foreground">{t("targetGap")}</span>
-            <input name="targetGap" className={fieldClass} />
-          </label>
-          <label className="block min-w-0 text-sm break-words">
-            <span className="mb-1 block text-muted-foreground">{t("boundary")}</span>
-            <input name="applicableBoundary" className={fieldClass} />
-          </label>
-          <label className="block min-w-0 text-sm break-words">
-            <span className="mb-1 block text-muted-foreground">{t("primaryPage")}</span>
-            <input name="primaryPage" defaultValue={prefillPrimaryPage} className={fieldClass} />
-          </label>
-          <label className="block min-w-0 text-sm break-words">
-            <span className="mb-1 block text-muted-foreground">{t("conversionAction")}</span>
-            <input name="conversionAction" className={fieldClass} />
-          </label>
-          <label className="block min-w-0 text-sm break-words">
-            <span className="mb-1 block text-muted-foreground">{t("templateKind")}</span>
-            <select name="templateKind" defaultValue="fact_faq" className={fieldClass}>
-              <option value="fact_faq">fact_faq</option>
-              <option value="scenario_solution">scenario_solution</option>
-              <option value="verifiable_comparison">verifiable_comparison</option>
-            </select>
-          </label>
-          <label className="block min-w-0 text-sm break-words sm:col-span-2">
-            <span className="mb-1 block text-muted-foreground">{t("titles")}</span>
-            <textarea name="titleCandidates" rows={2} className={areaClass} />
-          </label>
-          <fieldset className="min-w-0 space-y-2 text-sm sm:col-span-2">
-            <legend className="text-muted-foreground">{t("selectApprovedFacts")}</legend>
-            {approvedFacts.length === 0 ? (
-              <p className="text-muted-foreground">{t("noApprovedFacts")}</p>
-            ) : (
-              <ul className="space-y-2">
-                {approvedFacts.map((fact) => (
-                  <li key={fact.id}>
-                    <label className="flex min-w-0 items-start gap-2.5 break-words">
-                      <input type="checkbox" name="factVersionId" value={fact.id} className={checkClass} />
-                      <span className="min-w-0">
-                        <span className="font-medium">{fact.title}</span>
-                        {" — "}
-                        <span className="text-muted-foreground">{fact.claim}</span>
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </fieldset>
-          <label className="block min-w-0 text-sm break-words sm:col-span-2">
-            <span className="mb-1 block text-muted-foreground">{t("factIds")}</span>
-            <textarea name="factVersionIds" rows={2} className={areaClass} />
-          </label>
-          <label className="block min-w-0 text-sm break-words sm:col-span-2">
-            <span className="mb-1 block text-muted-foreground">{t("competitorSource")}</span>
-            <input name="competitorSource" className={fieldClass} />
-          </label>
-          <div className="sm:col-span-2">
-            <Button type="submit" className={actionClass}>{t("saveBrief")}</Button>
-          </div>
-        </form>
-      </section>
+      {canEdit ? (
+        <section className={panelClass} aria-labelledby="new-brief-heading">
+          <h2 id="new-brief-heading" className="text-lg font-semibold">{t("newBrief")}</h2>
+          <form key={`${prefillCluster}::${prefillPrimaryPage}::${prefillTaskId}`} action={saveBriefAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <input type="hidden" name="brandId" value={brandId} />
+            {prefillTaskId ? <input type="hidden" name="optimizationTaskId" value={prefillTaskId} /> : null}
+            <label className="block min-w-0 text-sm break-words sm:col-span-2">
+              <span className="mb-1 block text-muted-foreground">{t("questionCluster")}</span>
+              <input name="questionCluster" required defaultValue={prefillCluster} className={fieldClass} />
+            </label>
+            <label className="block min-w-0 text-sm break-words">
+              <span className="mb-1 block text-muted-foreground">{t("audience")}</span>
+              <input name="audience" className={fieldClass} />
+            </label>
+            <label className="block min-w-0 text-sm break-words">
+              <span className="mb-1 block text-muted-foreground">{t("targetGap")}</span>
+              <input name="targetGap" className={fieldClass} />
+            </label>
+            <label className="block min-w-0 text-sm break-words">
+              <span className="mb-1 block text-muted-foreground">{t("boundary")}</span>
+              <input name="applicableBoundary" className={fieldClass} />
+            </label>
+            <label className="block min-w-0 text-sm break-words">
+              <span className="mb-1 block text-muted-foreground">{t("primaryPage")}</span>
+              <input name="primaryPage" defaultValue={prefillPrimaryPage} className={fieldClass} />
+            </label>
+            <label className="block min-w-0 text-sm break-words">
+              <span className="mb-1 block text-muted-foreground">{t("conversionAction")}</span>
+              <input name="conversionAction" className={fieldClass} />
+            </label>
+            <label className="block min-w-0 text-sm break-words">
+              <span className="mb-1 block text-muted-foreground">{t("templateKind")}</span>
+              <select name="templateKind" defaultValue="fact_faq" className={fieldClass}>
+                <option value="fact_faq">fact_faq</option>
+                <option value="scenario_solution">scenario_solution</option>
+                <option value="verifiable_comparison">verifiable_comparison</option>
+              </select>
+            </label>
+            <label className="block min-w-0 text-sm break-words sm:col-span-2">
+              <span className="mb-1 block text-muted-foreground">{t("titles")}</span>
+              <textarea name="titleCandidates" rows={2} className={areaClass} />
+            </label>
+            <fieldset className="min-w-0 space-y-2 text-sm sm:col-span-2">
+              <legend className="text-muted-foreground">{t("selectApprovedFacts")}</legend>
+              {approvedFacts.length === 0 ? (
+                <p className="text-muted-foreground">{t("noApprovedFacts")}</p>
+              ) : (
+                <ul className="space-y-2">
+                  {approvedFacts.map((fact) => (
+                    <li key={fact.id}>
+                      <label className="flex min-w-0 items-start gap-2.5 break-words">
+                        <input type="checkbox" name="factVersionId" value={fact.id} className={checkClass} />
+                        <span className="min-w-0">
+                          <span className="font-medium">{fact.title}</span>
+                          {" — "}
+                          <span className="text-muted-foreground">{fact.claim}</span>
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </fieldset>
+            <label className="block min-w-0 text-sm break-words sm:col-span-2">
+              <span className="mb-1 block text-muted-foreground">{t("factIds")}</span>
+              <textarea name="factVersionIds" rows={2} className={areaClass} />
+            </label>
+            <label className="block min-w-0 text-sm break-words sm:col-span-2">
+              <span className="mb-1 block text-muted-foreground">{t("competitorSource")}</span>
+              <input name="competitorSource" className={fieldClass} />
+            </label>
+            <div className="sm:col-span-2">
+              <Button type="submit" className={actionClass}>{t("saveBrief")}</Button>
+            </div>
+          </form>
+        </section>
+      ) : null}
 
       <section className="min-w-0 space-y-3" aria-labelledby="briefs-heading">
         <h2 id="briefs-heading" className="text-lg font-semibold">{t("briefs")}</h2>
@@ -532,7 +592,7 @@ export default async function ContentListPage({
         ) : (
           <ul className="space-y-3">
             {listed.clusterPlans.map((cluster) => (
-              <ClusterPlanCard key={cluster.planId} cluster={cluster} brandId={brandId} locale={locale} t={t} />
+              <ClusterPlanCard key={cluster.planId} cluster={cluster} brandId={brandId} canEdit={canEdit} locale={locale} t={t} />
             ))}
           </ul>
         )}
@@ -560,7 +620,7 @@ export default async function ContentListPage({
         </nav>
         {versions.length === 0 ? (
           <p className={emptyClass}>{t("versionsEmpty")}</p>
-        ) : (
+        ) : canEdit ? (
           <form action={exportPreflightAction} className="min-w-0 space-y-3">
             <p className="max-w-2xl break-words text-sm leading-6 text-muted-foreground">{t("batchExportHint")}</p>
             <input type="hidden" name="brandId" value={brandId} />
@@ -574,39 +634,16 @@ export default async function ContentListPage({
                 <option value="review">{t("modeReview")}</option>
               </select>
             </label>
-            <ul className="space-y-3">
-              {versions.map((version) => (
-                <li key={version.id} className={itemClass}>
-                  <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-start gap-3">
-                      <input
-                        type="checkbox"
-                        name="versionId"
-                        value={version.id}
-                        aria-label={t("selectForPreflight", { title: version.title })}
-                        className={checkClass}
-                      />
-                      <Link
-                        href={`/dashboard/content/versions/${version.id}`}
-                        prefetch={false}
-                        className="min-w-0 break-words font-medium underline-offset-4 hover:underline"
-                      >
-                        {version.title}
-                      </Link>
-                    </div>
-                    <Badge variant="secondary">{version.status}</Badge>
-                  </div>
-                  <p className="mt-2 break-all text-xs leading-5 text-muted-foreground">{version.targetChannel} · {version.updatedAt}</p>
-                </li>
-              ))}
-            </ul>
+            <VersionItems versions={versions} selectable t={t} />
             <Button type="submit" className={actionClass}>{t("runBatchPreflight")}</Button>
           </form>
+        ) : (
+          <VersionItems versions={versions} selectable={false} t={t} />
         )}
-        {job ? null : <ExportNotice code={exportError ?? jobError} t={t} />}
+        {!canEdit || job ? null : <ExportNotice code={exportError ?? jobError} t={t} />}
       </section>
 
-      {job ? (
+      {canEdit && job ? (
         <section className={panelClass} aria-labelledby="batch-preflight-heading">
           <h2 id="batch-preflight-heading" className="scroll-mt-20 text-lg font-semibold">{t("batchPreflightTitle")}</h2>
           <p className="max-w-2xl break-words text-sm leading-6 text-muted-foreground">{t("batchPreflightHint")}</p>
@@ -711,7 +748,7 @@ export default async function ContentListPage({
         </section>
       ) : null}
 
-      {confirmedIds.length > 0 ? (
+      {canEdit && confirmedIds.length > 0 ? (
         <section className={panelClass} aria-labelledby="generate-batch-heading">
           <h2 id="generate-batch-heading" className="text-lg font-semibold">{t("generateBatch")}</h2>
           <form action={generateBatchAction} className="min-w-0 space-y-3">

@@ -991,6 +991,11 @@ export async function readPlan(
   return { plan, clusterPlan };
 }
 
+function resolveReadOnlyReason(role: "owner" | "member" | "read_only", brandStatus: string): "grant" | "archived" | null {
+  if (role === "read_only") return "grant";
+  return brandStatus === "archived" ? "archived" : null;
+}
+
 export async function listBriefs(
   db: DatabaseConnection,
   ownerId: string,
@@ -1004,6 +1009,7 @@ export async function listBriefs(
   const brands = new BrandDao(db);
   const brand = await brands.owned(ownerId, brandId);
   if (!brand) return denied("NOT_FOUND");
+  const readOnlyReason = resolveReadOnlyReason(adopted.role, brand.status);
   const dao = new ContentDao(db);
   const [briefs, plans, ownedCitations, publications] = await Promise.all([
     dao.listBriefs(ownerId, brandId, limit),
@@ -1033,7 +1039,13 @@ export async function listBriefs(
     ownedCitations,
     publications,
   });
-  return { briefs: withVersions, plans, clusterPlans };
+  return {
+    briefs: withVersions,
+    plans,
+    clusterPlans,
+    readOnly: readOnlyReason !== null,
+    readOnlyReason,
+  };
 }
 
 /** List latest approved, gap-free brand facts available for content brief binding. */
@@ -1060,13 +1072,16 @@ export async function readBatch(
   const dao = new ContentDao(db);
   const identity = await dao.batchIdentity(batchId);
   if (!identity) return denied("NOT_FOUND");
-  const adopted = await adoptOwner(db, ownerId, identity.brandId, "read");
-  if (!adopted || adopted !== identity.ownerId) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const scope = await authorizeBrandActor(db, ownerId, identity.brandId, "read");
+  if (!scope || scope.ownerId !== identity.ownerId) return denied("NOT_FOUND");
+  ownerId = scope.ownerId;
+  const brand = await new BrandDao(db).owned(ownerId, identity.brandId);
+  if (!brand) return denied("NOT_FOUND");
   const batch = await dao.getBatchByIdForOwner(ownerId, batchId);
   if (!batch) return denied("NOT_FOUND");
   const units = await dao.listUnits(batch.id);
-  return { batch, units };
+  const readOnlyReason = resolveReadOnlyReason(scope.role, brand.status);
+  return { batch, units, readOnly: readOnlyReason !== null, readOnlyReason };
 }
 
 export async function readContentVersion(
@@ -1166,17 +1181,22 @@ export async function readBriefDetail(
   const dao = new ContentDao(db);
   const identity = await dao.briefIdentity(briefId);
   if (!identity) return denied("NOT_FOUND");
-  const adopted = await adoptOwner(db, ownerId, identity.brandId, "read");
-  if (!adopted || adopted !== identity.ownerId) return denied("NOT_FOUND");
-  ownerId = adopted;
+  const scope = await authorizeBrandActor(db, ownerId, identity.brandId, "read");
+  if (!scope || scope.ownerId !== identity.ownerId) return denied("NOT_FOUND");
+  ownerId = scope.ownerId;
+  const brand = await new BrandDao(db).owned(ownerId, identity.brandId);
+  if (!brand) return denied("NOT_FOUND");
   const brief = await dao.getBriefByIdForOwner(ownerId, briefId);
   if (!brief) return denied("NOT_FOUND");
   const version = await dao.latestBriefVersion(brief.id);
+  const readOnlyReason = resolveReadOnlyReason(scope.role, brand.status);
   return {
     brief,
     version,
     gaps: version ? contentBriefGaps(parseFields(version)) : [],
     fields: version ? parseFields(version) : null,
+    readOnly: readOnlyReason !== null,
+    readOnlyReason,
   };
 }
 

@@ -56,6 +56,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，组内通过团队授权提升为 `owner` 的品牌负责人（非品牌原始创建者）已接入 `/dashboard/brands` 归档/冻结列表、`/dashboard/brands/[id]`、`/dashboard/brands/[id]/delete`、`/dashboard/brands/[id]/recovery` 与 `/api/brands`（`executeBrandCommand`、`readDeletionPreview`、`readDeletionRecovery`），在事务行锁后重验权限并保持原 `owner_id` 归属。开发环境已实测提升后的 `owner` 完成编辑回读、归档与恢复、删除影响预览与冻结并在重新登录后从 `/recovery` 恢复重开，`member`、`read_only` 与 `outsider` 均被拒绝执行管理写操作（`404`）。见 [#215 组内提升负责人品牌管理](M1-215-group-owner-brand-management.md)。
 
+2026-12-01，内容列表（`/dashboard/content`）、Brief 详情（`/dashboard/content/briefs/[briefId]`）与批次详情（`/dashboard/content/batches/[batchId]`）已按品牌权限区分 `read_only` 与读写角色，并在 Brief/批次返回内容列表链接补齐 `?brandId=...` 透传。开发环境已实测持久 `readonly` 账号在中英文 `375px` / `1440px` 视口仅查看内容与状态且无写表单/控制按钮，写接口拒绝（`404`）；持久多品牌 `member` 从非默认品牌打开 Brief 与批次并返回列表均保留同一 `brandId`；`outsider` 隔离拒绝（`404`）。见 [#216 内容列表、Brief 与批次只读门禁与上下文透传](M1-216-content-readonly-brandid.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |
