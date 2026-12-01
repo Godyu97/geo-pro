@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { ArrowUpRight, ClipboardList, LayoutDashboard, CircleHelp, Settings, ShieldCheck } from "lucide-react";
 
 import { BrandMark } from "@/components/layout/brand-mark";
@@ -21,6 +21,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 
+import { brandIdSchema } from "@/features/brands/contracts";
 import type { BrandIntakeMode } from "@/features/brands/pilot-admission";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
@@ -45,6 +46,8 @@ export function AppSidebar({ messages, modules, brandIntake }: {
   const moduleLinks = getModuleLinks(modules);
   const { setOpenMobile } = useSidebar();
   const pathname = usePathname();
+  const brandIds = useSearchParams().getAll("brandId");
+  const brandId = brandIds.length === 1 ? brandIdSchema.safeParse(brandIds[0].trim()).data : undefined;
   const sectionActive = (section: string) => isWorkspaceSectionActive(pathname, section);
 
   return (
@@ -111,11 +114,15 @@ export function AppSidebar({ messages, modules, brandIntake }: {
               <SidebarMenu>
                 {moduleLinks.map(({ id, title, icon: Icon }) => {
                   const active = sectionActive(id);
+                  const entryHref = workspaceEntryHrefs[id];
+                  const href = brandId && (id === "content" || id === "reports")
+                    ? `${entryHref}?brandId=${encodeURIComponent(brandId)}`
+                    : entryHref;
                   return (
                     <SidebarMenuItem key={id}>
                       <SidebarMenuButton asChild isActive={active} className="h-auto min-h-10 rounded-lg py-2">
                         <Link
-                          href={workspaceEntryHrefs[id]}
+                          href={href}
                           prefetch={false}
                           aria-current={active ? "page" : undefined}
                           onClick={() => setOpenMobile(false)}

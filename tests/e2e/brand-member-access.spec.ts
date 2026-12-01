@@ -10,9 +10,11 @@ const locales = ["zh-CN", "en"] as const;
 
 const copy = {
   "zh-CN": {
+    sidebarTitle: "工作台导航",
     overviewTitle: "可解释概览",
     overviewMissing: "找不到该证据，或不属于你的品牌。",
     contentTitle: "内容计划与草稿",
+    contentSidebar: "内容草稿",
     contentReady: "确认 Brief 后，用隔离模板生成有事实绑定的待审草稿；不调用付费模型。",
     contentMissing: "未找到资源或无权访问。",
     reportsTitle: "复测与报告",
@@ -20,9 +22,11 @@ const copy = {
     reportsMissing: "找不到该品牌或报告资源。",
   },
   en: {
+    sidebarTitle: "Workspace navigation",
     overviewTitle: "Explainable overview",
     overviewMissing: "Evidence was not found or does not belong to your brand.",
     contentTitle: "Content plans and drafts",
+    contentSidebar: "Content drafts",
     contentReady: "Confirm briefs, then fill isolated templates into fact-bound drafts for review—no paid model calls.",
     contentMissing: "Resource not found or not accessible.",
     reportsTitle: "Retest & reports",
@@ -137,14 +141,17 @@ test("granted members do not see the other brand after changing brandId", async 
       values (${randomUUID()}, ${brandA}, ${memberA.userId}, ${"member"}, ${1}, ${time})`;
     await sql`
       insert into brand_member_grant (id, brand_id, user_id, role, active, created_at)
-      values (${randomUUID()}, ${brandB}, ${memberB.userId}, ${"member"}, ${1}, ${time})`;
+      values (${randomUUID()}, ${brandB}, ${memberB.userId}, ${"member"}, ${1}, ${time}),
+             (${randomUUID()}, ${brandB}, ${ownerA.userId}, ${"member"}, ${1}, ${time})`;
 
     const pageA = await memberA.context.newPage();
     const pageB = await memberB.context.newPage();
+    const multiBrandPage = await ownerA.context.newPage();
     for (const locale of locales) {
       const words = copy[locale];
       await expectGrantedSwap(pageA, locale, words, brandA, nameA, brandB, nameB);
       await expectGrantedSwap(pageB, locale, words, brandB, nameB, brandA, nameA);
+      await expectSidebarScope(multiBrandPage, locale, brandB);
     }
   } finally {
     for (const account of accounts) {
@@ -168,6 +175,30 @@ test("granted members do not see the other brand after changing brandId", async 
     }
   }
 });
+
+async function expectSidebarScope(page: Page, locale: typeof locales[number], brandId: string) {
+  const words = copy[locale];
+  await page.context().addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/dashboard/brands/${brandId}`);
+  const main = page.getByRole("main");
+  const scope = `?brandId=${brandId}`;
+  await main.getByRole("link", { name: words.overviewTitle, exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/monitoring/overview${scope}`);
+
+  const sidebar = page.getByRole("navigation", { name: words.sidebarTitle });
+  await sidebar.getByRole("link", { name: words.contentSidebar, exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/content${scope}`);
+  await page.reload();
+  await expect(page).toHaveURL(`/dashboard/content${scope}`);
+  await expect(main.locator(`a[href="/dashboard/content/sources${scope}"]`)).toBeVisible();
+
+  await sidebar.getByRole("link", { name: words.reportsTitle, exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/reports${scope}`);
+  await page.reload();
+  await expect(page).toHaveURL(`/dashboard/reports${scope}`);
+  await expect(main.locator(`a[href="/dashboard/monitoring/new${scope}"]`)).toBeVisible();
+}
 
 async function expectGrantedSwap(
   page: Page,
