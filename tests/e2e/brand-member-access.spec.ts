@@ -11,6 +11,15 @@ const locales = ["zh-CN", "en"] as const;
 const copy = {
   "zh-CN": {
     sidebarTitle: "工作台导航",
+    sidebarOverview: "工作台总览",
+    sidebarAssistant: "每周行动",
+    sidebarSettings: "账户设置",
+    sidebarBrands: "品牌资料",
+    sidebarMonitoring: "AI 监测",
+    sidebarPrompts: "提示词问题库",
+    sidebarCitations: "网页引用",
+    sidebarCompetitors: "竞品对比",
+    sidebarOptimization: "优化建议",
     overviewTitle: "可解释概览",
     overviewMissing: "找不到该证据，或不属于你的品牌。",
     contentTitle: "内容计划与草稿",
@@ -23,6 +32,15 @@ const copy = {
   },
   en: {
     sidebarTitle: "Workspace navigation",
+    sidebarOverview: "Workspace overview",
+    sidebarAssistant: "Weekly actions",
+    sidebarSettings: "Account settings",
+    sidebarBrands: "Brand information",
+    sidebarMonitoring: "AI monitoring",
+    sidebarPrompts: "Question library",
+    sidebarCitations: "Web citations",
+    sidebarCompetitors: "Competitor comparison",
+    sidebarOptimization: "Optimization suggestions",
     overviewTitle: "Explainable overview",
     overviewMissing: "Evidence was not found or does not belong to your brand.",
     contentTitle: "Content plans and drafts",
@@ -183,10 +201,30 @@ async function expectSidebarScope(page: Page, locale: typeof locales[number], br
   await page.goto(`/dashboard/brands/${brandId}`);
   const main = page.getByRole("main");
   const scope = `?brandId=${brandId}`;
-  await main.getByRole("link", { name: words.overviewTitle, exact: true }).click();
+  const sidebar = page.getByRole("navigation", { name: words.sidebarTitle });
+
+  await expect(sidebar.getByRole("link", { name: words.sidebarOverview, exact: true })).toHaveAttribute("href", "/dashboard");
+  await expect(sidebar.getByRole("link", { name: words.sidebarBrands, exact: true })).toHaveAttribute("href", "/dashboard/brands");
+
+  await sidebar.getByRole("link", { name: words.sidebarMonitoring, exact: true }).click();
   await expect(page).toHaveURL(`/dashboard/monitoring/overview${scope}`);
 
-  const sidebar = page.getByRole("navigation", { name: words.sidebarTitle });
+  await sidebar.getByRole("link", { name: words.sidebarPrompts, exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/brands/${brandId}/questions`);
+  await expect(sidebar.getByRole("link", { name: words.sidebarCitations, exact: true })).toHaveAttribute(
+    "href",
+    `/dashboard/monitoring/answers${scope}`,
+  );
+
+  await sidebar.getByRole("link", { name: words.sidebarCitations, exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/monitoring/answers${scope}`);
+
+  await sidebar.getByRole("link", { name: words.sidebarCompetitors, exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/monitoring/competitors${scope}`);
+
+  await sidebar.getByRole("link", { name: words.sidebarOptimization, exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/optimization${scope}`);
+
   await sidebar.getByRole("link", { name: words.contentSidebar, exact: true }).click();
   await expect(page).toHaveURL(`/dashboard/content${scope}`);
   await page.reload();
@@ -198,6 +236,22 @@ async function expectSidebarScope(page: Page, locale: typeof locales[number], br
   await page.reload();
   await expect(page).toHaveURL(`/dashboard/reports${scope}`);
   await expect(main.locator(`a[href="/dashboard/monitoring/new${scope}"]`)).toBeVisible();
+
+  await sidebar.getByRole("link", { name: words.sidebarAssistant, exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/assistant${scope}`);
+
+  await sidebar.getByRole("link", { name: words.sidebarSettings, exact: true }).click();
+  await expect(page).toHaveURL(`/dashboard/settings${scope}`);
+
+  await page.goto(`/dashboard/brands/${brandId}/facts`);
+  await expect(sidebar.getByRole("link", { name: words.sidebarMonitoring, exact: true })).toHaveAttribute(
+    "href",
+    `/dashboard/monitoring/overview${scope}`,
+  );
+  await expect(sidebar.getByRole("link", { name: words.sidebarSettings, exact: true })).toHaveAttribute(
+    "href",
+    `/dashboard/settings${scope}`,
+  );
 }
 
 async function expectGrantedSwap(

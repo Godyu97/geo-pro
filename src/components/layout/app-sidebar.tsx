@@ -6,6 +6,7 @@ import { ArrowUpRight, ClipboardList, LayoutDashboard, CircleHelp, Settings, Shi
 
 import { BrandMark } from "@/components/layout/brand-mark";
 import { getModuleLinks, workspaceEntryHrefs } from "@/components/layout/module-links";
+import { resolveSidebarBrandId, sidebarEntryHref } from "@/components/layout/sidebar-brand";
 import { isWorkspaceSectionActive } from "@/components/layout/workspace-section";
 import {
   Sidebar,
@@ -21,7 +22,6 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 
-import { brandIdSchema } from "@/features/brands/contracts";
 import type { BrandIntakeMode } from "@/features/brands/pilot-admission";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
@@ -46,8 +46,7 @@ export function AppSidebar({ messages, modules, brandIntake }: {
   const moduleLinks = getModuleLinks(modules);
   const { setOpenMobile } = useSidebar();
   const pathname = usePathname();
-  const brandIds = useSearchParams().getAll("brandId");
-  const brandId = brandIds.length === 1 ? brandIdSchema.safeParse(brandIds[0].trim()).data : undefined;
+  const brandId = resolveSidebarBrandId(pathname, useSearchParams().getAll("brandId"));
   const sectionActive = (section: string) => isWorkspaceSectionActive(pathname, section);
 
   return (
@@ -76,7 +75,8 @@ export function AppSidebar({ messages, modules, brandIntake }: {
                 <SidebarMenuItem>
                   <SidebarMenuButton asChild isActive={sectionActive("assistant")} className="h-auto min-h-10 rounded-lg py-2">
                     <Link
-                      href="/dashboard/assistant"
+                      href={sidebarEntryHref("assistant", "/dashboard/assistant", brandId)}
+                      prefetch={false}
                       aria-current={sectionActive("assistant") ? "page" : undefined}
                       onClick={() => setOpenMobile(false)}
                     >
@@ -96,7 +96,8 @@ export function AppSidebar({ messages, modules, brandIntake }: {
                 <SidebarMenuItem>
                   <SidebarMenuButton asChild isActive={sectionActive("settings")} className="h-auto min-h-10 rounded-lg py-2">
                     <Link
-                      href="/dashboard/settings"
+                      href={sidebarEntryHref("settings", "/dashboard/settings", brandId)}
+                      prefetch={false}
                       aria-current={sectionActive("settings") ? "page" : undefined}
                       onClick={() => setOpenMobile(false)}
                     >
@@ -114,10 +115,7 @@ export function AppSidebar({ messages, modules, brandIntake }: {
               <SidebarMenu>
                 {moduleLinks.map(({ id, title, icon: Icon }) => {
                   const active = sectionActive(id);
-                  const entryHref = workspaceEntryHrefs[id];
-                  const href = brandId && (id === "content" || id === "reports")
-                    ? `${entryHref}?brandId=${encodeURIComponent(brandId)}`
-                    : entryHref;
+                  const href = sidebarEntryHref(id, workspaceEntryHrefs[id], brandId);
                   return (
                     <SidebarMenuItem key={id}>
                       <SidebarMenuButton asChild isActive={active} className="h-auto min-h-10 rounded-lg py-2">

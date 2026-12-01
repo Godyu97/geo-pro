@@ -80,6 +80,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，将 `/dashboard/content?brandId=...`「小批次生成」区域的确认 Brief 选择从预填最多 5 个 UUID 文本框改为按标题展示并勾选的 `BatchBriefPicker`（默认仅选中第 1 份，主动加选上限 5 份），并在 `generateBatchAction` 取消静默截断、补齐 0 份/超限/命令错误重定向提示，沿用现有写权限、已确认事实与额度校验。开发 Chrome 使用持久 `member` 打开品牌 `674a4755` 的内容列表，取消默认选中后仅按标题勾选 `cb7c7b49`（「如何确认品牌引用是否来自公开网页」）并生成模板稿，刷新批次详情 `0528e9d1` 回读恰好 1 个成功单元并打开关联待审稿件 `5ab62b87`（`draft`），同时核对 `read_only` 隐藏表单与中英文 375/768/1440 视口无溢出。见 [#232 从内容列表按标题选择一份 Brief 生成待审稿](https://github.com/Godyu97/geo-pro/issues/232)。
 
+2026-12-01，将工作台侧栏 `AppSidebar` 的品牌上下文解析抽离为 `resolveSidebarBrandId` / `sidebarEntryHref`（`src/components/layout/sidebar-brand.ts`），同时识别当前 URL 的 `?brandId=…`（仅单个合法 UUID）及 `/dashboard/brands/[id]`（含 `/facts`、`/questions` 等品牌路径页）中的有效品牌 ID，并将其透传至侧栏全部 9 个接收品牌上下文的入口（`monitoring`、`prompts`、`citations`、`competitors`、`optimization`、`content`、`reports`、`assistant`、`settings`），同时保持 `overview`、`brands` 与 `maintenance` 不附带 `brandId`。开发环境 Chrome 使用持久多品牌 `member` 账号（`dev-member@geopro.test`）在中英文下打开非默认品牌 `674a4755`（`GeoPro 智搜监测`）详情页及 `/facts` 页，依次点击全部 9 个侧栏入口均保持该品牌而不回落默认品牌 `16234aa9`；持久 `outsider`（`dev-outsider@geopro.test`）带非法或无权 `brandId` 访问时，非法 ID 不被侧栏透传且无权请求在各目标页被拒绝且不泄露品牌名称。见 [#233 工作台侧栏全部分品牌模块及品牌详情内页保留当前品牌](https://github.com/Godyu97/geo-pro/issues/233)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |
