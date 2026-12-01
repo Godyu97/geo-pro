@@ -194,6 +194,12 @@ test("content batch keeps the next action readable and recoverable", async ({ pa
         const units = main.locator("section").filter({ has: page.getByRole("heading", { name: current.units, exact: true }) });
         await expect(units.locator("li").filter({ hasText: "succeeded" })).toHaveCount(2);
         await expect(units.locator("li").filter({ hasText: "fixture_forced_failure" })).toHaveCount(1);
+        for (const [index, cluster] of ["甲", "乙", "丙"].entries()) {
+          const briefLink = units.getByRole("link", { name: `合成批次 ${cluster}`, exact: true });
+          await expect(briefLink).toBeVisible();
+          await expect(briefLink).toHaveAttribute("href", `/dashboard/content/briefs/${briefs[index]}`);
+          await expect(units.getByText(briefs[index] ?? "")).toHaveCount(0);
+        }
         await expect(main.getByText(current.pendingCost, { exact: true })).toBeVisible();
         await expect(main.getByText("CNY").first()).toBeVisible();
         await expect(main.getByText(longPage)).toHaveCount(0);
@@ -243,6 +249,10 @@ test("content batch keeps the next action readable and recoverable", async ({ pa
     await expect(units.locator("li").filter({ hasText: "succeeded" })).toHaveCount(3);
     await expectNoOverflow(page);
     await page.screenshot({ path: `${shots}/content-batch-completed-zh-CN-375.png`, fullPage: false });
+    await activateFromKeyboard(page, units.getByRole("link", { name: "合成批次 丙", exact: true }));
+    await expect(page).toHaveURL(`/dashboard/content/briefs/${failedBrief}`);
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1, name: "合成批次 丙", exact: true })).toBeVisible();
 
     await context.addCookies([
       { name: "geo-locale", value: "en", url: origin },

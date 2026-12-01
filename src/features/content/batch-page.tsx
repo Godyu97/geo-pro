@@ -157,7 +157,7 @@ export default async function ContentBatchPage({
     );
   }
 
-  const { batch, units, readOnly, readOnlyReason } = detail;
+  const { batch, units, briefTitles, readOnly, readOnlyReason } = detail;
   const canEdit = !readOnly;
   const hasFailed = units.some((unit) => unit.status === "failed");
   const allowed = canEdit ? controlOrder.filter((action) => controlAllowed(action, batch.status, hasFailed)) : [];
@@ -213,7 +213,13 @@ export default async function ContentBatchPage({
             {units.map((unit) => (
               <li key={unit.id} className="min-w-0 rounded-2xl border bg-card px-4 py-4 text-sm">
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <p className="min-w-0 [overflow-wrap:anywhere] font-medium">{unit.briefId}</p>
+                  <Link
+                    href={`/dashboard/content/briefs/${unit.briefId}`}
+                    prefetch={false}
+                    className="inline-flex min-h-10 min-w-0 max-w-full items-center rounded-md py-1.5 [overflow-wrap:anywhere] font-medium underline-offset-4 hover:underline outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                  >
+                    {briefTitles[unit.briefId] ?? unit.briefId}
+                  </Link>
                   <Badge variant="outline">{unit.status}</Badge>
                 </div>
                 <p className="mt-2 text-muted-foreground">{t("batchAttempts", { count: formatNumber(locale, unit.attemptCount) })}</p>

@@ -256,6 +256,7 @@ const channelVariantRow = z.object({
 export type PlanRow = z.infer<typeof planRow>;
 export type BriefRow = z.infer<typeof briefRow>;
 export type BriefVersionRow = z.infer<typeof briefVersionRow>;
+export type BriefTitleRow = z.infer<typeof briefTitleRow>;
 export type BatchRow = z.infer<typeof batchRow>;
 export type UnitRow = z.infer<typeof unitRow>;
 export type ContentVersionRow = z.infer<typeof versionRow>;
@@ -488,6 +489,21 @@ export function latestBriefVersionsBatchQuery(brandId: string, briefIds: readonl
   };
 }
 
+export function briefTitlesBatchQuery(ownerId: string, brandId: string, briefIds: readonly string[]) {
+  return {
+    sql: `SELECT b.id, COALESCE(v.title_candidates_json, '[]') AS "titleCandidatesJson",
+                 COALESCE(v.target_gap, '') AS "targetGap"
+          FROM content_brief b
+          LEFT JOIN content_brief_version v ON v.id = (
+            SELECT id FROM content_brief_version
+            WHERE brief_id = b.id AND brand_id = b.brand_id
+            ORDER BY revision DESC LIMIT 1
+          )
+          WHERE b.owner_id = ? AND b.brand_id = ? AND b.id IN (${briefIds.map(() => "?").join(", ")})`,
+    values: [ownerId, brandId, ...briefIds] as QueryValue[],
+  };
+}
+
 const maintenanceTaskColumns = `id, brand_id AS "brandId", owner_id AS "ownerId",
   fact_version_id AS "factVersionId", status, reason, created_at AS "createdAt", updated_at AS "updatedAt"`;
 
@@ -649,6 +665,21 @@ export class ContentDao {
       for (const row of rows) {
         const parsed = briefVersionRow.parse(row);
         map.set(parsed.briefId, parsed);
+      }
+    }
+    return map;
+  }
+
+  async listBriefTitlesByIds(ownerId: string, brandId: string, briefIds: readonly string[]) {
+    const map = new Map<string, BriefTitleRow>();
+    const unique = [...new Set(briefIds)];
+    for (let offset = 0; offset < unique.length; offset += 100) {
+      const chunk = unique.slice(offset, offset + 100);
+      const spec = briefTitlesBatchQuery(ownerId, brandId, chunk);
+      const rows = await this.query(spec.sql, spec.values);
+      for (const row of rows) {
+        const parsed = briefTitleRow.parse(row);
+        map.set(parsed.id, parsed);
       }
     }
     return map;

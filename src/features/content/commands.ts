@@ -1163,8 +1163,19 @@ export async function readBatch(
   const batch = await dao.getBatchByIdForOwner(ownerId, batchId);
   if (!batch) return denied("NOT_FOUND");
   const units = await dao.listUnits(batch.id);
+  const titleRows = await dao.listBriefTitlesByIds(
+    ownerId,
+    batch.brandId,
+    units.map((unit) => unit.briefId),
+  );
+  const briefTitles: Record<string, string> = {};
+  for (const unit of units) {
+    if (!(unit.briefId in briefTitles)) {
+      briefTitles[unit.briefId] = briefDisplayTitle(unit.briefId, titleRows.get(unit.briefId) ?? null);
+    }
+  }
   const readOnlyReason = resolveReadOnlyReason(scope.role, brand.status);
-  return { batch, units, readOnly: readOnlyReason !== null, readOnlyReason };
+  return { batch, units, briefTitles, readOnly: readOnlyReason !== null, readOnlyReason };
 }
 
 function buildVersionImageOptions({

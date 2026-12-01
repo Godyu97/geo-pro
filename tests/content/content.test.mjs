@@ -31,6 +31,7 @@ import {
 import { draftContentFromBrief } from "../../src/features/content/fact-drafts.ts";
 import {
   ContentDao,
+  briefTitlesBatchQuery,
   clusterPublicationsQuery,
   latestBriefVersionsBatchQuery,
   ownedPageCitationsQuery,
@@ -346,6 +347,74 @@ for (const kind of ["sqlite", "postgresql"]) {
       (await readContentVersion(db, outsider, successSnapshots[0].contentVersionId)).error,
       "NOT_FOUND",
     );
+
+    const briefNoTitle = await saveBriefDraft(db, owner, {
+      action: "save-brief-draft",
+      brandId: brand,
+      operationId: randomUUID(),
+      questionCluster: "cluster-fallback",
+      fields: completeFields([factA], { titleCandidates: ["旧标题"], targetGap: "缺口回退标题" }),
+    }, clock);
+    assert.equal(briefNoTitle.error, undefined);
+    const confirmedNoTitle = await confirmBrief(db, owner, {
+      action: "confirm-brief",
+      brandId: brand,
+      briefId: briefNoTitle.briefId,
+      operationId: randomUUID(),
+    }, clock);
+    assert.equal(confirmedNoTitle.error, undefined);
+
+    const mixedBatch = await generateBatch(db, owner, {
+      action: "generate-batch",
+      brandId: brand,
+      operationId: randomUUID(),
+      briefIds: [brief1, briefNoTitle.briefId],
+      fixtures: { failBriefIds: [briefNoTitle.briefId] },
+    }, clock);
+    assert.equal(mixedBatch.error, undefined);
+
+    await saveBriefDraft(db, owner, {
+      action: "save-brief-draft",
+      brandId: brand,
+      briefId: brief1,
+      operationId: randomUUID(),
+      questionCluster: "cluster-1",
+      fields: completeFields([factA], { titleCandidates: ["批次单元最新标题"] }),
+    }, clock);
+    await saveBriefDraft(db, owner, {
+      action: "save-brief-draft",
+      brandId: brand,
+      briefId: briefNoTitle.briefId,
+      operationId: randomUUID(),
+      questionCluster: "cluster-fallback",
+      fields: completeFields([factA], { titleCandidates: ["  "], targetGap: "缺口回退标题" }),
+    }, clock);
+
+    const singleUnitTrace = traceQueries(db);
+    const singleView = await readBatch(singleUnitTrace.connection, owner, pausedBatch.batch.id);
+    assert.equal(singleView.error, undefined);
+    const mixedTrace = traceQueries(db);
+    const mixedView = await readBatch(mixedTrace.connection, owner, mixedBatch.batch.id);
+    assert.equal(mixedView.error, undefined);
+    assert.equal(mixedView.briefTitles[brief1], "批次单元最新标题");
+    assert.equal(mixedView.briefTitles[briefNoTitle.briefId], "缺口回退标题");
+    assert.equal(mixedTrace.queries.length, singleUnitTrace.queries.length);
+    assert.equal((await readBatch(db, outsider, mixedBatch.batch.id)).error, "NOT_FOUND");
+    assert.equal((await new ContentDao(db).listBriefTitlesByIds(outsider, brand, [brief1])).size, 0);
+
+    if (kind === "postgresql") {
+      await db.query("ANALYZE content_brief, content_brief_version");
+    }
+    const titleSpec = briefTitlesBatchQuery(owner, brand, [brief1, briefNoTitle.briefId]);
+    const titlePlan = JSON.stringify(
+      kind === "postgresql"
+        ? await db.transaction(async (tx) => {
+          await tx.query("SET LOCAL enable_seqscan = off");
+          return queryWithParameters(tx, `EXPLAIN (COSTS OFF) ${titleSpec.sql}`, titleSpec.values);
+        })
+        : await queryWithParameters(db, `EXPLAIN QUERY PLAN ${titleSpec.sql}`, titleSpec.values),
+    );
+    assert.match(titlePlan, /content_brief_pkey|content_brief_version_rev_uidx|sqlite_autoindex/);
   });
 
   test(`${kind}: a missing primary page requires a new Brief confirmation and blocks formal export of the old draft`, async (t) => {
