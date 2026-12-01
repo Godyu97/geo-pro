@@ -18,9 +18,11 @@ const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center";
 
 export async function MonitoringRegistration({
   brandId,
+  promptSetId,
   initialResult,
 }: {
   brandId?: string;
+  promptSetId?: string;
   initialResult?: RegistrationResult;
 }) {
   const session = await requireSession();
@@ -28,7 +30,7 @@ export async function MonitoringRegistration({
   const t = await getTranslator("monitoring");
   const messages = getMessages(locale).monitoring;
   const intake = brandIntakeOrigin(await headers());
-  const result = initialResult ?? await readRegistration(session.user.id, brandId);
+  const result = initialResult ?? await readRegistration(session.user.id, brandId, promptSetId);
   const canWrite = result.kind === "ready" ? result.role !== "read_only" : false;
   if (result.kind === "unavailable") {
     return (
@@ -91,7 +93,7 @@ export async function MonitoringRegistration({
           )}
           {result.kind === "ready" && result.sets.length > 0 && (
             <RegistrationForm
-              key={result.brand.id}
+              key={`${result.brand.id}:${result.selectedPromptSetId ?? ""}:${result.promptSetMismatch ? "mismatch" : "ok"}`}
               locale={locale}
               messages={messages}
               brandId={result.brand.id}
@@ -102,6 +104,8 @@ export async function MonitoringRegistration({
               recent={result.recent}
               emailVerified={hasVerifiedEmail(session.user)}
               canWrite={canWrite}
+              initialPromptSetId={result.selectedPromptSetId}
+              promptSetMismatch={result.promptSetMismatch}
             />
           )}
         </CardContent>

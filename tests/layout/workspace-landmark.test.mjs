@@ -766,3 +766,16 @@ test("empty overview start_monitoring action and run-page settings link propagat
   assert.match(runPage, /href=\{`\/dashboard\/settings\$\{brandQuery\}#monitoring-capabilities`\}/);
   assert.doesNotMatch(runPage, /href="\/dashboard\/settings#monitoring-capabilities"/);
 });
+
+test("prompt workspace run confirmation preserves selected frozen promptSetId and run registration guards mismatch", () => {
+  const promptPage = read("../../src/features/prompts/page.tsx");
+  const runPage = read("../../src/features/capabilities/run-page.tsx");
+  const registration = read("../../src/features/monitoring/registration.tsx");
+  const form = read("../../src/features/monitoring/registration-form.tsx");
+
+  assert.match(promptPage, /runConfirmParams\.set\("promptSetId", result\.selected\.id\)/);
+  assert.match(runPage, /readRegistration\(session\.user\.id, requested, requestedPromptSet\)/);
+  assert.match(registration, /initialPromptSetId=\{result\.selectedPromptSetId\}/);
+  assert.match(registration, /promptSetMismatch=\{result\.promptSetMismatch\}/);
+  assert.match(form, /promptSetMismatch/);
+});

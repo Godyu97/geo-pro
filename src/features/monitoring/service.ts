@@ -18,13 +18,15 @@ import {
   summarizePromptSet,
   summarizeSamplingGrant,
 } from "./readiness.ts";
+import { selectRegistrationPromptSet } from "./rules.ts";
 
-export async function readRegistration(actorId: string, brandId?: string) {
+export async function readRegistration(actorId: string, brandId?: string, promptSetId?: string) {
   try {
     const connection = getConnection();
     const brands = new BrandDao(connection);
     const requested = brandId === undefined ? null : brandIdSchema.safeParse(brandId);
     if (requested && !requested.success) return { kind: "not-found" as const };
+    const requestedPromptSet = promptSetId === undefined ? null : brandIdSchema.safeParse(promptSetId.trim());
     const scope = requested?.success
       ? await authorizeBrandActor(connection, actorId, requested.data, "read")
       : await workspaceBrand(connection, actorId, undefined, "read");
@@ -34,20 +36,27 @@ export async function readRegistration(actorId: string, brandId?: string) {
     if (selected.status === "archived") return { kind: "archived" as const };
     const brand = { id: selected.id, name: selected.fields.name };
     const quotas = new QuotaDao(connection);
+    const promptDao = new PromptDao(connection, brand.id);
     const [versions, capabilities, grant, ledger, recent] = await Promise.all([
-      new PromptDao(connection, brand.id).versions(),
+      promptDao.versions(),
       readUserCapabilities(),
       quotas.grant(brand.id, "sampling"),
       quotas.ledger(brand.id, "sampling"),
       new MonitoringDao(connection).recent(brand.id, 10),
     ]);
     if (!capabilities.items) return { kind: "unavailable" as const, traceId: capabilities.traceId };
+    const extraMatched = requestedPromptSet?.success && !versions.some((item) => item.id === requestedPromptSet.data)
+      ? await promptDao.version(requestedPromptSet.data)
+      : null;
+    const promptSelection = selectRegistrationPromptSet(versions, promptSetId, extraMatched);
     const time = new Date().toISOString();
     return {
       kind: "ready" as const,
       brand,
       role: scope.role,
-      sets: versions.map((item) => ({
+      selectedPromptSetId: promptSelection.selectedPromptSetId,
+      promptSetMismatch: promptSelection.promptSetMismatch,
+      sets: promptSelection.sets.map((item) => ({
         id: item.id,
         version: item.version,
         region: item.region,

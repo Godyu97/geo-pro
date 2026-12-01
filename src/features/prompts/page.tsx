@@ -135,6 +135,10 @@ export async function PromptSetsPage({ params, searchParams }: {
     </>
   );
 
+  const runConfirmParams = new URLSearchParams({ brandId: id });
+  if (result.selected) runConfirmParams.set("promptSetId", result.selected.id);
+  const runConfirmHref = `/dashboard/monitoring/new?${runConfirmParams.toString()}`;
+
   return (
     <div className="min-w-0 space-y-6">
       <header className="min-w-0 space-y-3">
@@ -163,7 +167,7 @@ export async function PromptSetsPage({ params, searchParams }: {
           <Link href="/dashboard/brands" prefetch={false} className={relatedLinkClass}>
             {messages.allBrands}
           </Link>
-          <Link href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(id)}`} prefetch={false} className={relatedLinkClass}>
+          <Link href={runConfirmHref} prefetch={false} className={relatedLinkClass}>
             {messages.openRunConfirm}
           </Link>
           <Link href={`/dashboard/monitoring/plans?brandId=${encodeURIComponent(id)}`} prefetch={false} className={relatedLinkClass}>

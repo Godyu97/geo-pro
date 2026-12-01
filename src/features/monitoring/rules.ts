@@ -48,3 +48,40 @@ export function previewTokenMatches(snapshot: PreviewSnapshot, token: string, se
 export function runFingerprint(snapshot: PreviewSnapshot) {
   return createHash("sha256").update(previewMaterial(snapshot)).digest("hex");
 }
+
+/** Resolves the preselected frozen prompt set for run registration and flags unverified explicit selections. */
+export function selectRegistrationPromptSet<T extends { id: string }>(
+  versions: readonly T[],
+  requestedPromptSetId: string | undefined,
+  extraMatched: T | null = null,
+): {
+  sets: T[];
+  selectedPromptSetId: string | null;
+  promptSetMismatch: boolean;
+} {
+  const hasExplicit = requestedPromptSetId !== undefined;
+  const sets = extraMatched && !versions.some((item) => item.id === extraMatched.id)
+    ? [extraMatched, ...versions]
+    : [...versions];
+  if (!hasExplicit) {
+    return {
+      sets,
+      selectedPromptSetId: sets[0]?.id ?? null,
+      promptSetMismatch: false,
+    };
+  }
+  const normalized = requestedPromptSetId.trim();
+  const matched = sets.find((item) => item.id === normalized) ?? null;
+  if (!matched) {
+    return {
+      sets,
+      selectedPromptSetId: null,
+      promptSetMismatch: true,
+    };
+  }
+  return {
+    sets,
+    selectedPromptSetId: matched.id,
+    promptSetMismatch: false,
+  };
+}

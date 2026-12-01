@@ -914,6 +914,8 @@
     "noPromptSet": "There is no frozen question set yet. Confirm questions and freeze a quick-test version first.",
     "openQuestions": "Review questions",
     "promptSet": "Frozen question set",
+    "selectPromptSetPlaceholder": "Select a frozen question set version",
+    "promptSetMismatch": "The specified frozen question set version could not be verified for this brand. Select a frozen question set before previewing.",
     "track": "Sampling track",
     "model_api": "Official API",
     "consumer_ui": "Consumer manual",

@@ -28,6 +28,7 @@ const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center ar
 
 export function RegistrationForm({
   locale, messages, brandId, brandName, sets, channels, grant, recent, emailVerified, canWrite = true,
+  initialPromptSetId, promptSetMismatch = false,
 }: {
   locale: Locale;
   messages: Copy;
@@ -39,10 +40,17 @@ export function RegistrationForm({
   recent: RecentRun[];
   emailVerified: boolean;
   canWrite?: boolean;
+  initialPromptSetId?: string | null;
+  promptSetMismatch?: boolean;
 }) {
   const t = createTranslator(locale, messages);
   const router = useRouter();
-  const [setId, setSetId] = useState(sets[0]?.id ?? "");
+  const resolvedInitialSetId = promptSetMismatch
+    ? ""
+    : (initialPromptSetId && sets.some((item) => item.id === initialPromptSetId)
+      ? initialPromptSetId
+      : (sets[0]?.id ?? ""));
+  const [setId, setSetId] = useState(resolvedInitialSetId);
   const [track, setTrack] = useState<"model_api" | "consumer_ui">("model_api");
   const [selected, setSelected] = useState<string[]>([]);
   const [repeats, setRepeats] = useState(1);
@@ -63,6 +71,10 @@ export function RegistrationForm({
   async function submit(action: "preview" | "accept") {
     if (pending) return;
     if (action === "accept" && !preview) return;
+    if (action === "preview" && !setId) {
+      setStatus(t("promptSetMismatch"));
+      return;
+    }
     if (action === "preview" && track === "model_api" && !/^\d+$/.test(upper.trim())) {
       setStatus(t("NO_TRUSTED_CEILING"));
       return;
@@ -119,9 +131,17 @@ export function RegistrationForm({
             {t("verifyEmail")}
           </p>
         )}
+        {promptSetMismatch && !setId && (
+          <p role="alert" className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-sm leading-6 [overflow-wrap:anywhere]">
+            {t("promptSetMismatch")}
+          </p>
+        )}
         <label className="block min-w-0 space-y-1.5 text-sm">
           <span className="font-medium">{t("promptSet")}</span>
           <select className={selectClass} value={setId} onChange={(event) => edit(() => setSetId(event.target.value))}>
+            {!setId && (
+              <option value="">{t("selectPromptSetPlaceholder")}</option>
+            )}
             {sets.map((item) => (
               <option key={item.id} value={item.id}>
                 {t("promptVersion", { version: item.version })} · {t("scope", { region: item.region, language: item.language })}

@@ -914,6 +914,8 @@
     "noPromptSet": "还没有冻结题集。请先确认题目并冻结快测版本。",
     "openQuestions": "去确认题目",
     "promptSet": "冻结题集",
+    "selectPromptSetPlaceholder": "请选择冻结题集版本",
+    "promptSetMismatch": "指定的冻结题集版本无法在当前品牌核对，请重新选择冻结题集后再预览。",
     "track": "采样轨道",
     "model_api": "官方 API",
     "consumer_ui": "消费者人工",
