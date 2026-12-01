@@ -55,6 +55,7 @@ import {
   verifyPublicationSchema,
 } from "./contracts";
 import { scanExpiredContentMaintenance, settleContentMaintenance } from "./maintenance";
+import { MAX_BATCH_BRIEFS, parseSelectedBatchBriefIds } from "./rules";
 
 export async function saveBriefAction(formData: FormData): Promise<void> {
   const session = await requireSession();
@@ -109,25 +110,37 @@ export async function confirmBriefAction(formData: FormData): Promise<void> {
 
 export async function generateBatchAction(formData: FormData): Promise<void> {
   const session = await requireSession();
-  const briefIds = String(formData.get("briefIds") ?? "")
-    .split(/[\s,]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .slice(0, 5);
+  const brandId = String(formData.get("brandId") ?? "");
+  const target = contentListPath(brandId, String(formData.get("filter") ?? ""));
+  const briefIds = parseSelectedBatchBriefIds(
+    formData.getAll("briefId").map((value) => String(value)),
+    String(formData.get("briefIds") ?? ""),
+  );
+  if (briefIds.length === 0) {
+    redirect(`${withSearch(target, { batchError: "BATCH_NONE_SELECTED" })}#generate-batch-heading`);
+  }
+  if (briefIds.length > MAX_BATCH_BRIEFS) {
+    redirect(`${withSearch(target, { batchError: "BATCH_TOO_MANY" })}#generate-batch-heading`);
+  }
   const failBriefIds = process.env.GEO_BRANDS_FIXTURE === "1"
-    ? String(formData.get("failBriefIds") ?? "").split(/[\s,]+/).map((item) => item.trim()).filter(Boolean).slice(0, 5)
+    ? splitIds(formData.get("failBriefIds")).slice(0, MAX_BATCH_BRIEFS)
     : [];
   const parsed = generateBatchSchema.safeParse({
     action: "generate-batch",
-    brandId: String(formData.get("brandId") ?? ""),
+    brandId,
     operationId: randomUUID(),
     briefIds,
     ...(failBriefIds.length ? { fixtures: { failBriefIds } } : {}),
   });
-  if (!parsed.success) return;
+  if (!parsed.success) {
+    redirect(`${withSearch(target, { batchError: "INVALID_INPUT" })}#generate-batch-heading`);
+  }
   const result = await generateBatch(getConnection(), session.user.id, parsed.data);
   revalidatePath("/dashboard/content");
-  if (!("error" in result) && result.batch) {
+  if ("error" in result) {
+    redirect(`${withSearch(target, { batchError: result.error })}#generate-batch-heading`);
+  }
+  if (result.batch) {
     revalidatePath(`/dashboard/content/batches/${result.batch.id}`);
     redirect(`/dashboard/content/batches/${result.batch.id}`);
   }

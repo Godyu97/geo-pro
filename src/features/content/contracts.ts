@@ -162,6 +162,24 @@ export function exportUiError(value: string | string[] | undefined): ExportUiErr
   return exportUiErrorCodes.find((item) => item === code);
 }
 
+const batchActionErrorCodes = [
+  "INVALID_INPUT",
+  "NOT_FOUND",
+  "EVIDENCE_REQUIRED",
+  "OPERATION_CONFLICT",
+  "SERVICE_UNAVAILABLE",
+  "SESSION_REQUIRED",
+  "FORBIDDEN",
+] as const satisfies readonly ContentError[];
+
+const batchUiErrorCodes = [...batchActionErrorCodes, "BATCH_NONE_SELECTED", "BATCH_TOO_MANY"] as const;
+export type BatchUiError = (typeof batchUiErrorCodes)[number];
+
+export function batchUiError(value: string | string[] | undefined): BatchUiError | undefined {
+  const code = Array.isArray(value) ? value[0] : value;
+  return batchUiErrorCodes.find((item) => item === code);
+}
+
 export const briefDraftFieldsSchema = z.strictObject({
   audience: z.string().max(500),
   targetGap: z.string().max(1000),

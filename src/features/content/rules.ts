@@ -518,3 +518,37 @@ export function buildClusterPlanViews(input: {
     };
   });
 }
+
+export const MAX_BATCH_BRIEFS = 5;
+
+/** Resolve a human-readable Brief title, falling back to target gap or brief ID. */
+export function briefDisplayTitle(
+  briefId: string,
+  version: { titleCandidatesJson: string; targetGap: string } | null,
+): string {
+  if (!version) return briefId;
+  try {
+    const parsed: unknown = JSON.parse(version.titleCandidatesJson);
+    const titles = Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+    return titles.find((item) => item.trim())?.trim() || version.targetGap.trim() || briefId;
+  } catch {
+    return version.targetGap.trim() || briefId;
+  }
+}
+
+/** Pick the default initial selection (one confirmed brief) for small-batch generation. */
+export function defaultSelectedBriefIds(briefIds: readonly string[]): string[] {
+  return briefIds.length > 0 ? [briefIds[0]] : [];
+}
+
+/** Parse unique brief IDs from checkbox values, with optional legacy text fallback. */
+export function parseSelectedBatchBriefIds(
+  checkboxValues: readonly string[],
+  fallbackText = "",
+): string[] {
+  const fromCheckboxes = [...new Set(checkboxValues.map((value) => value.trim()).filter(Boolean))];
+  if (fromCheckboxes.length > 0) return fromCheckboxes;
+  return [...new Set(fallbackText.split(/[\s,]+/).map((value) => value.trim()).filter(Boolean))];
+}

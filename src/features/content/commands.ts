@@ -86,6 +86,7 @@ import { saveStoredObject, type ObjectStorageClient } from "../stored-objects/co
 import { CONTENT_TYPES, MAX_STORED_OBJECT_BYTES, sanitizeObjectFileName } from "../stored-objects/contracts.ts";
 import { loadBrandObjectsByIds, markObjectFailed, type StoredObjectRow } from "../stored-objects/dao.ts";
 import {
+  briefDisplayTitle,
   buildClusterPlanViews,
   canCancel,
   canPause,
@@ -168,12 +169,6 @@ function versionFromFields(
     confirmedAt,
     createdAt,
   };
-}
-
-function briefDisplayTitle(briefId: string, version: BriefVersionRow | null) {
-  if (!version) return briefId;
-  const titles = JSON.parse(version.titleCandidatesJson) as string[];
-  return titles.find((item) => item.trim())?.trim() || version.targetGap.trim() || briefId;
 }
 
 async function ensureClusterPlan(

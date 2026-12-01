@@ -29,11 +29,14 @@ import {
   ownedPageCitationsQuery,
 } from "../../src/features/content/dao.ts";
 import {
+  briefDisplayTitle,
   buildClusterPlanViews,
   contentBriefGaps,
   coverageFromCluster,
+  defaultSelectedBriefIds,
   fillDraftFromTemplate,
   normalizePlanPageUrl,
+  parseSelectedBatchBriefIds,
 } from "../../src/features/content/rules.ts";
 import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
@@ -795,3 +798,25 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(archivedBatch.readOnlyReason, "archived");
   });
 }
+
+test("batch brief selection defaults to one brief, resolves titles, and preserves >5 rejection", () => {
+  assert.deepEqual(defaultSelectedBriefIds([]), []);
+  assert.deepEqual(defaultSelectedBriefIds(["b1", "b2", "b3"]), ["b1"]);
+
+  assert.equal(
+    briefDisplayTitle("b1", { titleCandidatesJson: '["  ", "主标题"]', targetGap: "缺口" }),
+    "主标题",
+  );
+  assert.equal(
+    briefDisplayTitle("b1", { titleCandidatesJson: "[]", targetGap: "目标缺口" }),
+    "目标缺口",
+  );
+  assert.equal(
+    briefDisplayTitle("b1", { titleCandidatesJson: "not-json", targetGap: "" }),
+    "b1",
+  );
+
+  assert.deepEqual(parseSelectedBatchBriefIds(["b2", "b2", " b3 "], "b1"), ["b2", "b3"]);
+  assert.deepEqual(parseSelectedBatchBriefIds([], "b1\nb2, b1"), ["b1", "b2"]);
+  assert.equal(parseSelectedBatchBriefIds(["b1", "b2", "b3", "b4", "b5", "b6"]).length, 6);
+});

@@ -78,6 +78,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-01，修复从 `/dashboard/brands/[id]/questions` 打开已冻结题集后点击「确认监测运行」进入 `/dashboard/monitoring/new` 时未保留选定冻结版本的问题：`PromptSetsPage` 在选中冻结版本时透传 `&promptSetId=...`，`readRegistration` 与 `RegistrationForm` 仅在同一品牌下匹配该冻结版本时预选该版本，无法在当前品牌核对的显式版本（含跨品牌、空值或非法值）提示重新选择且禁止用另一版提交范围预览。开发 Chrome 使用持久 `member` 从品牌 `674a4755` 打开第 1 版 `b9a70394` 并经「确认监测运行」进入登记页，刷新后无需重新选题直接范围预览返回 HTTP 200（第 1 版、3 题）；同时验证跨品牌/非法 `promptSetId` 阻断、手动重选恢复、`outsider` 隔离与英文告警文案（验收止于预览，未登记运行或发起采样）。见 [#231 从已选冻结题集进入监测确认时保留同一版本](https://github.com/Godyu97/geo-pro/issues/231)。
 
+2026-12-01，将 `/dashboard/content?brandId=...`「小批次生成」区域的确认 Brief 选择从预填最多 5 个 UUID 文本框改为按标题展示并勾选的 `BatchBriefPicker`（默认仅选中第 1 份，主动加选上限 5 份），并在 `generateBatchAction` 取消静默截断、补齐 0 份/超限/命令错误重定向提示，沿用现有写权限、已确认事实与额度校验。开发 Chrome 使用持久 `member` 打开品牌 `674a4755` 的内容列表，取消默认选中后仅按标题勾选 `cb7c7b49`（「如何确认品牌引用是否来自公开网页」）并生成模板稿，刷新批次详情 `0528e9d1` 回读恰好 1 个成功单元并打开关联待审稿件 `5ab62b87`（`draft`），同时核对 `read_only` 隐藏表单与中英文 375/768/1440 视口无溢出。见 [#232 从内容列表按标题选择一份 Brief 生成待审稿](https://github.com/Godyu97/geo-pro/issues/232)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

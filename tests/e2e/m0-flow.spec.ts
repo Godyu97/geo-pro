@@ -458,10 +458,17 @@ test("北岸设备 isolated M0 flow, i18n matrix and negative paths", async ({ p
       await expect(page.getByText("confirmed", { exact: true })).toBeVisible();
       await page.goto("/dashboard/content");
     }
-    const briefIds = (await page.getByRole("textbox", { name: "已确认 Brief ID（每行一个，1–5）", exact: true }).inputValue()).split(/\s+/).filter(Boolean);
+    const batchSection = page.locator("section").filter({ has: page.getByRole("heading", { name: "小批次生成", exact: true }) });
+    await expect(batchSection.getByRole("checkbox", { checked: true })).toHaveCount(1);
+    const briefIds: string[] = [];
+    for (const [, title] of briefs) {
+      const box = batchSection.getByRole("checkbox", { name: title, exact: true });
+      await box.check();
+      briefIds.push(await box.inputValue());
+    }
     expect(briefIds).toHaveLength(3);
-    await page.getByLabel("隔离失败的 Brief ID（可选，每行一个）", { exact: true }).fill(briefIds[2]);
-    await page.getByRole("button", { name: "生成草稿", exact: true }).click();
+    await batchSection.getByLabel("隔离失败的 Brief ID（可选，每行一个）", { exact: true }).fill(briefIds[2]);
+    await batchSection.getByRole("button", { name: "生成草稿", exact: true }).click();
     await expect(page).toHaveURL(/\/dashboard\/content\/batches\//);
     const units = page.locator("section").filter({ has: page.getByRole("heading", { name: "批次单元", exact: true }) });
     await expect(units.locator("li").filter({ hasText: "succeeded" })).toHaveCount(2);

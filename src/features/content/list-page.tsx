@@ -11,10 +11,11 @@ import { workspaceBrand } from "../team-access/brand-scope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { exportConfirmAction, exportPreflightAction, generateBatchAction, saveBriefAction } from "./actions";
+import { BatchBriefPicker } from "./batch-brief-picker";
 import { ImageExportBlockers } from "./image-export-blockers";
 import { listApprovedBriefFacts, listBriefs, listContentVersions, readExportJob, type ContentVersionFilter } from "./commands";
-import { exportUiError, type ContentGapCode, type ExportUiError } from "./contracts";
-import type { ClusterPlanView, PageEvidenceBasis } from "./rules";
+import { batchUiError, exportUiError, type ContentGapCode, type ExportUiError } from "./contracts";
+import { briefDisplayTitle, MAX_BATCH_BRIEFS, type ClusterPlanView, type PageEvidenceBasis } from "./rules";
 
 const emptyClass = "rounded-2xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground";
 const itemClass = "min-w-0 rounded-2xl border bg-card px-4 py-4 text-sm";
@@ -427,9 +428,18 @@ export default async function ContentListPage({
     { key: "deliverable", label: t("filterDeliverable") },
   ] as const;
 
-  const confirmedIds = listed.briefs
+  const confirmedBriefs = listed.briefs
     .filter((item) => item.brief.status === "confirmed")
-    .map((item) => item.brief.id);
+    .map((item) => ({
+      id: item.brief.id,
+      title: briefDisplayTitle(item.brief.id, item.version),
+      primaryPage: item.version?.primaryPage?.trim() || "—",
+    }));
+  const batchCountLabels = Array.from({ length: MAX_BATCH_BRIEFS + 1 }, (_, count) =>
+    t("batchSelectedCount", {
+      count: formatNumber(locale, count),
+      max: formatNumber(locale, MAX_BATCH_BRIEFS),
+    }));
   const fixtureSampling = Boolean(brandFixtureOrigin(await headers()));
   const mockLane = brandIntakeOrigin(await headers())?.mode === "mock";
   const related = relatedLinks(t, brandId);
@@ -437,6 +447,7 @@ export default async function ContentListPage({
   const prefillCluster = typeof params.cluster === "string" ? params.cluster : "";
   const prefillPrimaryPage = typeof params.primaryPage === "string" ? params.primaryPage : "";
   const prefillTaskId = typeof params.taskId === "string" ? params.taskId : "";
+  const batchError = batchUiError(params.batchError);
   const exportError = exportUiError(params.exportError);
   const exported = canEdit && operationId ? await readExportJob(connection, session.user.id, brandId, operationId) : null;
   const job: ExportJob | null = exported && !("error" in exported) ? exported : null;
@@ -569,7 +580,7 @@ export default async function ContentListPage({
                       prefetch={false}
                       className="break-words font-medium underline-offset-4 hover:underline"
                     >
-                      {version ? JSON.parse(version.titleCandidatesJson)[0] || brief.id : brief.id}
+                      {briefDisplayTitle(brief.id, version)}
                     </Link>
                     <p className="mt-2 break-all text-xs leading-5 text-muted-foreground">
                       {version?.primaryPage ?? "—"}
@@ -748,26 +759,27 @@ export default async function ContentListPage({
         </section>
       ) : null}
 
-      {canEdit && confirmedIds.length > 0 ? (
+      {canEdit && confirmedBriefs.length > 0 ? (
         <section className={panelClass} aria-labelledby="generate-batch-heading">
-          <h2 id="generate-batch-heading" className="text-lg font-semibold">{t("generateBatch")}</h2>
+          <h2 id="generate-batch-heading" className="scroll-mt-20 text-lg font-semibold">{t("generateBatch")}</h2>
           <form action={generateBatchAction} className="min-w-0 space-y-3">
             <input type="hidden" name="brandId" value={brandId} />
-            <label className="block min-w-0 text-sm break-words">
-              <span className="mb-1 block text-muted-foreground">{t("briefIds")}</span>
-              <textarea
-                name="briefIds"
-                rows={2}
-                defaultValue={confirmedIds.slice(0, 5).join("\n")}
-                className={areaClass}
-              />
-            </label>
+            {filter ? <input type="hidden" name="filter" value={filter} /> : null}
+            <BatchBriefPicker
+              key={brandId}
+              briefs={confirmedBriefs}
+              legend={t("selectConfirmedBriefs")}
+              countLabels={batchCountLabels}
+              limitReachedLabel={t("batchLimitReached")}
+              noneSelectedLabel={t("BATCH_NONE_SELECTED")}
+            />
             {fixtureSampling ? (
               <label className="block min-w-0 text-sm break-words">
                 <span className="mb-1 block text-muted-foreground">{t("fixtureFailBriefs")}</span>
                 <textarea name="failBriefIds" rows={2} className={areaClass} />
               </label>
             ) : null}
+            {batchError ? <p role="alert" className="break-words text-sm leading-6">{t(batchError)}</p> : null}
             <Button type="submit" className={actionClass}>{t("runGenerate")}</Button>
           </form>
         </section>
