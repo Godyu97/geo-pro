@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
+import { createOperationId } from "@/lib/operation-id";
 
 type Tri = "true" | "false" | "unknown";
 
@@ -115,7 +116,7 @@ export function AnalysisDraftPanel({
                   action: "apply",
                   draftId: draft.id,
                   expectedVersion: version,
-                  operationId: crypto.randomUUID(),
+                  operationId: createOperationId(),
                   ...values,
                 }, (payload) => {
                 setOpenDrafts((current) => current.filter((item) => item.id !== draft.id));

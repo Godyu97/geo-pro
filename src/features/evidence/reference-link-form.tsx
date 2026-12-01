@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { Messages } from "@/lib/i18n/server";
+import { createOperationId } from "@/lib/operation-id";
 
 type Origin = "search_candidate" | "analyst_found";
 
@@ -59,7 +60,7 @@ export function ReferenceLinkForm({
                 action: "append-reference",
                 brandId,
                 observationId,
-                operationId: crypto.randomUUID(),
+                operationId: createOperationId(),
                 rawUrl: url,
                 citationOrigin: origin,
               }),

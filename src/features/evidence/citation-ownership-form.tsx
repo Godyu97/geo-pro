@@ -5,6 +5,7 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import type { Messages } from "@/lib/i18n/server";
+import { createOperationId } from "@/lib/operation-id";
 import { ownershipStates, pageStatuses } from "./contracts";
 
 type Ownership = (typeof ownershipStates)[number];
@@ -30,7 +31,7 @@ export function CitationOwnershipForm({
   const router = useRouter();
   const [ownership, setOwnership] = useState<Ownership>(initialOwnership);
   const [pageStatus, setPageStatus] = useState<PageStatus>(initialPageStatus);
-  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const [operationId, setOperationId] = useState(() => createOperationId());
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [pending, start] = useTransition();
@@ -67,7 +68,7 @@ export function CitationOwnershipForm({
               return;
             }
             setSaved(true);
-            setOperationId(crypto.randomUUID());
+            setOperationId(createOperationId());
             router.refresh();
           } catch {
             setError(messages.SERVICE_UNAVAILABLE);
@@ -85,7 +86,7 @@ export function CitationOwnershipForm({
             disabled={pending}
             onChange={(event) => {
               setOwnership(event.target.value as Ownership);
-              setOperationId(crypto.randomUUID());
+              setOperationId(createOperationId());
               setSaved(false);
               setError(null);
             }}
@@ -104,7 +105,7 @@ export function CitationOwnershipForm({
             disabled={pending}
             onChange={(event) => {
               setPageStatus(event.target.value as PageStatus);
-              setOperationId(crypto.randomUUID());
+              setOperationId(createOperationId());
               setSaved(false);
               setError(null);
             }}

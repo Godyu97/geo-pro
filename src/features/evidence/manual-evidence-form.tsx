@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { Messages } from "@/lib/i18n/server";
+import { createOperationId } from "@/lib/operation-id";
 
 type Tri = "true" | "false" | "unknown";
 type Network = "on" | "off" | "unknown";
@@ -143,7 +144,7 @@ export function ManualEvidenceForm({
                 action: mode === "complete" ? "complete-manual" : "submit-manual",
                 ...(mode === "complete" ? { observationId } : {}),
                 brandId: context.brandId,
-                operationId: crypto.randomUUID(),
+                operationId: createOperationId(),
                 questionText,
                 answerText,
                 region: targetRegion,

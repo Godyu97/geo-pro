@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
+import { createOperationId } from "@/lib/operation-id";
 
 type OpenDraft = {
   id: string;
@@ -91,7 +92,7 @@ export function ActionDraftPanel({
             onClick={() => post({
               action: "draft-from-evidence",
               brandId,
-              operationId: crypto.randomUUID(),
+              operationId: createOperationId(),
               evidenceIds,
             }, (payload) => {
               const draft = readDraft(payload.draft);
@@ -121,7 +122,7 @@ export function ActionDraftPanel({
                   action: "confirm-action-draft",
                   brandId: draft.brandId,
                   draftId: draft.id,
-                  operationId: crypto.randomUUID(),
+                  operationId: createOperationId(),
                   ...values,
                 }, () => {
                   setOpenDrafts((current) => current.filter((item) => item.id !== draft.id));
@@ -131,7 +132,7 @@ export function ActionDraftPanel({
                   action: "dismiss-action-draft",
                   brandId: draft.brandId,
                   draftId: draft.id,
-                  operationId: crypto.randomUUID(),
+                  operationId: createOperationId(),
                 }, () => {
                   setOpenDrafts((current) => current.filter((item) => item.id !== draft.id));
                   setNotice(messages.draftDismissed);
