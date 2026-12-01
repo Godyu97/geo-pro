@@ -288,10 +288,12 @@ export async function BrandIndexPage({ searchParams }: { searchParams: Promise<Q
     const extraIds = accessible.filter((row) => row.brandId !== active?.id).map((row) => row.brandId);
     const extraScopes = extraIds.length > 0 ? await new TeamAccessDao(getConnection()).brandScopes(extraIds) : [];
     const roleByBrand = new Map(accessible.map((row) => [row.brandId, row.role]));
+    const delegatedByBrand = new Map(accessible.map((row) => [row.brandId, row.delegated]));
     const teamBrands = extraScopes.map((scope) => ({
       id: scope.brandId,
       name: scope.name,
       role: roleByBrand.get(scope.brandId) ?? "read_only",
+      delegated: delegatedByBrand.get(scope.brandId) ?? false,
     }));
     return { active, archive, frozen, teamBrands };
   });
@@ -351,7 +353,10 @@ export async function BrandIndexPage({ searchParams }: { searchParams: Promise<Q
               <li key={brand.id}>
                 <Link href={"/dashboard/brands/" + brand.id} prefetch={false} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-2xl border bg-card p-4 text-sm break-words wrap-anywhere underline-offset-4 outline-none hover:underline focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50">
                   <span>{brand.name}</span>
-                  <Badge variant="outline">{roleLabel(brand.role)}</Badge>
+                  <span className="flex flex-wrap items-center gap-2">
+                    {brand.delegated && <Badge variant="secondary">{t("delegatedAccess")}</Badge>}
+                    <Badge variant="outline">{roleLabel(brand.role)}</Badge>
+                  </span>
                 </Link>
               </li>
             ))}
@@ -596,6 +601,14 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="secondary"><Building2 aria-hidden="true" />{t("versionLabel", { version: formatNumber(locale, brand.version) })}</Badge>
             <Badge variant="outline">{t(brand.status)}</Badge>
+            {scope.delegated && (
+              <Badge variant="secondary">
+                {t("delegatedAccess")}
+                {scope.allowedActions && scope.allowedActions.length > 0
+                  ? ` · ${scope.allowedActions.map((act) => t(act === "write" ? "delegatedWrite" : act === "download" ? "delegatedDownload" : "delegatedRead")).join(" / ")}`
+                  : ""}
+              </Badge>
+            )}
           </div>
           {readiness.kind === "unavailable" ? <p role="alert" className="break-words text-sm leading-6">{t("readinessUnavailable")}</p> : null}
         </div>

@@ -2509,6 +2509,7 @@ CREATE TABLE "brand_delegation" (
 	"scope" text NOT NULL,
 	"created_at" text NOT NULL,
 	"expired_at" text,
+	"allowed_actions" text DEFAULT 'read' NOT NULL,
 	CONSTRAINT "brand_delegation_state_check" CHECK ("brand_delegation"."active" in (0, 1)
     and length("brand_delegation"."id") = 36
     and length("brand_delegation"."brand_id") = 36
@@ -2518,7 +2519,8 @@ CREATE TABLE "brand_delegation" (
     and length("brand_delegation"."scope") between 8 and 600
     and "brand_delegation"."scope" ~ '^[a-z0-9-]{8,64}(,[a-z0-9-]{8,64}){0,7}$'
     and (("brand_delegation"."active" = 1 and "brand_delegation"."expired_at" is null)
-      or ("brand_delegation"."active" = 0 and length("brand_delegation"."expired_at") between 20 and 40)))
+      or ("brand_delegation"."active" = 0 and length("brand_delegation"."expired_at") between 20 and 40))),
+	CONSTRAINT "brand_delegation_actions_check" CHECK ("brand_delegation"."allowed_actions" in ('read', 'read,download', 'read,write', 'read,write,download'))
 );
 
 CREATE TABLE "delegation_action" (
@@ -3384,6 +3386,7 @@ CREATE UNIQUE INDEX "agency_membership_pair_uidx" ON "agency_membership" USING b
 CREATE INDEX "agency_membership_user_idx" ON "agency_membership" USING btree ("user_id","organization_id") WHERE "agency_membership"."active" = 1;
 CREATE UNIQUE INDEX "brand_delegation_pair_uidx" ON "brand_delegation" USING btree ("organization_id","brand_id");
 CREATE INDEX "brand_delegation_org_idx" ON "brand_delegation" USING btree ("organization_id","brand_id");
+CREATE INDEX "brand_delegation_brand_idx" ON "brand_delegation" USING btree ("brand_id","organization_id") WHERE "brand_delegation"."active" = 1;
 CREATE INDEX "delegation_action_delegation_idx" ON "delegation_action" USING btree ("delegation_id","status");
 CREATE INDEX "service_order_owner_idx" ON "service_order" USING btree ("owner_id","created_at","id");
 CREATE INDEX "service_order_brand_idx" ON "service_order" USING btree ("brand_id","created_at","id");

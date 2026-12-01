@@ -267,7 +267,7 @@ export async function listImportedOriginals(db: DatabaseConnection, userId: stri
   const { viewer, owned, role } = access;
   const active = viewer === "member" || (owned.status === "active" && owned.frozenAt === null);
   const canImport = active && role !== null && brandDutyAllows(role, "write");
-  const canDownload = active && role !== null && brandDutyAllows(role, "download");
+  const canDownload = active && Boolean(await authorizeBrandActor(db, userId, parsed.data, "download", now.toISOString()));
   const files = viewer === "owner"
     ? await listSourceOriginals(db, userId, parsed.data, listLimit)
     : await listBrandSourceOriginals(db, parsed.data, listLimit);

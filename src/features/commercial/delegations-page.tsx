@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
+import { TeamAccessDao } from "../team-access/dao";
 import { listDelegationWorkspace } from "./commands.ts";
 import { DelegationsPanel } from "./delegations-panel";
 
@@ -20,8 +21,11 @@ export default async function DelegationsPage() {
   const t = await getTranslator("delegations");
   const now = new Date().toISOString();
   let workspace = null;
+  let groups: { id: string; name: string; kind: "personal" | "team" }[] = [];
   try {
     workspace = await listDelegationWorkspace(getConnection(), user.id, now);
+    const rawGroups = await new TeamAccessDao(getConnection()).userGroups(user.id);
+    groups = rawGroups.map((group) => ({ id: group.id, name: group.name, kind: group.kind }));
   } catch {
     console.error("delegations-page-unavailable");
   }
@@ -71,7 +75,7 @@ export default async function DelegationsPage() {
           </Button>
         </div>
       </header>
-      {workspace && <DelegationsPanel workspace={workspace} now={now} messages={getMessages(locale).delegations} />}
+      {workspace && <DelegationsPanel workspace={workspace} groups={groups} now={now} messages={getMessages(locale).delegations} />}
     </div>
   );
 }

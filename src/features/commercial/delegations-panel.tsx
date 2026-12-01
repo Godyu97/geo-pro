@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +14,14 @@ import { useLocale } from "@/lib/i18n/client";
 import { formatDateTime } from "@/lib/i18n/format";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
-import { delegationErrors, type DelegationError, type DelegationWorkspace, type ManagedDelegationView } from "./contracts.ts";
+import {
+  delegationErrors,
+  parseDelegationActions,
+  type DelegationActionScope,
+  type DelegationError,
+  type DelegationWorkspace,
+  type ManagedDelegationView,
+} from "./contracts.ts";
 
 type Copy = Messages["delegations"];
 type Translator = (key: keyof Copy) => string;
@@ -49,37 +57,76 @@ function actionStatus(payload: unknown) {
   return { status: action.status, grant: payload.reason === "grant" };
 }
 
-export function DelegationsPanel({ workspace, now, messages }: { workspace: DelegationWorkspace; now: string; messages: Copy }) {
+function actionLabel(scope: DelegationActionScope, t: Translator) {
+  if (scope === "write") return t("actionWrite");
+  if (scope === "download") return t("actionDownload");
+  return t("actionRead");
+}
+
+export function DelegationsPanel({ workspace, groups = [], now, messages }: {
+  workspace: DelegationWorkspace;
+  groups?: { id: string; name: string; kind: "personal" | "team" }[];
+  now: string;
+  messages: Copy;
+}) {
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
   return (
     <div className="min-w-0 space-y-6">
+      {groups.length > 0 && (
+        <section className={surfaceClass} aria-labelledby="delegation-groups-heading">
+          <h2 id="delegation-groups-heading" className="text-lg font-semibold">{t("yourGroups")}</h2>
+          <ul className="space-y-2 text-sm">
+            {groups.map((group) => (
+              <li key={group.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2">
+                <span className="font-medium wrap-anywhere">{group.name}</span>
+                <span className="break-all text-xs text-muted-foreground">{t("groupIdValue")}: {group.id}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {workspace.brands.length === 0 ? <p className={emptyClass}>{t("noBrands")}</p> : (
         <DelegationForm brands={workspace.brands} t={t} />
       )}
       <MembershipForm t={t} />
       <section className="space-y-3" aria-labelledby="delegation-portfolio-heading">
         <h2 id="delegation-portfolio-heading" tabIndex={-1} className={sectionHeadingClass}>{t("summary")}</h2>
-        {workspace.portfolio.length === 0 ? <p className={emptyClass}>{t("emptyPortfolio")}</p> : workspace.portfolio.map((row) => (
-          <article key={row.delegationId} aria-labelledby={`delegation-portfolio-${row.delegationId}`} className={surfaceClass}>
-            <h3 id={`delegation-portfolio-${row.delegationId}`} className="text-sm font-medium [overflow-wrap:anywhere]">{row.brandId}</h3>
-            <Badge variant={row.summary === "visible" ? "secondary" : "outline"}>{t(row.summary === "visible" ? "summaryVisible" : "summaryBlocked")}</Badge>
-            {row.summary === "visible" && row.evidenceIds.length > 0 ? (
-              <div className="space-y-1">
-                <h4 className="text-sm font-medium">{t("evidence")}</h4>
-                <ul className="list-disc space-y-1 pl-5 text-sm">
-                  {row.evidenceIds.map((id) => <li key={id} className="break-all">{id}</li>)}
-                </ul>
+        {workspace.portfolio.length === 0 ? <p className={emptyClass}>{t("emptyPortfolio")}</p> : workspace.portfolio.map((row) => {
+          const scopes = workspace.portfolioActions[row.delegationId] ?? ["read"];
+          return (
+            <article key={row.delegationId} aria-labelledby={`delegation-portfolio-${row.delegationId}`} className={surfaceClass}>
+              <h3 id={`delegation-portfolio-${row.delegationId}`} className="text-sm font-medium [overflow-wrap:anywhere]">{row.brandId}</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={row.summary === "visible" ? "secondary" : "outline"}>{t(row.summary === "visible" ? "summaryVisible" : "summaryBlocked")}</Badge>
+                {row.summary === "visible" && scopes.map((scope) => (
+                  <Badge key={scope} variant="outline">{actionLabel(scope, t)}</Badge>
+                ))}
               </div>
-            ) : <p className="text-sm text-muted-foreground">{t("noEvidence")}</p>}
-            <div className="space-y-2">
-              <h4 className="text-sm font-medium">{t("actions")}</h4>
-              {workspace.actions.filter((action) => action.delegationId === row.delegationId).map((action) => (
-                <ActionButton key={action.id} actionId={action.id} status={action.status} t={t} />
-              ))}
-            </div>
-          </article>
-        ))}
+              {row.summary === "visible" && (
+                <div>
+                  <Button asChild variant="outline" className={actionClass}>
+                    <Link href={`/dashboard/brands/${row.brandId}`} prefetch={false}>{t("openBrand")}</Link>
+                  </Button>
+                </div>
+              )}
+              {row.summary === "visible" && row.evidenceIds.length > 0 ? (
+                <div className="space-y-1">
+                  <h4 className="text-sm font-medium">{t("evidence")}</h4>
+                  <ul className="list-disc space-y-1 pl-5 text-sm">
+                    {row.evidenceIds.map((id) => <li key={id} className="break-all">{id}</li>)}
+                  </ul>
+                </div>
+              ) : <p className="text-sm text-muted-foreground">{t("noEvidence")}</p>}
+              <div className="space-y-2">
+                <h4 className="text-sm font-medium">{t("actions")}</h4>
+                {workspace.actions.filter((action) => action.delegationId === row.delegationId).map((action) => (
+                  <ActionButton key={action.id} actionId={action.id} status={action.status} t={t} />
+                ))}
+              </div>
+            </article>
+          );
+        })}
       </section>
       <section className="space-y-3" aria-labelledby="delegation-managed-heading">
         <h2 id="delegation-managed-heading" tabIndex={-1} className={sectionHeadingClass}>{t("managedTitle")}</h2>
@@ -165,6 +212,10 @@ function DelegationForm({ brands, t }: { brands: { id: string; name: string }[];
     setPending(true);
     setNotice(null);
     try {
+      const selectedActions: DelegationActionScope[] = ["read"];
+      for (const value of data.getAll("actions")) {
+        if (value === "write" || value === "download") selectedActions.push(value);
+      }
       const response = await fetch("/api/settings/delegations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -173,6 +224,7 @@ function DelegationForm({ brands, t }: { brands: { id: string; name: string }[];
           organizationId: String(data.get("organizationId") ?? "").trim(),
           expiresAt: String(data.get("expiresAt") ?? "").trim(),
           scope: String(data.get("scope") ?? "").trim(),
+          actions: selectedActions,
         }),
       });
       if (!response.ok) {
@@ -202,10 +254,11 @@ function DelegationForm({ brands, t }: { brands: { id: string; name: string }[];
           {brands.map((brand) => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
         </select>
       </label>
-      <label className="block space-y-1 text-sm" htmlFor="delegation-target-org">
-        <span>{t("organizationId")}</span>
-        <Input id="delegation-target-org" name="organizationId" required maxLength={36} autoComplete="off" />
-      </label>
+      <div className="space-y-1 text-sm">
+        <label htmlFor="delegation-target-org">{t("organizationId")}</label>
+        <Input id="delegation-target-org" name="organizationId" required maxLength={36} autoComplete="off" aria-describedby="delegation-org-hint" />
+        <p id="delegation-org-hint" className="text-muted-foreground">{t("organizationHint")}</p>
+      </div>
       <label className="block space-y-1 text-sm" htmlFor="delegation-expires">
         <span>{t("expiresAtUtc")}</span>
         <Input id="delegation-expires" name="expiresAt" required maxLength={40} autoComplete="off" placeholder="YYYY-MM-DDTHH:mm:ss.sssZ" />
@@ -215,6 +268,21 @@ function DelegationForm({ brands, t }: { brands: { id: string; name: string }[];
         <Input id="delegation-scope" name="scope" required maxLength={600} autoComplete="off" aria-describedby="delegation-scope-hint" />
         <p id="delegation-scope-hint" className="text-muted-foreground">{t("scopeHint")}</p>
       </div>
+      <fieldset className="space-y-2 text-sm">
+        <legend className="font-medium">{t("allowedActions")}</legend>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked disabled className="size-4" />
+          <span>{t("actionRead")}</span>
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" name="actions" value="write" className="size-4" />
+          <span>{t("actionWrite")}</span>
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" name="actions" value="download" className="size-4" />
+          <span>{t("actionDownload")}</span>
+        </label>
+      </fieldset>
       <Button type="submit" aria-disabled={pending} className={actionClass}>{pending ? t("saving") : t("registerDelegation")}</Button>
       <OperationNotice notice={notice} t={t} />
     </form>
@@ -316,10 +384,17 @@ function ManagedRow({ row, brandName, expiry, expired, t }: {
     }
   }
 
+  const allowedScopes = parseDelegationActions(row.allowedActions);
+
   return (
     <article aria-labelledby={titleId} className={surfaceClass}>
       <h3 id={titleId} ref={heading} tabIndex={-1} className={`${sectionHeadingClass} [overflow-wrap:anywhere]`}>{brandName}</h3>
-      <Badge variant={status === "statusActive" ? "secondary" : "outline"}>{t(status)}</Badge>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant={status === "statusActive" ? "secondary" : "outline"}>{t(status)}</Badge>
+        {allowedScopes.map((scope) => (
+          <Badge key={scope} variant="outline">{actionLabel(scope, t)}</Badge>
+        ))}
+      </div>
       <dl className="space-y-1 text-sm [overflow-wrap:anywhere]">
         <dt className="font-medium">{t("organizationId")}</dt>
         <dd>{row.organizationId}</dd>

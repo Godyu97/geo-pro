@@ -12,6 +12,7 @@ import {
   type TeamRole,
 } from "./contracts.ts";
 import { platformRoleSchema } from "./platform-role.ts";
+import { type BrandAccessAction } from "./rules.ts";
 
 const grantRow = z.object({
   id: brandIdSchema,
@@ -130,25 +131,60 @@ export function brandActorQuery(actorId: string, brandId: string) {
   };
 }
 
+export function delegatedBrandQuery(actorId: string, brandId: string, now: string) {
+  return {
+    sql: `SELECT d.allowed_actions AS "allowedActions"
+      FROM brand_delegation d
+      WHERE d.brand_id = ? AND d.active = 1 AND d.expires_at > ?
+        AND (
+          EXISTS (
+            SELECT 1 FROM team_group_member gm
+            WHERE gm.group_id = d.organization_id AND gm.user_id = ? AND gm.active = 1
+          )
+          OR EXISTS (
+            SELECT 1 FROM agency_membership am
+            WHERE am.organization_id = d.organization_id AND am.user_id = ? AND am.active = 1
+          )
+        )
+      LIMIT 20`,
+    values: [brandId, now, actorId, actorId] as QueryValue[],
+  };
+}
+
 export function accessibleBrandQuery(actorId: string, now: string) {
   return {
-    sql: `SELECT b.id AS "brandId", b.owner_id AS "ownerId", 'owner' AS "role"
+    sql: `SELECT b.id AS "brandId", b.owner_id AS "ownerId", 'owner' AS "role", 1 AS "canDownload", 0 AS "delegated"
       FROM brand b
       LEFT JOIN brand_group bg ON bg.brand_id = b.id
       WHERE b.owner_id = ? AND b.status = 'active' AND b.frozen_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM brand_member_grant g WHERE g.brand_id = b.id)
         AND (bg.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM team_group_member gm WHERE gm.group_id = bg.group_id AND gm.user_id = ? AND gm.active = 0))
       UNION ALL
-      SELECT b.id, b.owner_id, g.role
+      SELECT b.id, b.owner_id, g.role,
+        CASE WHEN g.role IN ('owner', 'member') THEN 1 ELSE 0 END,
+        0
       FROM brand_member_grant g
       JOIN brand b ON b.id = g.brand_id
       LEFT JOIN brand_group bg ON bg.brand_id = b.id
       WHERE g.user_id = ? AND g.active = 1 AND (g.expires_at IS NULL OR g.expires_at > ?)
         AND b.status = 'active' AND b.frozen_at IS NULL
         AND (bg.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM team_group_member gm WHERE gm.group_id = bg.group_id AND gm.user_id = g.user_id AND gm.active = 0))
-      ORDER BY 1
+      UNION ALL
+      SELECT b.id, b.owner_id,
+        CASE WHEN d.allowed_actions IN ('read,write', 'read,write,download') THEN 'member' ELSE 'read_only' END,
+        CASE WHEN d.allowed_actions IN ('read,download', 'read,write,download') THEN 1 ELSE 0 END,
+        1
+      FROM brand_delegation d
+      JOIN brand b ON b.id = d.brand_id
+      WHERE d.active = 1 AND d.expires_at > ?
+        AND b.status = 'active' AND b.frozen_at IS NULL
+        AND (
+          EXISTS (SELECT 1 FROM team_group_member gm WHERE gm.group_id = d.organization_id AND gm.user_id = ? AND gm.active = 1)
+          OR EXISTS (SELECT 1 FROM agency_membership am WHERE am.organization_id = d.organization_id AND am.user_id = ? AND am.active = 1)
+        )
+      ORDER BY 1, 5
       LIMIT ?`,
-    values: [actorId, actorId, actorId, now, teamListLimit] as QueryValue[],
+    values: [actorId, actorId, actorId, now, now, actorId, actorId, teamListLimit] as QueryValue[],
   };
 }
 
@@ -244,6 +280,7 @@ export class TeamAccessDao {
     await this.query("SELECT id FROM brand WHERE id = ? FOR SHARE", [brandId]);
     // Team revocation closes the brand grant before deactivating group membership.
     await this.query("SELECT id FROM brand_member_grant WHERE user_id = ? AND brand_id = ? FOR SHARE", [actorId, brandId]);
+    await this.query("SELECT id FROM brand_delegation WHERE brand_id = ? FOR SHARE", [brandId]);
   }
 
   async brandActor(actorId: string, brandId: string) {
@@ -272,14 +309,67 @@ export class TeamAccessDao {
     }).parse(row);
   }
 
+  async delegatedBrandAccess(actorId: string, brandId: string, now: string): Promise<Set<BrandAccessAction> | null> {
+    const query = delegatedBrandQuery(actorId, brandId, now);
+    const rows = await this.query(query.sql, query.values);
+    if (!rows.length) return null;
+    const parsed = z.array(z.object({
+      allowedActions: z.enum(["read", "read,download", "read,write", "read,write,download"]),
+    })).parse(rows);
+    const actions = new Set<BrandAccessAction>(["read"]);
+    for (const row of parsed) {
+      for (const part of row.allowedActions.split(",")) {
+        if (part === "write" || part === "download") actions.add(part);
+      }
+    }
+    return actions;
+  }
+
   async accessibleBrands(actorId: string, now: string) {
     const query = accessibleBrandQuery(actorId, now);
     const rows = await this.query(query.sql, query.values);
-    return z.array(z.object({
+    const parsed = z.array(z.object({
       brandId: brandIdSchema,
       ownerId: z.string().min(1).max(128),
       role: z.enum(teamRoles),
+      canDownload: z.coerce.number().int().min(0).max(1),
+      delegated: z.coerce.number().int().min(0).max(1),
     })).parse(rows);
+    const merged = new Map<string, { brandId: string; ownerId: string; role: TeamRole; canDownload: boolean; delegated: boolean }>();
+    for (const row of parsed) {
+      const current = merged.get(row.brandId);
+      const isDelegated = row.delegated === 1;
+      const canDownload = row.canDownload === 1 || row.role === "owner" || row.role === "member";
+      if (!current) {
+        merged.set(row.brandId, {
+          brandId: row.brandId,
+          ownerId: row.ownerId,
+          role: row.role,
+          canDownload,
+          delegated: isDelegated,
+        });
+        continue;
+      }
+      if (!current.delegated) continue;
+      if (!isDelegated) {
+        merged.set(row.brandId, {
+          brandId: row.brandId,
+          ownerId: row.ownerId,
+          role: row.role,
+          canDownload,
+          delegated: false,
+        });
+        continue;
+      }
+      merged.set(row.brandId, {
+        brandId: row.brandId,
+        ownerId: row.ownerId,
+        role: current.role === "member" || row.role === "member" ? "member" : "read_only",
+        canDownload: current.canDownload || canDownload,
+        delegated: true,
+      });
+    }
+    return [...merged.values()];
   }
 
   async validAccess(userId: string, now: string) {

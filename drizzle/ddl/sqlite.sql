@@ -2924,6 +2924,7 @@ CREATE TABLE `brand_delegation` (
 	`scope` text NOT NULL,
 	`created_at` text NOT NULL,
 	`expired_at` text,
+	`allowed_actions` text DEFAULT 'read' NOT NULL,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	CONSTRAINT "brand_delegation_state_check" CHECK("brand_delegation"."active" in (0, 1)
     and length("brand_delegation"."id") = 36
@@ -2938,11 +2939,13 @@ CREATE TABLE `brand_delegation` (
     and "brand_delegation"."scope" not like ',%'
     and "brand_delegation"."scope" not like '%,'
     and (("brand_delegation"."active" = 1 and "brand_delegation"."expired_at" is null)
-      or ("brand_delegation"."active" = 0 and length("brand_delegation"."expired_at") between 20 and 40)))
+      or ("brand_delegation"."active" = 0 and length("brand_delegation"."expired_at") between 20 and 40))),
+	CONSTRAINT "brand_delegation_actions_check" CHECK("brand_delegation"."allowed_actions" in ('read', 'read,download', 'read,write', 'read,write,download'))
 );
 
 CREATE UNIQUE INDEX `brand_delegation_pair_uidx` ON `brand_delegation` (`organization_id`,`brand_id`);
 CREATE INDEX `brand_delegation_org_idx` ON `brand_delegation` (`organization_id`,`brand_id`);
+CREATE INDEX `brand_delegation_brand_idx` ON `brand_delegation` (`brand_id`,`organization_id`) WHERE "brand_delegation"."active" = 1;
 CREATE TABLE `delegation_action` (
 	`id` text PRIMARY KEY NOT NULL,
 	`delegation_id` text NOT NULL,

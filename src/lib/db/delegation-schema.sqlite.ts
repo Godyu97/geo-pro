@@ -28,9 +28,11 @@ export const brandDelegation = sqliteTable("brand_delegation", {
   scope: text("scope").notNull(),
   createdAt: text("created_at").notNull(),
   expiredAt: text("expired_at"),
+  allowedActions: text("allowed_actions").notNull().default("read"),
 }, (table) => [
   uniqueIndex("brand_delegation_pair_uidx").on(table.organizationId, table.brandId),
   index("brand_delegation_org_idx").on(table.organizationId, table.brandId),
+  index("brand_delegation_brand_idx").on(table.brandId, table.organizationId).where(sql`${table.active} = 1`),
   check("brand_delegation_state_check", sql`${table.active} in (0, 1)
     and length(${table.id}) = 36
     and length(${table.brandId}) = 36
@@ -45,6 +47,7 @@ export const brandDelegation = sqliteTable("brand_delegation", {
     and ${table.scope} not like '%,'
     and ((${table.active} = 1 and ${table.expiredAt} is null)
       or (${table.active} = 0 and length(${table.expiredAt}) between 20 and 40))`),
+  check("brand_delegation_actions_check", sql`${table.allowedActions} in ('read', 'read,download', 'read,write', 'read,write,download')`),
 ]);
 
 export const delegationAction = sqliteTable("delegation_action", {

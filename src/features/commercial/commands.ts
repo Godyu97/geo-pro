@@ -3,13 +3,17 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { agencyAccess, portfolioRow } from "./delegation.ts";
-import type {
-  DelegationActionView,
-  DelegationWorkspace,
-  ManagedDelegationView,
-  PortfolioRowView,
-  RegisterDelegationInput,
-  RegisterMembershipInput,
+import {
+  normalizeDelegationActions,
+  parseDelegationActions,
+  type CanonicalDelegationActions,
+  type DelegationActionScope,
+  type DelegationActionView,
+  type DelegationWorkspace,
+  type ManagedDelegationView,
+  type PortfolioRowView,
+  type RegisterDelegationInput,
+  type RegisterMembershipInput,
 } from "./contracts.ts";
 import { DelegationDao, type DelegationAccess } from "./dao.ts";
 
@@ -65,9 +69,14 @@ export async function listDelegationWorkspace(db: QueryConnection, userId: strin
   const access = await dao.accessForUser(userId);
   const managed = await dao.managedForOwner(userId);
   const brands = await dao.ownedBrands(userId);
+  const portfolioActions: Record<string, DelegationActionScope[]> = {};
+  for (const delegation of access.delegations) {
+    portfolioActions[delegation.id] = parseDelegationActions(delegation.allowedActions);
+  }
   return {
     memberships: access.memberships,
     portfolio: portfolioFrom(access, now),
+    portfolioActions,
     actions: actionsFrom(access),
     managed: managed.map((row): ManagedDelegationView => ({
       id: row.delegationId,
@@ -75,6 +84,7 @@ export async function listDelegationWorkspace(db: QueryConnection, userId: strin
       organizationId: row.organizationId,
       active: row.delegationActive,
       expiresAt: row.expiresAt,
+      allowedActions: row.allowedActions,
     })),
     brands: brands.map((brand) => ({ id: brand.brandId, name: brand.name ?? brand.brandId })),
   };
@@ -137,17 +147,28 @@ export async function registerBrandDelegation(
 ): Promise<
   | { error: "INVALID_INPUT" | "NOT_FOUND" | "CONFLICT" }
   | {
-    delegation: { id: string; brandId: string; organizationId: string; active: 1; expiresAt: string };
+    delegation: {
+      id: string;
+      brandId: string;
+      organizationId: string;
+      active: 1;
+      expiresAt: string;
+      allowedActions: CanonicalDelegationActions;
+    };
     action: { id: string; status: "queued" };
   }
 > {
   if (input.expiresAt <= now) return { error: "INVALID_INPUT" as const };
+  const allowedActions = normalizeDelegationActions(input.actions);
   try {
     return await db.transaction(async (tx) => {
       const dao = new DelegationDao(tx);
       const brand = await dao.brandGate(input.brandId);
       if (!brand || brand.ownerId !== actorId || brand.status !== "active" || brand.frozenAt) {
         return { error: "NOT_FOUND" as const };
+      }
+      if (brand.groupId && brand.groupId === input.organizationId) {
+        return { error: "INVALID_INPUT" as const };
       }
       if (!await dao.organizationHasMember(input.organizationId)) return { error: "NOT_FOUND" as const };
       const id = randomUUID();
@@ -158,6 +179,7 @@ export async function registerBrandDelegation(
         organizationId: input.organizationId,
         expiresAt: input.expiresAt,
         scope: input.scope,
+        allowedActions,
         createdAt: now,
       });
       await dao.insertAction({ id: actionId, delegationId: id, createdAt: now });
@@ -168,6 +190,7 @@ export async function registerBrandDelegation(
           organizationId: input.organizationId,
           active: 1 as const,
           expiresAt: input.expiresAt,
+          allowedActions,
         },
         action: { id: actionId, status: "queued" as const },
       };

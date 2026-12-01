@@ -117,7 +117,7 @@ test("brand owners register and end scoped access, and agency members can see th
         await expect(main.getByText(copy.emptyManaged, { exact: true })).toBeVisible();
         await checkLayout(page, copy.startRegistration, width, `empty-owner-${locale}`);
         await visit(agencyPage, locale, width);
-        await expect(agencyPage.getByText(copy.noBrands, { exact: true })).toBeVisible();
+        await expect(agencyPage.getByRole("main").getByText(copy.noBrands, { exact: true })).toBeVisible();
         await expect(agencyPage.getByRole("form", { name: copy.delegationTitle, exact: true })).toHaveCount(0);
         await checkLayout(agencyPage, copy.startMembership, width, `empty-agency-${locale}`);
       }
@@ -304,6 +304,156 @@ test("brand owners register and end scoped access, and agency members can see th
       if (createdBrandId) {
         expect(await sql`select 1 from brand_version where brand_id = ${createdBrandId}`).toHaveLength(0);
         expect(await sql`select 1 from brand_delegation where brand_id = ${createdBrandId}`).toHaveLength(0);
+      }
+    } finally {
+      await sql.end();
+    }
+  }
+});
+
+test("delegated group member opens client brand with scoped actions and loses access after revocation", async ({ context, page, browser }) => {
+  test.setTimeout(180_000);
+  const databaseURL = process.env.DATABASE_URL;
+  if (!databaseURL || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(databaseURL).hostname)) {
+    throw new Error("Brand delegation browser tests require a loopback PostgreSQL database");
+  }
+  const sql = postgres(databaseURL, { max: 1 });
+  const agency = await browser.newContext({ baseURL: origin });
+  const secondOwner = await browser.newContext({ baseURL: origin });
+  const accounts: Awaited<ReturnType<typeof register>>[] = [];
+  const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+  const createdBrandIds: string[] = [];
+  try {
+    const owner = await register(context);
+    const agencyMember = await register(agency);
+    const ownerB = await register(secondOwner);
+    accounts.push(owner, agencyMember, ownerB);
+
+    const createBrand = async (ctx: BrowserContext, actorId: string, name: string) => {
+      const response = await ctx.request.post("/api/brands", {
+        headers,
+        data: {
+          action: "submit", actorId, operationId: randomUUID(), target: null, expectedDraft: null,
+          acceptedPolicyVersion: publishedRetentionVersion(),
+          fields: {
+            name, description: "Synthetic brand for group delegation flow.",
+            website: "https://group-delegation.example.com", aliases: [], region: "CN", language: "zh-CN", competitors: [], questions: [],
+          },
+        },
+      });
+      expect(response.status()).toBe(200);
+      const id = (await response.json()).id as string;
+      createdBrandIds.push(id);
+      return id;
+    };
+
+    const clientBrandName = `DelegatedClient-${randomUUID().slice(0, 8)}`;
+    const hiddenBrandName = `HiddenOther-${randomUUID().slice(0, 8)}`;
+    const brandA = await createBrand(context, owner.userId, clientBrandName);
+    const brandB = await createBrand(secondOwner, ownerB.userId, hiddenBrandName);
+
+    const [agencyGroup] = await sql`
+      select g.id from team_group g
+      join team_group_member gm on gm.group_id = g.id
+      where gm.user_id = ${agencyMember.userId} and gm.active = 1
+      limit 1`;
+    expect(agencyGroup?.id).toMatch(/^[0-9a-f-]{36}$/);
+    const targetGroupId = agencyGroup.id as string;
+
+    // Seed an inline report snapshot on brandA to exercise scoped download before and after revocation.
+    const retestId = randomUUID();
+    const snapshotId = randomUUID();
+    const nowIso = new Date().toISOString();
+    const jsonBytes = JSON.stringify({ ok: true });
+    const htmlBytes = "<html><body>ok</body></html>";
+    await sql`
+      insert into report_retest (
+        id, brand_id, owner_id, kind, status, intent, track, timezone,
+        entity_version, operation_id, created_at, updated_at
+      ) values (
+        ${retestId}, ${brandA}, ${owner.userId}, ${"diagnostic"}, ${"completed"}, ${"diagnostic"}, ${"model_api"}, ${"Asia/Shanghai"},
+        ${1}, ${randomUUID()}, ${nowIso}, ${nowIso}
+      )`;
+    await sql`
+      insert into report_snapshot (
+        id, brand_id, owner_id, retest_id, status, grade, intent, loop_completed,
+        entity_version, timezone, locale, source_missing,
+        json_bytes, html_bytes, json_sha256, html_sha256, operation_id, created_at
+      ) values (
+        ${snapshotId}, ${brandA}, ${owner.userId}, ${retestId}, ${"created"}, ${"incomparable"}, ${"diagnostic"}, ${0},
+        ${1}, ${"Asia/Shanghai"}, ${"zh-CN"}, ${0},
+        ${jsonBytes}, ${htmlBytes}, ${"0".repeat(64)}, ${"1".repeat(64)}, ${randomUUID()}, ${nowIso}
+      )`;
+
+    // Owner delegates brandA to agency's group with read + download (no write) via the UI.
+    await visit(page, "zh-CN", 1440);
+    const form = page.getByRole("main").getByRole("form", { name: zh.delegationTitle, exact: true });
+    await form.getByRole("textbox", { name: zh.organizationId, exact: true }).fill(targetGroupId);
+    await form.getByRole("textbox", { name: zh.expiresAtUtc, exact: true }).fill(expiresAt);
+    await form.getByRole("textbox", { name: zh.scope, exact: true }).fill(evidenceId);
+    await form.getByRole("checkbox", { name: zh.actionDownload, exact: true }).check();
+    await form.getByRole("button", { name: zh.registerDelegation, exact: true }).click();
+    await expect(form.getByRole("status")).toHaveText(zh.saved);
+
+    // Agency member visits /dashboard/settings/delegations, sees openBrand link, enters /dashboard/brands/[brandA].
+    const agencyPage = await agency.newPage();
+    await visit(agencyPage, "zh-CN", 1440);
+    const portfolio = agencyPage.getByRole("article", { name: brandA, exact: true });
+    await expect(portfolio.getByText(zh.actionDownload, { exact: true })).toBeVisible();
+    await portfolio.getByRole("link", { name: zh.openBrand, exact: true }).click();
+    await expect(agencyPage).toHaveURL(`${origin}/dashboard/brands/${brandA}`);
+    await expect(agencyPage.getByRole("heading", { level: 1, name: clientBrandName, exact: true })).toBeVisible();
+    await expect(agencyPage.getByText(zhCN.brands.delegatedAccess, { exact: false })).toBeVisible();
+
+    // Agency member sees brandA in /dashboard/brands, never sees brandB, can read & download brandA, cannot write.
+    await agencyPage.goto("/dashboard/brands");
+    await expect(agencyPage.getByRole("link", { name: new RegExp(clientBrandName) })).toBeVisible();
+    await expect(agencyPage.getByRole("main")).not.toContainText(hiddenBrandName);
+
+    expect((await agency.request.get(`/api/brands?id=${brandA}`, { headers })).status()).toBe(200);
+    expect((await agency.request.get(`/api/brands?id=${brandB}`, { headers })).status()).toBe(404);
+    expect((await agency.request.get(`/api/reports/snapshots/${snapshotId}?format=json`, { headers })).status()).toBe(200);
+    expect((await agency.request.post("/api/commercial/deliveries", { headers, data: { brandId: brandA, title: "Denied write test" } })).status()).toBe(403);
+    await agencyPage.goto(`/dashboard/brands/${brandB}`);
+    await expect(agencyPage.getByRole("heading", { name: zhCN.common.notFoundTitle, exact: true })).toBeVisible();
+    await expect(agencyPage.getByRole("main")).not.toContainText(hiddenBrandName);
+
+    // Owner revokes delegation.
+    await visit(page, "zh-CN", 1440);
+    const ownerCard = page.getByRole("main").getByRole("article", { name: clientBrandName, exact: true });
+    await ownerCard.getByRole("button", { name: zh.expire, exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: zh.expire, exact: true });
+    await dialog.getByRole("button", { name: zh.confirmExpiry, exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(ownerCard.getByText(zh.statusEnded, { exact: true })).toBeVisible();
+
+    // After revocation, re-visiting brandA, downloading snapshot, and executing queued action are all denied.
+    await agencyPage.goto(`/dashboard/brands/${brandA}`);
+    await expect(agencyPage.getByRole("heading", { name: zhCN.common.notFoundTitle, exact: true })).toBeVisible();
+    await expect(agencyPage.getByRole("main")).not.toContainText(clientBrandName);
+    await agencyPage.goto("/dashboard/brands");
+    await expect(agencyPage.getByRole("main")).not.toContainText(clientBrandName);
+    expect((await agency.request.get(`/api/brands?id=${brandA}`, { headers })).status()).toBe(404);
+    expect((await agency.request.get(`/api/reports/snapshots/${snapshotId}?format=json`, { headers })).status()).toBe(404);
+
+    const [actionRow] = await sql`
+      select a.id from delegation_action a
+      join brand_delegation d on d.id = a.delegation_id
+      where d.brand_id = ${brandA} and d.organization_id = ${targetGroupId}`;
+    const actionResp = await agency.request.post(`${api}/actions/${actionRow.id}/execute`, { headers, data: {} });
+    expect(actionResp.status()).toBe(200);
+    expect(await actionResp.json()).toMatchObject({ reason: "grant", action: { status: "stopped" } });
+  } finally {
+    await agency.close();
+    await secondOwner.close();
+    try {
+      for (const account of accounts) {
+        execFileSync(process.execPath, [
+          "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "cleanup", JSON.stringify(account),
+        ], { stdio: "inherit" });
+      }
+      for (const id of createdBrandIds) {
+        expect(await sql`select 1 from brand_delegation where brand_id = ${id}`).toHaveLength(0);
       }
     } finally {
       await sql.end();

@@ -10,6 +10,8 @@ export type BrandScope = {
   ownerId: string;
   brandId: string;
   role: TeamRole;
+  delegated?: boolean;
+  allowedActions?: readonly BrandAccessAction[];
 };
 
 export type BrandReadScope = {
@@ -17,6 +19,8 @@ export type BrandReadScope = {
   brandId: string;
   role: TeamRole | null;
   isPlatformAdmin: boolean;
+  delegated?: boolean;
+  allowedActions?: readonly BrandAccessAction[];
 };
 
 function expired(expiresAt: string | null, now: string) {
@@ -35,6 +39,10 @@ function resolveBrandRole(
   return null;
 }
 
+function delegatedRole(actions: ReadonlySet<BrandAccessAction>): TeamRole {
+  return actions.has("write") ? "member" : "read_only";
+}
+
 export async function authorizeBrandActor(
   db: QueryConnection,
   actorId: string,
@@ -42,13 +50,26 @@ export async function authorizeBrandActor(
   action: BrandAccessAction,
   now = new Date().toISOString(),
 ): Promise<BrandScope | null> {
-  const row = await new TeamAccessDao(db).brandActor(actorId, brandId);
+  const dao = new TeamAccessDao(db);
+  const row = await dao.brandActor(actorId, brandId);
   if (!row || row.frozenAt) return null;
   const role = resolveBrandRole(row, actorId, now);
-  if (!role || !brandDutyAllows(role, action)) return null;
-  if (action !== "read" && row.status !== "active") return null;
-  if (role !== "owner" && row.status !== "active") return null;
-  return { ownerId: row.ownerId, brandId, role };
+  if (role) {
+    if (!brandDutyAllows(role, action)) return null;
+    if (action !== "read" && row.status !== "active") return null;
+    if (role !== "owner" && row.status !== "active") return null;
+    return { ownerId: row.ownerId, brandId, role };
+  }
+  if (row.status !== "active") return null;
+  const actions = await dao.delegatedBrandAccess(actorId, brandId, now);
+  if (!actions || !actions.has(action)) return null;
+  return {
+    ownerId: row.ownerId,
+    brandId,
+    role: delegatedRole(actions),
+    delegated: true,
+    allowedActions: [...actions],
+  };
 }
 
 export async function authorizeBrandOwner(
@@ -77,10 +98,16 @@ export async function workspaceBrand(
     return authorizeBrandActor(db, actorId, requested.trim(), action, now);
   }
   const rows = await new TeamAccessDao(db).accessibleBrands(actorId, now);
-  const allowed = rows.filter((row) => brandDutyAllows(row.role, action));
-  const own = allowed.find((row) => row.ownerId === actorId && row.role === "owner");
-  const chosen = own ?? allowed[0];
-  return chosen ? { ownerId: chosen.ownerId, brandId: chosen.brandId, role: chosen.role } : null;
+  const allowed = rows.filter((row) => brandDutyAllows(row.role, action) || (action === "download" && row.canDownload));
+  const own = allowed.find((row) => !row.delegated && row.ownerId === actorId && row.role === "owner");
+  const internal = allowed.find((row) => !row.delegated);
+  const chosen = own ?? internal ?? allowed[0];
+  return chosen ? {
+    ownerId: chosen.ownerId,
+    brandId: chosen.brandId,
+    role: chosen.role,
+    ...(chosen.delegated ? { delegated: true } : {}),
+  } : null;
 }
 
 export async function authorizeBrandViewer(
@@ -89,11 +116,25 @@ export async function authorizeBrandViewer(
   brandId: string,
   now = new Date().toISOString(),
 ): Promise<BrandReadScope | null> {
-  const row = await new TeamAccessDao(db).brandActor(actorId, brandId);
+  const dao = new TeamAccessDao(db);
+  const row = await dao.brandActor(actorId, brandId);
   if (!row || row.frozenAt) return null;
   const role = resolveBrandRole(row, actorId, now);
   if (role && brandDutyAllows(role, "read") && (role === "owner" || row.status === "active")) {
     return { ownerId: row.ownerId, brandId, role, isPlatformAdmin: false };
+  }
+  if (row.status === "active") {
+    const actions = await dao.delegatedBrandAccess(actorId, brandId, now);
+    if (actions && actions.has("read")) {
+      return {
+        ownerId: row.ownerId,
+        brandId,
+        role: delegatedRole(actions),
+        isPlatformAdmin: false,
+        delegated: true,
+        allowedActions: [...actions],
+      };
+    }
   }
   if (row.platformRole === "admin") {
     return { ownerId: row.ownerId, brandId, role: null, isPlatformAdmin: true };

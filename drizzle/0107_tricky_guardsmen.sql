@@ -1,0 +1,3 @@
+ALTER TABLE "brand_delegation" ADD COLUMN "allowed_actions" text DEFAULT 'read' NOT NULL;--> statement-breakpoint
+CREATE INDEX "brand_delegation_brand_idx" ON "brand_delegation" USING btree ("brand_id","organization_id") WHERE "brand_delegation"."active" = 1;--> statement-breakpoint
+ALTER TABLE "brand_delegation" ADD CONSTRAINT "brand_delegation_actions_check" CHECK ("brand_delegation"."allowed_actions" in ('read', 'read,download', 'read,write', 'read,write,download'));

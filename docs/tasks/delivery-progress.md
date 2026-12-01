@@ -96,6 +96,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-02，补齐内容稿件编辑/提审实际操作者追踪（`content_version.author_id`、`submitted_by`，PG `0106` / SQLite `0105`），将 `/dashboard/content/versions/[versionId]`、`/dashboard/content/publications/[publicationId]` 及其命令/接口接入品牌动作与双人审核授权（单人按写权限开放审核与回填，双人按提交/作者主体与 `contentApprover` 职责分离校验；`read_only` 隐藏截图下载并拒绝写请求，组外/撤销成员返回 404），并在详情页展示最近编辑人、提交审核人、审批操作者、发布回填人与核验操作者。开发环境已用持久 `member`、`reviewer`、`readonly`、`outsider` 与 `admin` 在单人品牌 `674a4755` 与双人品牌 `16234aa9` 实测全部读写与隔离路径。见 [#179 组内成员完成编辑、审核和发布核验](M1-179-member-content-workflow.md)。
 
+2026-12-02，为 `brand_delegation` 增加动作范围 `allowed_actions` 与品牌活跃索引（PG `0107` / SQLite `0106`），并将有效未过期委托（含 `team_group_member` 与既有 `agency_membership`）接入统一品牌鉴权（`TeamAccessDao`、`authorizeBrandActor`、`authorizeBrandViewer`、`workspaceBrand`）及 `/dashboard/settings/delegations`、`/dashboard/brands`、`/dashboard/brands/[id]` 界面。受托 group 成员可按指定动作进入客户品牌、回读授权数据并下载获准快照/原件，外部委托绝不授予 `owner` 管理权且不暴露未委托品牌；撤销、自然到期或移出受托 group 后，页面重访、下载及排队动作立即被拒绝。开发环境已在 `http://fedora.local:3000` 用持久 `owner` 与 `outsider` 完成委托登记、跨组进入、下载、写拒绝、未委托品牌隔离及撤销后全面停权实测。见 [#182 受托团队进入客户品牌，撤销委托后停止访问](M2-182-delegation-brand-access.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

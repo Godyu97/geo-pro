@@ -3,6 +3,28 @@ import { brandIdSchema } from "../brands/contracts.ts";
 
 export const delegationListLimit = 200;
 export const delegationActionStatuses = ["queued", "stopped"] as const;
+export const delegationActionScopes = ["read", "write", "download"] as const;
+export const canonicalDelegationActions = ["read", "read,download", "read,write", "read,write,download"] as const;
+export type DelegationActionScope = (typeof delegationActionScopes)[number];
+export type CanonicalDelegationActions = (typeof canonicalDelegationActions)[number];
+
+export function normalizeDelegationActions(actions?: readonly DelegationActionScope[]): CanonicalDelegationActions {
+  const set = new Set<DelegationActionScope>(actions ?? []);
+  const hasWrite = set.has("write");
+  const hasDownload = set.has("download");
+  if (hasWrite && hasDownload) return "read,write,download";
+  if (hasWrite) return "read,write";
+  if (hasDownload) return "read,download";
+  return "read";
+}
+
+export function parseDelegationActions(value: string): DelegationActionScope[] {
+  const parts = value.split(",");
+  const result: DelegationActionScope[] = ["read"];
+  if (parts.includes("write")) result.push("write");
+  if (parts.includes("download")) result.push("download");
+  return result;
+}
 
 const evidenceIdSchema = z.string().regex(/^[a-z0-9-]{8,64}$/);
 
@@ -23,6 +45,7 @@ export const registerDelegationSchema = z.strictObject({
   organizationId: brandIdSchema,
   expiresAt: expiresAtSchema,
   scope: delegationScopeSchema,
+  actions: z.array(z.enum(delegationActionScopes)).min(1).max(3).optional(),
 });
 
 export const expireDelegationSchema = z.strictObject({});
@@ -61,11 +84,13 @@ export type ManagedDelegationView = {
   organizationId: string;
   active: 0 | 1;
   expiresAt: string;
+  allowedActions: CanonicalDelegationActions;
 };
 
 export type DelegationWorkspace = {
   memberships: { organizationId: string }[];
   portfolio: PortfolioRowView[];
+  portfolioActions: Record<string, DelegationActionScope[]>;
   actions: DelegationActionView[];
   managed: ManagedDelegationView[];
   brands: { id: string; name: string }[];

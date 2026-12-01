@@ -12,6 +12,14 @@ import {
   registerBrandDelegation,
 } from "../../src/features/commercial/commands.ts";
 import { delegationAccessQuery } from "../../src/features/commercial/dao.ts";
+import {
+  authorizeBrandActor,
+  authorizeBrandOwner,
+  authorizeBrandViewer,
+  workspaceBrand,
+} from "../../src/features/team-access/brand-scope.ts";
+import { delegatedBrandQuery, TeamAccessDao } from "../../src/features/team-access/dao.ts";
+import { ensureGroupMembership, ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
@@ -266,10 +274,154 @@ for (const kind of ["sqlite", "postgresql"]) {
       const defined = JSON.stringify(await structure(db));
       assert.match(defined, /agency_membership_user_idx/);
       assert.match(defined, /brand_delegation_org_idx/);
+      assert.match(defined, /brand_delegation_brand_idx/);
       assert.match(defined, /delegation_action_delegation_idx/);
     } finally {
       await fixture.cleanup();
       await ddl.cleanup();
+    }
+  });
+
+  test(`${kind}: group delegation opens scoped brand actions and revocation stops access and downloads`, async () => {
+    const fixture = await testDatabase(kind);
+    try {
+      const db = fixture.connection;
+      const clientOwner = randomUUID();
+      const clientOwnerB = randomUUID();
+      const agencyUser = randomUUID();
+      const otherUser = randomUUID();
+      const brandA = randomUUID();
+      const brandB = randomUUID();
+      await addUser(db, clientOwner);
+      await addUser(db, clientOwnerB);
+      await addUser(db, agencyUser);
+      await addUser(db, otherUser);
+      const clientGroup = await ensurePersonalGroup(db, clientOwner, "Client Group", time);
+      await ensureGroupMembership(db, clientGroup, clientOwnerB, time);
+      const agencyGroup = await ensurePersonalGroup(db, agencyUser, "Agency Group", time);
+      await ensurePersonalGroup(db, otherUser, "Other Group", time);
+      await addBrand(db, clientOwner, brandA, nameA);
+      await addBrand(db, clientOwnerB, brandB, nameB);
+      await queryWithParameters(
+        db,
+        `INSERT INTO brand_group (brand_id, group_id, created_at) VALUES (?, ?, ?)`,
+        [brandA, clientGroup, time],
+      );
+      await queryWithParameters(
+        db,
+        `INSERT INTO brand_group (brand_id, group_id, created_at) VALUES (?, ?, ?)`,
+        [brandB, clientGroup, time],
+      );
+
+      // Cannot externally delegate a brand to its own group.
+      const ownGroupAttempt = await registerBrandDelegation(db, clientOwner, {
+        brandId: brandA,
+        organizationId: clientGroup,
+        expiresAt: later,
+        scope: evidenceA,
+        actions: ["read"],
+      }, time);
+      assert.equal(ownGroupAttempt.error, "INVALID_INPUT");
+
+      // Delegate brandA to agencyGroup with read + download only (no write).
+      const created = await registerBrandDelegation(db, clientOwner, {
+        brandId: brandA,
+        organizationId: agencyGroup,
+        expiresAt: later,
+        scope: evidenceA,
+        actions: ["read", "download"],
+      }, time);
+      assert.equal(created.delegation.active, 1);
+      assert.equal(created.delegation.allowedActions, "read,download");
+
+      // Delegated group member can read and download brandA, cannot write or own, and cannot see brandB.
+      const viewerA = await authorizeBrandViewer(db, agencyUser, brandA, time);
+      assert.deepEqual(viewerA, {
+        ownerId: clientOwner,
+        brandId: brandA,
+        role: "read_only",
+        isPlatformAdmin: false,
+        delegated: true,
+        allowedActions: ["read", "download"],
+      });
+      assert.equal((await authorizeBrandActor(db, agencyUser, brandA, "read", time))?.delegated, true);
+      assert.equal((await authorizeBrandActor(db, agencyUser, brandA, "download", time))?.delegated, true);
+      assert.equal(await authorizeBrandActor(db, agencyUser, brandA, "write", time), null);
+      assert.equal(await authorizeBrandOwner(db, agencyUser, brandA, undefined, time), null);
+      assert.equal(await authorizeBrandViewer(db, agencyUser, brandB, time), null);
+      assert.equal(await authorizeBrandActor(db, agencyUser, brandB, "read", time), null);
+
+      const listed = await new TeamAccessDao(db).accessibleBrands(agencyUser, time);
+      assert.deepEqual(listed, [{
+        brandId: brandA,
+        ownerId: clientOwner,
+        role: "read_only",
+        canDownload: true,
+        delegated: true,
+      }]);
+      assert.equal((await workspaceBrand(db, agencyUser, undefined, "download", time))?.brandId, brandA);
+      assert.equal(await workspaceBrand(db, agencyUser, undefined, "write", time), null);
+
+      // Other group member remains completely isolated.
+      assert.equal(await authorizeBrandViewer(db, otherUser, brandA, time), null);
+      assert.equal(await authorizeBrandViewer(db, otherUser, brandB, time), null);
+
+      // Workspace shows portfolio link & allowed actions for agencyUser without exposing brandName.
+      const agencyWorkspace = await listDelegationWorkspace(db, agencyUser, time);
+      assert.deepEqual(agencyWorkspace.portfolioActions[created.delegation.id], ["read", "download"]);
+      hidden(agencyWorkspace, [nameA, nameB, factA]);
+
+      // Check delegatedBrandQuery index usage on both SQLite and PostgreSQL.
+      if (db.kind === "postgresql") {
+        await db.query("ANALYZE brand_delegation");
+      }
+      const lookupQuery = delegatedBrandQuery(agencyUser, brandA, time);
+      const lookupPlan = db.kind === "postgresql"
+        ? JSON.stringify(await db.transaction(async (tx) => {
+          await tx.query("SET LOCAL enable_seqscan = off");
+          return queryWithParameters(tx, `EXPLAIN (COSTS OFF) ${lookupQuery.sql}`, lookupQuery.values);
+        }))
+        : JSON.stringify(await queryWithParameters(db, `EXPLAIN QUERY PLAN ${lookupQuery.sql}`, lookupQuery.values));
+      assert.match(lookupPlan, /brand_delegation_brand_idx|brand_delegation_pair_uidx/);
+
+      // Revoking delegation immediately blocks brand access, downloads, and queued actions.
+      const revoked = await expireBrandDelegation(db, clientOwner, created.delegation.id, time);
+      assert.equal(revoked.delegation.active, 0);
+      assert.equal(await authorizeBrandViewer(db, agencyUser, brandA, time), null);
+      assert.equal(await authorizeBrandActor(db, agencyUser, brandA, "read", time), null);
+      assert.equal(await authorizeBrandActor(db, agencyUser, brandA, "download", time), null);
+      assert.deepEqual(await new TeamAccessDao(db).accessibleBrands(agencyUser, time), []);
+      const stopped = await executeDelegationAction(db, agencyUser, created.action.id, time);
+      assert.equal(stopped.action.status, "stopped");
+      assert.equal(stopped.reason, "grant");
+
+      // Re-granting write-enabled delegation to a shared team group allows write, and deactivating membership blocks it.
+      const sharedAgencyGroup = randomUUID();
+      await queryWithParameters(
+        db,
+        `INSERT INTO team_group (id, owner_user_id, kind, name, created_at) VALUES (?, ?, 'team', 'Shared Agency', ?)`,
+        [sharedAgencyGroup, agencyUser, time],
+      );
+      await ensureGroupMembership(db, sharedAgencyGroup, agencyUser, time);
+      const writeDelegation = await registerBrandDelegation(db, clientOwnerB, {
+        brandId: brandB,
+        organizationId: sharedAgencyGroup,
+        expiresAt: later,
+        scope: evidenceB,
+        actions: ["read", "write"],
+      }, time);
+      assert.equal(writeDelegation.delegation.allowedActions, "read,write");
+      assert.equal((await authorizeBrandActor(db, agencyUser, brandB, "write", time))?.role, "member");
+      assert.equal(await authorizeBrandActor(db, agencyUser, brandB, "download", time), null);
+
+      await queryWithParameters(
+        db,
+        `UPDATE team_group_member SET active = 0, revoked_at = ? WHERE group_id = ? AND user_id = ?`,
+        [time, sharedAgencyGroup, agencyUser],
+      );
+      assert.equal(await authorizeBrandViewer(db, agencyUser, brandB, time), null);
+    } finally {
+      await fixture.cleanup();
     }
   });
 }
