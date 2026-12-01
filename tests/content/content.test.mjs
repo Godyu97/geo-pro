@@ -14,6 +14,7 @@ import {
   exportPreflight,
   generateBatch,
   listBriefs,
+  listBriefsForTask,
   pauseBatch,
   readBatch,
   readBriefDetail,
@@ -542,6 +543,63 @@ function traceQueries(db) {
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: task Brief links use the saved task, brand and owner and read latest titles in one query`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const [ownerId, otherOwner] = await Promise.all([account(db), account(db)]);
+    const brands = new BrandDao(db);
+    const brandId = randomUUID();
+    const otherBrand = randomUUID();
+    await brands.insertBrand(ownerId, otherBrand, time);
+    await queryWithParameters(db, "UPDATE brand SET status = ? WHERE id = ?", ["archived", otherBrand]);
+    await brands.insertBrand(ownerId, brandId, time);
+    const task = { id: randomUUID(), ownerId, brandId };
+    const dao = new ContentDao(db);
+    const linked = {
+      brandId, ownerId, optimizationTaskId: task.id, planId: null, status: "draft", createdAt: time, updatedAt: time,
+    };
+    const briefId = randomUUID();
+    await dao.insertBrief({ ...linked, id: briefId });
+    const version = {
+      briefId, brandId, audience: "", targetGap: "Saved gap", applicableBoundary: "", primaryPage: "",
+      conversionAction: "", templateKind: "fact_faq", factVersionIdsJson: "[]", competitorSource: null,
+      confirmedAt: null, createdAt: time,
+    };
+    await dao.insertBriefVersion({ ...version, id: randomUUID(), revision: 1, titleCandidatesJson: '["Old title"]' });
+    await dao.insertBriefVersion({ ...version, id: randomUUID(), revision: 2, titleCandidatesJson: '["New title"]' });
+    await dao.insertBrief({ ...linked, id: randomUUID(), brandId: otherBrand });
+    await dao.insertBrief({ ...linked, id: randomUUID(), ownerId: otherOwner });
+    await dao.insertBrief({ ...linked, id: randomUUID(), optimizationTaskId: randomUUID() });
+    await dao.insertBrief({ ...linked, id: randomUUID(), optimizationTaskId: null });
+
+    const one = traceQueries(db);
+    assert.deepEqual(await listBriefsForTask(one.connection, task), [{ id: briefId, title: "New title" }]);
+    assert.equal(one.queries.length, 1);
+
+    const fallbackId = randomUUID();
+    await dao.insertBrief({ ...linked, id: fallbackId, updatedAt: "2026-11-21T11:00:00.000Z" });
+    const several = traceQueries(db);
+    assert.deepEqual(await listBriefsForTask(several.connection, task), [
+      { id: fallbackId, title: fallbackId },
+      { id: briefId, title: "New title" },
+    ]);
+    assert.equal(several.queries.length, 1);
+    assert.deepEqual(await listBriefsForTask(db, { ...task, id: randomUUID() }), []);
+
+    const [{ sql, values }] = one.queries;
+    const plan = kind === "postgresql"
+      ? await db.transaction(async (tx) => {
+        await tx.query("SET LOCAL enable_seqscan = off");
+        return tx.query(`EXPLAIN (COSTS OFF) ${sql}`, values);
+      })
+      : await db.query(`EXPLAIN QUERY PLAN ${sql}`, values);
+    const explain = JSON.stringify(plan);
+    assert.match(explain, /content_brief_(brand|owner)_idx/);
+    assert.match(explain, /content_brief_version_rev_uidx/);
+    t.diagnostic(explain);
+  });
+
   test(`${kind}: cluster plan view preserves existing basis, update/gap briefs, idempotent saves, cross-brand isolation, and batch queries`, async (t) => {
     const fixture = await testDatabase(kind);
     t.after(() => fixture.cleanup());

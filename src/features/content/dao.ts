@@ -65,6 +65,10 @@ const briefVersionRow = z.object({
   createdAt: z.iso.datetime({ precision: 3 }),
 });
 
+const briefTitleRow = briefVersionRow.pick({ titleCandidatesJson: true, targetGap: true }).extend({
+  id: brandIdSchema,
+});
+
 const batchRow = z.object({
   id: brandIdSchema,
   brandId: brandIdSchema,
@@ -609,6 +613,23 @@ export class ContentDao {
       [ownerId, brandId, planId, limit],
     );
     return rows.map((row) => briefRow.parse(row));
+  }
+
+  async listBriefTitlesForTask(ownerId: string, brandId: string, taskId: string) {
+    const rows = await this.query(
+      `SELECT b.id, COALESCE(v.title_candidates_json, '[]') AS "titleCandidatesJson",
+              COALESCE(v.target_gap, '') AS "targetGap"
+       FROM content_brief b
+       LEFT JOIN content_brief_version v ON v.id = (
+         SELECT id FROM content_brief_version
+         WHERE brief_id = b.id AND brand_id = b.brand_id
+         ORDER BY revision DESC LIMIT 1
+       )
+       WHERE b.owner_id = ? AND b.brand_id = ? AND b.optimization_task_id = ?
+       ORDER BY b.updated_at DESC, b.id DESC`,
+      [ownerId, brandId, taskId],
+    );
+    return rows.map((row) => briefTitleRow.parse(row));
   }
 
   async latestBriefVersionsByBriefIds(brandId: string, briefIds: readonly string[]) {

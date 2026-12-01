@@ -5,6 +5,7 @@ import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { listBriefsForTask } from "../content/commands";
 import { authorizeBrandActor } from "../team-access/brand-scope";
 import { readTaskDetail } from "./commands";
 import { taskDisplayLabels, taskStatusOptions } from "./task-labels.ts";
@@ -33,7 +34,14 @@ export default async function OptimizationDetailPage({
   if ("error" in detail) notFound();
 
   const { task, findings, checks, originalAnswerIds } = detail;
-  const canWrite = Boolean(await authorizeBrandActor(connection, session.user.id, task.brandId, "write"));
+  const [writeAccess, linkedBriefs] = await Promise.all([
+    authorizeBrandActor(connection, session.user.id, task.brandId, "write"),
+    listBriefsForTask(connection, task).catch(() => {
+      console.error("optimization-task-briefs-read-failed", { taskId: task.id });
+      return null;
+    }),
+  ]);
+  const canWrite = Boolean(writeAccess);
   const labels = taskDisplayLabels(messages, task);
   const publicStatusLabels = {
     reachable: t("fixtureReachable"),
@@ -81,6 +89,30 @@ export default async function OptimizationDetailPage({
           <dd className="text-muted-foreground">{task.targetPage}</dd>
         </dl>
       </header>
+
+      {linkedBriefs === null || linkedBriefs.length > 0 ? (
+        <section aria-labelledby="linked-briefs" className={panelClass}>
+          <h2 id="linked-briefs" className="text-lg font-semibold">{t("linkedBriefs")}</h2>
+          {linkedBriefs ? (
+            <ul className="space-y-2">
+              {linkedBriefs.map((brief) => (
+                <li key={brief.id}>
+                  <Button asChild variant="outline" className={`${actionClass} wrap-anywhere`}>
+                    <Link
+                      href={`/dashboard/content/briefs/${brief.id}?brandId=${encodeURIComponent(task.brandId)}`}
+                      prefetch={false}
+                    >
+                      {brief.title}
+                    </Link>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p role="alert" className="text-sm text-muted-foreground">{t("linkedBriefsUnavailable")}</p>
+          )}
+        </section>
+      ) : null}
 
       <section className={panelClass}>
         <h2 className="text-lg font-semibold">{t("findings")}</h2>

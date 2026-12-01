@@ -997,6 +997,15 @@ function resolveReadOnlyReason(role: "owner" | "member" | "read_only", brandStat
   return brandStatus === "archived" ? "archived" : null;
 }
 
+/** Read Brief links for a task already authorized for brand read. */
+export async function listBriefsForTask(
+  db: QueryConnection,
+  task: { ownerId: string; brandId: string; id: string },
+) {
+  const rows = await new ContentDao(db).listBriefTitlesForTask(task.ownerId, task.brandId, task.id);
+  return rows.map((row) => ({ id: row.id, title: briefDisplayTitle(row.id, row) }));
+}
+
 export async function listBriefs(
   db: DatabaseConnection,
   ownerId: string,

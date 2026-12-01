@@ -1550,7 +1550,9 @@
     "INVALID_MODEL_OUTPUT": "模型输出无法通过校验，未保存草案。",
     "AI_FAILED": "模型请求失败，未保存草案。",
     "DRAFT_CONFLICT": "草案状态已变化，请刷新后再试。",
-    "createBrief": "从此任务创建内容 Brief"
+    "createBrief": "从此任务创建内容 Brief",
+    "linkedBriefs": "关联的内容 Brief",
+    "linkedBriefsUnavailable": "暂时无法读取关联的 Brief，请重新加载页面。"
   },
   "content": {
     "title": "内容计划与草稿",

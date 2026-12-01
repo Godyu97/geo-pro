@@ -1550,7 +1550,9 @@
     "INVALID_MODEL_OUTPUT": "The model output failed validation. No draft was saved.",
     "AI_FAILED": "The model request failed. No draft was saved.",
     "DRAFT_CONFLICT": "The draft changed. Refresh and try again.",
-    "createBrief": "Create content brief"
+    "createBrief": "Create content brief",
+    "linkedBriefs": "Linked content briefs",
+    "linkedBriefsUnavailable": "Could not load linked briefs. Reload the page to try again."
   },
   "content": {
     "title": "Content plans and drafts",
