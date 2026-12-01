@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { monitoringTracks, runStatuses } from "./contracts.ts";
 
 export const samplingProtocolListLimit = 50;
 export const samplingProtocolFamilyLimit = 50;
 export const samplingProtocolPinListLimit = 50;
+export const samplingProtocolRunListLimit = 50;
 
 export const samplingRegionSchema = z.string().regex(/^[A-Z]{2}$/);
 
@@ -82,4 +84,12 @@ export type SamplingProtocolList = {
   brands: { id: string; canWrite: boolean; canPin: boolean }[];
   protocols: SamplingProtocolView[];
   pins: SamplingProtocolPinView[];
+};
+
+export type SamplingProtocolRunOption = {
+  id: string;
+  brandId: string;
+  track: (typeof monitoringTracks)[number];
+  status: (typeof runStatuses)[number];
+  createdAt: string;
 };

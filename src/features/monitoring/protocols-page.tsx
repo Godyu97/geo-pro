@@ -6,7 +6,8 @@ import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { loadOwnedLabels } from "../team-access/commands.ts";
-import { listSamplingProtocols } from "./protocol-commands.ts";
+import { listPinnableMonitoringRuns, listSamplingProtocols } from "./protocol-commands.ts";
+import type { SamplingProtocolRunOption } from "./protocol-contracts.ts";
 import { ProtocolsPanel } from "./protocols-panel";
 
 const protocolsPath = "/dashboard/monitoring/protocols";
@@ -29,13 +30,26 @@ export default async function SamplingProtocolsPage({ searchParams }: {
   const returnPath = selected.data ? `${protocolsPath}?brandId=${selected.data}` : protocolsPath;
   const locale = await getLocale();
   const t = await getTranslator("samplingProtocols");
+  const tm = await getTranslator("monitoring");
   const messages = getMessages(locale).samplingProtocols;
   let workspace;
   let labels: Awaited<ReturnType<typeof loadOwnedLabels>> = [];
+  let runs: SamplingProtocolRunOption[] = [];
   try {
     const connection = getConnection();
     workspace = await listSamplingProtocols(connection, user.id, selected.data);
-    labels = workspace ? await loadOwnedLabels(connection, workspace.brands.map((brand) => brand.id)) : [];
+    if (workspace) {
+      const frozenBrandIds = new Set(
+        workspace.protocols.filter((protocol) => protocol.status === "frozen").map((protocol) => protocol.brandId),
+      );
+      const pinnableBrandIds = workspace.brands
+        .filter((brand) => brand.canPin && frozenBrandIds.has(brand.id))
+        .map((brand) => brand.id);
+      [labels, runs] = await Promise.all([
+        loadOwnedLabels(connection, workspace.brands.map((brand) => brand.id)),
+        listPinnableMonitoringRuns(connection, user.id, pinnableBrandIds),
+      ]);
+    }
   } catch {
     console.error("sampling-protocols-page-unavailable");
     workspace = undefined;
@@ -58,6 +72,21 @@ export default async function SamplingProtocolsPage({ searchParams }: {
     );
   }
   const currentBrand = labels.find((label) => label.brandId === selected.data);
+  const runLabels = {
+    tracks: {
+      model_api: tm("model_api"),
+      consumer_ui: tm("consumer_ui"),
+    },
+    statuses: {
+      queued: tm("statusQueued"),
+      running: tm("statusRunning"),
+      paused: tm("statusPaused"),
+      succeeded: tm("statusSucceeded"),
+      partial: tm("statusPartial"),
+      failed: tm("statusFailed"),
+      cancelled: tm("statusCancelled"),
+    },
+  };
   return (
     <div className="min-w-0 space-y-6">
       <header className="space-y-3">
@@ -89,8 +118,10 @@ export default async function SamplingProtocolsPage({ searchParams }: {
         brands={workspace.brands}
         protocols={workspace.protocols}
         pins={workspace.pins}
+        runs={runs}
         labels={labels}
         messages={messages}
+        runLabels={runLabels}
         returnPath={returnPath}
       />
     </div>

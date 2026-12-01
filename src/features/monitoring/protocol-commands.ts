@@ -14,6 +14,7 @@ import {
   type SamplingProtocolError,
   type SamplingProtocolList,
   type SamplingProtocolPinView,
+  type SamplingProtocolRunOption,
   type SamplingProtocolView,
 } from "./protocol-contracts.ts";
 import {
@@ -102,6 +103,28 @@ export async function listSamplingProtocols(
         return protocol ? [toPin(pin, protocol)] : [];
       }),
     };
+  });
+}
+
+export async function listPinnableMonitoringRuns(
+  db: DatabaseConnection,
+  actorId: string,
+  brandIds: readonly string[],
+): Promise<SamplingProtocolRunOption[]> {
+  const uniqueBrandIds = [...new Set(brandIds)];
+  if (uniqueBrandIds.length === 0) return [];
+  return db.transaction(async (tx) => {
+    const now = systemClock();
+    const scopes = uniqueBrandIds.length === 1
+      ? [await authorizeBrandActor(tx, actorId, uniqueBrandIds[0], "write", now)].filter((scope) => scope !== null)
+      : await new TeamAccessDao(tx).accessibleBrands(actorId, now);
+    const allowed = scopes
+      .filter((scope) => uniqueBrandIds.includes(scope.brandId)
+        && scope.ownerId === actorId
+        && brandDutyAllows(scope.role, "write"))
+      .map((scope) => scope.brandId);
+    if (allowed.length === 0) return [];
+    return new SamplingProtocolDao(tx).recentRunsForOwnerBrands(actorId, allowed);
   });
 }
 

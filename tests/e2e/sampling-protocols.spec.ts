@@ -248,11 +248,15 @@ test("sampling protocols support bilingual drafting, freezing, pinning, isolatio
 
     await activate(page, main.getByRole("button", { name: zh.freezeAction, exact: true }));
     await expect(main.getByText(zh.frozenSaved, { exact: true })).toBeVisible();
-    const runInput = main.getByLabel(zh.runId, { exact: true });
-    await expect(runInput).toBeVisible();
+    const runSelect = main.getByLabel(zh.runId, { exact: true });
+    await expect(runSelect).toBeVisible();
+    await expect(runSelect).toHaveValue("");
+    const runOption = runSelect.locator(`option[value="${runId}"]`);
+    await expect(runOption).toContainText(runId.slice(0, 8));
+    await expect(runOption).toContainText("消费者人工");
+    await expect(runOption).toContainText("排队中");
 
     const pinButton = main.getByRole("button", { name: zh.pinAction, exact: true });
-    await runInput.fill("bad-run-id");
     let pinPosts = 0;
     const countPinPosts = (request: { method(): string; url(): string }) => {
       if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/protocol")) pinPosts += 1;
@@ -260,14 +264,14 @@ test("sampling protocols support bilingual drafting, freezing, pinning, isolatio
     page.on("request", countPinPosts);
     await activate(page, pinButton);
     await expect(main.getByRole("alert")).toHaveText(zh.invalid);
-    await expect(runInput).toHaveValue("bad-run-id");
+    await expect(runSelect).toHaveValue("");
     expect(pinPosts).toBe(0);
     page.off("request", countPinPosts);
 
-    await runInput.fill(runId);
+    await runSelect.selectOption(runId);
     await activate(page, pinButton);
     await expect(main.getByText(zh.pinned, { exact: true })).toBeVisible();
-    await expect(runInput).toHaveValue("");
+    await expect(runSelect).toHaveValue("");
     await expect(main.getByText(zh.pinLine(runId, 1), { exact: true })).toBeVisible();
     expect(await readPins()).toEqual([{ run_id: runId, protocol_id: protocolId, version: 1 }]);
 

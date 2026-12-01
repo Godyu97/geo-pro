@@ -21,6 +21,7 @@ import {
   type SamplingProtocolError,
   type SamplingProtocolList,
   type SamplingProtocolPinView,
+  type SamplingProtocolRunOption,
   type SamplingProtocolStatus,
   type SamplingProtocolView,
 } from "./protocol-contracts.ts";
@@ -28,6 +29,10 @@ import {
 type Copy = Messages["samplingProtocols"];
 type Translator = (key: keyof Copy, params?: Record<string, string | number>) => string;
 type Notice = { kind: "status" | "alert"; text: string };
+type RunLabels = {
+  tracks: Record<SamplingProtocolRunOption["track"], string>;
+  statuses: Record<SamplingProtocolRunOption["status"], string>;
+};
 
 const selectClass = "h-10 w-full min-w-0 scroll-mt-24 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 const inputClass = "h-10 bg-background";
@@ -77,12 +82,14 @@ function familiesOf(protocols: readonly SamplingProtocolView[]) {
   return [...families.values()];
 }
 
-export function ProtocolsPanel({ brands, protocols, pins, labels, messages, returnPath }: {
+export function ProtocolsPanel({ brands, protocols, pins, runs, labels, messages, runLabels, returnPath }: {
   brands: SamplingProtocolList["brands"];
   protocols: SamplingProtocolView[];
   pins: SamplingProtocolPinView[];
+  runs: SamplingProtocolRunOption[];
   labels: { brandId: string; name: string }[];
   messages: Copy;
+  runLabels: RunLabels;
   returnPath: string;
 }) {
   const { locale } = useLocale();
@@ -161,7 +168,16 @@ export function ProtocolsPanel({ brands, protocols, pins, labels, messages, retu
                               </div>
                             </dl>
                             {protocol.status === "frozen" && (
-                              <RunPins protocol={protocol} pins={pins} canPin={access?.canPin ?? false} t={t} returnPath={returnPath} />
+                              <RunPins
+                                protocol={protocol}
+                                pins={pins}
+                                runs={runs.filter((run) => run.brandId === protocol.brandId)}
+                                runLabels={runLabels}
+                                formatTime={(iso) => when.format(new Date(iso))}
+                                canPin={access?.canPin ?? false}
+                                t={t}
+                                returnPath={returnPath}
+                              />
                             )}
                           </li>
                         ))}
@@ -379,9 +395,12 @@ function FreezeForm({ protocol, t, returnPath }: { protocol: SamplingProtocolVie
   );
 }
 
-function RunPins({ protocol, pins, canPin, t, returnPath }: {
+function RunPins({ protocol, pins, runs, runLabels, formatTime, canPin, t, returnPath }: {
   protocol: SamplingProtocolView;
   pins: SamplingProtocolPinView[];
+  runs: SamplingProtocolRunOption[];
+  runLabels: RunLabels;
+  formatTime: (iso: string) => string;
   canPin: boolean;
   t: Translator;
   returnPath: string;
@@ -445,26 +464,38 @@ function RunPins({ protocol, pins, canPin, t, returnPath }: {
           ))}
         </ul>
       )}
-      {canPin && <form onSubmit={submit} className="grid min-w-0 gap-3">
-        <div className="min-w-0 space-y-1.5">
-          <Label htmlFor={`pin-run-${protocol.id}`}>{t("runId")}</Label>
-          <Input
-            id={`pin-run-${protocol.id}`}
-            name="runId"
-            type="text"
-            required
-            maxLength={36}
-            autoComplete="off"
-            spellCheck={false}
-            readOnly={pending}
-            className={inputClass}
-          />
-        </div>
-        <Button type="submit" variant="outline" aria-disabled={pending} className={actionClass}>
-          {pending ? t("pinning") : t("pinAction")}
-        </Button>
-        <p role="status" className="sr-only">{pending ? t("pinning") : ""}</p>
-      </form>}
+      {canPin && (runs.length === 0 ? (
+        <p className="rounded-lg border border-dashed bg-background px-3 py-2 text-sm leading-6 text-muted-foreground">{t("noRuns")}</p>
+      ) : (
+        <form onSubmit={submit} className="grid min-w-0 gap-3">
+          <div className="min-w-0 space-y-1.5">
+            <Label htmlFor={`pin-run-${protocol.id}`}>{t("runId")}</Label>
+            <select
+              id={`pin-run-${protocol.id}`}
+              name="runId"
+              disabled={pending}
+              defaultValue=""
+              className={selectClass}
+            >
+              <option value="">{t("selectRunPlaceholder")}</option>
+              {runs.map((run) => (
+                <option key={run.id} value={run.id}>
+                  {t("runOption", {
+                    prefix: run.id.slice(0, 8),
+                    track: runLabels.tracks[run.track],
+                    status: runLabels.statuses[run.status],
+                    time: formatTime(run.createdAt),
+                  })}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Button type="submit" variant="outline" aria-disabled={pending} className={actionClass}>
+            {pending ? t("pinning") : t("pinAction")}
+          </Button>
+          <p role="status" className="sr-only">{pending ? t("pinning") : ""}</p>
+        </form>
+      ))}
     </div>
   );
 }

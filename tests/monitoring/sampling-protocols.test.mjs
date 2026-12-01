@@ -7,6 +7,7 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
   createSamplingProtocol,
   freezeSamplingProtocol,
+  listPinnableMonitoringRuns,
   listSamplingProtocols,
   pinSamplingProtocol,
 } from "../../src/features/monitoring/protocol-commands.ts";
@@ -20,6 +21,7 @@ import {
   SamplingProtocolDao,
   samplingProtocolFamilyQuery,
   samplingProtocolPinsQuery,
+  samplingProtocolRunsQuery,
   samplingProtocolsQuery,
 } from "../../src/features/monitoring/protocol-dao.ts";
 import { samplingProtocolFingerprint } from "../../src/features/monitoring/protocol.ts";
@@ -430,6 +432,25 @@ for (const kind of ["sqlite", "postgresql"]) {
         const pinQuery = samplingProtocolPinsQuery(scopes);
         const pinPlan = JSON.stringify(await queryWithParameters(db, explain + pinQuery.sql, pinQuery.values));
         assert.match(pinPlan, /run_protocol_pin_owner_idx|run_protocol_pin/);
+        const outsiderRun = await insertRun(db, outsider, otherBrand, time);
+        for (let offset = 0; offset < 200; offset += 100) {
+          const chunk = extraIds.slice(offset, offset + 100);
+          await queryWithParameters(
+            db,
+            `INSERT INTO monitoring_run (
+              id, brand_id, owner_id, operation_id, fingerprint, track, prompt_set_id, prompt_set_version,
+              repeat_count, question_count, natural_count, channel_count, slot_count, region, language,
+              requested_network_mode, currency, upper_minor, estimate_high_minor, customer_payable_minor,
+              status, sampling_complete, created_at
+            ) VALUES ${chunk.map(() => "(?, ?, ?, ?, ?, 'consumer_ui', ?, 1, 1, 1, 0, 1, 1, 'CN', 'zh-CN', 'off', NULL, NULL, NULL, 0, 'queued', 0, ?)").join(", ")}`,
+            chunk.flatMap((id) => [id, otherBrand, outsider, randomUUID(), "a".repeat(64), randomUUID(), time]),
+          );
+        }
+        if (db.kind === "postgresql") await db.query("ANALYZE monitoring_run");
+        const runsQuery = samplingProtocolRunsQuery(owner, [brand]);
+        const runsPlan = JSON.stringify(await queryWithParameters(db, explain + runsQuery.sql, runsQuery.values));
+        assert.match(runsPlan, /monitoring_run_brand_recent_idx/);
+        if (db.kind === "postgresql") assert.doesNotMatch(runsPlan, /Seq Scan on monitoring_run/);
         assert.equal(await countBy(db, "run_protocol_pin", "run_id", bareRun), 0);
 
         const savedPin = await dao.pinForRun(owner, pinnedRun);
@@ -465,6 +486,15 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.deepEqual(await dao.pinForRun(owner, pinnedRun), savedPin);
         assert.deepEqual(await runSnapshot(db, pinnedRun), beforeRun);
         assert.deepEqual(await pinSamplingProtocol(db, member, pinnedRun, { protocolId: memberDraft.protocol.protocolId, version: 1 }, clock), { error: "NOT_FOUND" });
+        const ownerRuns = await listPinnableMonitoringRuns(db, owner, [brand, otherBrand]);
+        assert.equal(ownerRuns.length, 2);
+        assert.equal(ownerRuns.every((run) => run.brandId === brand), true);
+        assert.equal(ownerRuns.some((run) => run.id === outsiderRun), false);
+        assert.deepEqual(ownerRuns.map((run) => run.id).sort(), [bareRun, pinnedRun].sort());
+        assert.deepEqual(await listPinnableMonitoringRuns(db, owner, []), []);
+        assert.deepEqual(await listPinnableMonitoringRuns(db, member, [brand]), []);
+        assert.deepEqual(await listPinnableMonitoringRuns(db, readOnly, [brand]), []);
+        assert.deepEqual(await listPinnableMonitoringRuns(db, outsider, [brand]), []);
         assert.ok((await revokeBrandGrant(db, owner, memberGrant.grant.id, time)).grant);
         assert.equal(await listSamplingProtocols(db, member, brand), null);
         assert.deepEqual(await freezeSamplingProtocol(db, member, memberDraft.protocol.protocolId, freezeInput, clock), { error: "NOT_FOUND" });

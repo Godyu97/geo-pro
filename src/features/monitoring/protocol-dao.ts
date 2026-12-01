@@ -5,12 +5,15 @@ import { queryWithParameters, type QueryConnection, type QueryValue } from "../.
 import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
 import type { BrandScope } from "../team-access/brand-scope.ts";
+import { monitoringTracks, runStatuses } from "./contracts.ts";
 import {
   samplingProtocolFamilyLimit,
   samplingProtocolListLimit,
   samplingProtocolPinListLimit,
+  samplingProtocolRunListLimit,
   samplingRegionSchema,
   samplingTimezoneSchema,
+  type SamplingProtocolRunOption,
 } from "./protocol-contracts.ts";
 
 const timestampSchema = z.iso.datetime({ precision: 3 });
@@ -46,6 +49,14 @@ const runRow = z.object({
   brandId: brandIdSchema,
   requestedNetworkMode: z.enum(networkModes),
   customerPayableMinor: z.literal(0),
+});
+
+const runOptionRow = z.object({
+  id: brandIdSchema,
+  brandId: brandIdSchema,
+  track: z.enum(monitoringTracks),
+  status: z.enum(runStatuses),
+  createdAt: timestampSchema,
 });
 
 export type SamplingProtocolRecord = z.infer<typeof protocolRow>;
@@ -122,6 +133,18 @@ export function samplingProtocolPinsQuery(scopes: readonly ProtocolScope[]) {
       ORDER BY created_at ASC, run_id ASC
       LIMIT ?`,
     values: [...values, samplingProtocolPinListLimit],
+  };
+}
+
+export function samplingProtocolRunsQuery(ownerId: string, brandIds: readonly string[]) {
+  const placeholders = brandIds.map(() => "?").join(", ");
+  return {
+    sql: `SELECT id, brand_id AS "brandId", track, status, created_at AS "createdAt"
+      FROM monitoring_run
+      WHERE owner_id = ? AND brand_id IN (${placeholders})
+      ORDER BY created_at DESC, id DESC
+      LIMIT ?`,
+    values: [ownerId, ...brandIds, samplingProtocolRunListLimit] as QueryValue[],
   };
 }
 
@@ -225,6 +248,12 @@ export class SamplingProtocolDao {
       [runId, ownerId],
     );
     return z.array(runRow).parse(rows)[0] ?? null;
+  }
+
+  async recentRunsForOwnerBrands(ownerId: string, brandIds: readonly string[]): Promise<SamplingProtocolRunOption[]> {
+    if (brandIds.length === 0) return [];
+    const query = samplingProtocolRunsQuery(ownerId, brandIds);
+    return z.array(runOptionRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
   async pinsForBrands(scopes: readonly ProtocolScope[]) {
