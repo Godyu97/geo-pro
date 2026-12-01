@@ -37,6 +37,10 @@ export const createSamplingPlanSchema = z.strictObject({
   slots: z.array(samplingSlotInputSchema).min(1).max(32),
 });
 
+export const createSamplingPlanFormSchema = createSamplingPlanSchema.extend({
+  slots: z.array(samplingSlotInputSchema.omit({ manual: true })).min(1).max(32),
+});
+
 export const transitionSamplingPlanSchema = z.strictObject({
   action: z.literal("transition"),
   planId: brandIdSchema,
@@ -95,6 +99,7 @@ export const samplingPlanErrors = {
   NOT_FOUND: 404,
   INVALID_INPUT: 400,
   EXISTING_RUN_REJECTED: 400,
+  CHANNEL_UNVERIFIED: 409,
   PLAN_PHASE_CONFLICT: 409,
   VERSION_CONFLICT: 409,
   SERVICE_UNAVAILABLE: 503,
@@ -102,6 +107,7 @@ export const samplingPlanErrors = {
 
 export type SamplingPlanError = keyof typeof samplingPlanErrors;
 export type CreateSamplingPlan = z.infer<typeof createSamplingPlanSchema>;
+export type CreateSamplingPlanForm = z.infer<typeof createSamplingPlanFormSchema>;
 export type TransitionSamplingPlanInput = z.infer<typeof transitionSamplingPlanSchema>;
 export type ArriveSamplingPlanInput = z.infer<typeof arriveSamplingPlanSchema>;
 export type ExpireSamplingChannelInput = z.infer<typeof expireSamplingChannelSchema>;

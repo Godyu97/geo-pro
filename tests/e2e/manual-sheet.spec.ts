@@ -21,10 +21,10 @@ function localDatabaseURL() {
   return databaseURL;
 }
 
-function cleanupAccount(userId: string, email: string) {
+function cleanupAccount(userId: string, email: string, channelIds: string[] = []) {
   execFileSync(process.execPath, [
     "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "cleanup",
-    JSON.stringify({ userId, email, channelIds: [] }),
+    JSON.stringify({ userId, email, channelIds }),
   ], { stdio: "inherit" });
 }
 
@@ -77,6 +77,12 @@ test("sampling plans show due manual work and budget pauses in both languages", 
   const questionB = randomUUID();
   const questionC = randomUUID();
   const foreignId = randomUUID();
+  const manualChannel = { id: randomUUID(), name: "Consumer sheet", kind: "consumer_ui" };
+  const officialChannel = { id: randomUUID(), name: "Official API fixture", kind: "model_api" };
+  const failedChannel = { id: randomUUID(), name: "Official API failed slot fixture", kind: "model_api" };
+  const futureChannel = { id: randomUUID(), name: "FutureOfficial" + "Channel".repeat(8), kind: "model_api" };
+  const unverifiedChannel = { id: randomUUID(), name: "Unverified API fixture", kind: "model_api" };
+  const channels = [manualChannel, officialChannel, failedChannel, futureChannel, unverifiedChannel];
   try {
     const policyVersion = publishedRetentionVersion();
     const [registered, otherRegistered] = await Promise.all([
@@ -91,6 +97,28 @@ test("sampling plans show due manual work and budget pauses in both languages", 
     const sql = postgres(localDatabaseURL(), { max: 1 });
     try {
       await sql`update "user" set email_verified = true where id in (${userId}, ${otherUserId})`;
+      const verifiedAt = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+      for (const channel of channels) {
+        const verified = channel !== unverifiedChannel;
+        await sql`
+          insert into capability_channel (id, vendor_id, kind, created_at)
+          values (${channel.id}, 'sheet-fixture', ${channel.kind}, ${verifiedAt})
+        `;
+        await sql`
+          insert into capability_version (
+            channel_id, version, operation_id, fingerprint, actor_id, reason, status, display_name,
+            product_entry, mode, model_version, availability, search_required, citation_capability,
+            region_target, region_actual, limits_summary, sop_summary, verified_at, expires_at,
+            public_visible, changed_at
+          ) values (
+            ${channel.id}, 1, ${randomUUID()}, ${randomUUID()}, ${userId}, 'initial-record',
+            ${verified ? "verified" : "candidate"}, ${channel.name}, 'fixture', ${channel.kind},
+            'synthetic-v1', 'synthetic fixture', 0, 'complete', 'CN', 'CN', 'No live traffic',
+            'Synthetic SOP', ${verified ? verifiedAt : null}, ${verified ? expiresAt : null}, 0, ${verifiedAt}
+          )
+        `;
+      }
       await sql`insert into brand (id, owner_id, status, revision, entity_version, created_at) values (${otherBrandId}, ${otherUserId}, 'active', 1, 1, '2026-11-01T00:00:00.000Z')`;
       await sql`insert into brand_version (brand_id, version, name, content, created_at) values (${otherBrandId}, 1, '远帆对照品牌', ${JSON.stringify({
         description: "合成对照品牌",
@@ -169,25 +197,25 @@ test("sampling plans show due manual work and budget pauses in both languages", 
     await page.getByLabel("趋势阈值（百分点）", { exact: true }).fill("15");
     await page.locator('input[name="nextAt"]').fill("2099-12-02T00:00:00.000Z");
     const manual = page.getByRole("group", { name: "槽位 1", exact: true });
-    await manual.getByRole("textbox", { name: "通道", exact: true }).fill("consumer-sheet");
+    const manualPicker = manual.getByRole("combobox", { name: "通道", exact: true });
+    await expect(manualPicker.locator('optgroup[label="消费者人工"]')).toContainText(manualChannel.name);
+    await expect(manualPicker.locator('optgroup[label="官方 API"]')).toContainText(officialChannel.name);
+    await expect(manualPicker.locator(`option[value="${unverifiedChannel.id}"]`)).toHaveCount(0);
+    await manualPicker.selectOption({ label: manualChannel.name });
     await manual.getByRole("textbox", { name: "槽位时间", exact: true }).fill("2026-11-20T02:00:00.000Z");
     await manual.getByRole("textbox", { name: "槽位费用", exact: true }).fill("0");
     const official = page.getByRole("group", { name: "槽位 2", exact: true });
-    await official.getByRole("textbox", { name: "通道", exact: true }).fill("official-api");
+    await official.getByRole("combobox", { name: "通道", exact: true }).selectOption({ label: officialChannel.name });
     await official.getByRole("textbox", { name: "槽位时间", exact: true }).fill("2026-11-20T02:00:00.000Z");
-    await official.getByRole("combobox", { name: "人工", exact: true }).selectOption("0");
     await official.getByRole("textbox", { name: "槽位费用", exact: true }).fill("10");
     const failed = page.getByRole("group", { name: "槽位 3", exact: true });
-    await failed.getByRole("textbox", { name: "通道", exact: true }).fill("failed-official");
+    await failed.getByRole("combobox", { name: "通道", exact: true }).selectOption({ label: failedChannel.name });
     await failed.getByRole("textbox", { name: "槽位时间", exact: true }).fill("2026-11-20T02:00:00.000Z");
     await failed.getByRole("combobox", { name: "状态", exact: true }).selectOption("failed");
-    await failed.getByRole("combobox", { name: "人工", exact: true }).selectOption("0");
     await failed.getByRole("textbox", { name: "槽位费用", exact: true }).fill("2");
-    const futureChannel = "future-official-" + "a".repeat(48);
     const future = page.getByRole("group", { name: "槽位 4", exact: true });
-    await future.getByRole("textbox", { name: "通道", exact: true }).fill(futureChannel);
+    await future.getByRole("combobox", { name: "通道", exact: true }).selectOption({ label: futureChannel.name });
     await future.getByRole("textbox", { name: "槽位时间", exact: true }).fill("2099-12-01T00:00:00.000Z");
-    await future.getByRole("combobox", { name: "人工", exact: true }).selectOption("0");
     await future.getByRole("textbox", { name: "槽位费用", exact: true }).fill("10");
     await page.getByRole("button", { name: "保存计划", exact: true }).click();
     await expect(page.getByRole("heading", { name: "当前版本 1", exact: true })).toBeVisible();
@@ -195,7 +223,9 @@ test("sampling plans show due manual work and budget pauses in both languages", 
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto("/dashboard/monitoring/plans");
     await expect(page.getByRole("heading", { name: "当前版本 1", exact: true })).toBeInViewport();
-    await expect(page.getByRole("row").filter({ hasText: futureChannel })).toContainText("待执行");
+    await expect(page.getByRole("row").filter({ hasText: futureChannel.name })).toContainText("待执行");
+    await expect(page.getByRole("row").filter({ hasText: manualChannel.name })).toContainText("消费者人工");
+    await expect(page.getByRole("row").filter({ hasText: officialChannel.name })).toContainText("官方 API");
 
     const main = page.getByRole("main");
     const processWindow = main.getByRole("button", { name: "处理到期窗口", exact: true });
@@ -251,10 +281,11 @@ test("sampling plans show due manual work and budget pauses in both languages", 
     const { plans: [plan] } = await listed.json();
     expect(plan).toMatchObject({ currency: "CNY", budgetMinor: 5, spentMinor: 0, pendingMinor: 0, trendThresholdPp: 15 });
     expect(plan.slots).toEqual(expect.arrayContaining([
-      expect.objectContaining({ channelId: futureChannel, status: "paused", manual: false }),
-      expect.objectContaining({ channelId: "failed-official", status: "failed" }),
+      expect.objectContaining({ channelId: futureChannel.id, status: "paused", manual: false }),
+      expect.objectContaining({ channelId: failedChannel.id, status: "failed", manual: false }),
+      expect.objectContaining({ channelId: manualChannel.id, manual: true }),
     ]));
-    expect(plan.coverageSlotIds).toEqual([plan.slots.find((slot: { channelId: string }) => slot.channelId === "failed-official").id]);
+    expect(plan.coverageSlotIds).toEqual([plan.slots.find((slot: { channelId: string }) => slot.channelId === failedChannel.id).id]);
 
     // Freeze v3 modifying questionA and removing questionB, adding questionC.
     const v3Db = postgres(localDatabaseURL(), { max: 1 });
@@ -390,8 +421,8 @@ test("sampling plans show due manual work and budget pauses in both languages", 
         await expect(main.getByText(manualLabel, { exact: true })).toHaveCount(6);
         await expect(main.getByText(v1TextA, { exact: true })).toHaveCount(0);
         await expect(main.getByText(foreignText, { exact: true })).toHaveCount(0);
-        await expect(slots.getByRole("row").filter({ hasText: futureChannel })).toContainText(paused);
-        const channelCell = slots.getByRole("cell", { name: futureChannel, exact: true });
+        await expect(slots.getByRole("row").filter({ hasText: futureChannel.name })).toContainText(paused);
+        const channelCell = slots.getByRole("cell", { name: futureChannel.name, exact: true });
         expect(await channelCell.evaluate((cell) => cell.getBoundingClientRect().height)).toBeLessThan(140);
         await expectNoOverflow(page);
       }
@@ -408,7 +439,7 @@ test("sampling plans show due manual work and budget pauses in both languages", 
     }
   } finally {
     await outsider.close();
-    if (userId) cleanupAccount(userId, email);
+    if (userId) cleanupAccount(userId, email, channels.map((channel) => channel.id));
     if (otherUserId) cleanupAccount(otherUserId, otherEmail);
   }
 });

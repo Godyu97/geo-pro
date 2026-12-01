@@ -18,18 +18,18 @@ import { driveDueSamplingWindow } from "./due-commands.ts";
 import {
   arriveSamplingPlanSchema,
   channelIdSchema,
-  createSamplingPlanSchema,
+  createSamplingPlanFormSchema,
   driveDueWindowSchema,
   expireSamplingChannelSchema,
   planPhaseSchema,
   reviseSamplingBudgetSchema,
   setSamplingTrendThresholdSchema,
-  slotStatusSchema,
   transitionSamplingPlanSchema,
+  type SamplingPlanError,
 } from "./contracts.ts";
 
 const plansPath = "/dashboard/monitoring/plans";
-const pageErrors = new Set(["NOT_FOUND", "FORBIDDEN", "INVALID_INPUT", "EXISTING_RUN_REJECTED", "PLAN_PHASE_CONFLICT", "VERSION_CONFLICT"]);
+const pageErrors = new Set(["NOT_FOUND", "FORBIDDEN", "INVALID_INPUT", "EXISTING_RUN_REJECTED", "PLAN_PHASE_CONFLICT", "VERSION_CONFLICT", "CHANNEL_UNVERIFIED", "SERVICE_UNAVAILABLE"]);
 
 function returnBrandFrom(formData: FormData) {
   const parsed = brandIdSchema.safeParse(formData.get("returnBrandId"));
@@ -65,25 +65,21 @@ export async function createSamplingPlanAction(formData: FormData) {
   const channels = textList(formData, "channelId");
   const times = textList(formData, "at");
   const statuses = textList(formData, "status");
-  const manuals = textList(formData, "manual");
   const costs = textList(formData, "costMinor");
   const slots = channels.flatMap((channelId, index) => {
     const at = times[index] ?? "";
-    if (!channelId && !at) return [];
-    const status = slotStatusSchema.safeParse(statuses[index]);
-    const manual = manuals[index] === "1" ? true : manuals[index] === "0" ? false : manuals[index];
+    if (!channelId && !at && !costs[index]) return [];
     const cost = /^\d{1,10}$/.test(costs[index] ?? "") ? Number(costs[index]) : costs[index];
     return [{
       id: randomUUID(),
       channelId,
       at,
-      status: status.success ? status.data : statuses[index],
-      manual,
+      status: statuses[index],
       costMinor: cost,
     }];
   });
   const threshold = thresholdField(formData.get("trendThresholdPp"));
-  const parsed = createSamplingPlanSchema.safeParse({
+  const parsed = createSamplingPlanFormSchema.safeParse({
     action: "create",
     brandId: String(formData.get("brandId") ?? ""),
     phase: String(formData.get("phase") ?? ""),
@@ -96,8 +92,15 @@ export async function createSamplingPlanAction(formData: FormData) {
     slots,
   });
   if (!parsed.success) finish("INVALID_INPUT", returnBrandId);
-  const result = await saveSamplingPlan(getConnection(), session.user.id, parsed.data);
-  finish("error" in result ? result.error : undefined, returnBrandId);
+  let error: SamplingPlanError | undefined;
+  try {
+    const result = await saveSamplingPlan(getConnection(), session.user.id, parsed.data);
+    error = "error" in result ? result.error : undefined;
+  } catch {
+    console.error("sampling-plan-create-unavailable", { traceId: randomUUID() });
+    error = "SERVICE_UNAVAILABLE";
+  }
+  finish(error, returnBrandId);
 }
 
 export async function reviseSamplingBudgetAction(formData: FormData) {

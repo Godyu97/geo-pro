@@ -9,6 +9,8 @@ import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts";
 import { BrandDao } from "../brands/dao";
+import { readUserCapabilities } from "../capabilities/service";
+import { monitoringTracks } from "../monitoring/contracts";
 import { PromptDao } from "../prompts/dao";
 import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope";
 import { windowIdSchema } from "./contracts";
@@ -27,7 +29,7 @@ import { listAttachableOfficialRuns, listSamplingDueWindows, manualSheetsForBran
 import { ManualSheetQuestions } from "./manual-sheet-questions";
 
 const fieldClass = "h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
-const knownErrors = ["PLAN_PHASE_CONFLICT", "NOT_FOUND", "FORBIDDEN", "INVALID_INPUT", "EXISTING_RUN_REJECTED", "VERSION_CONFLICT"] as const;
+const knownErrors = ["PLAN_PHASE_CONFLICT", "NOT_FOUND", "FORBIDDEN", "INVALID_INPUT", "EXISTING_RUN_REJECTED", "VERSION_CONFLICT", "CHANNEL_UNVERIFIED", "SERVICE_UNAVAILABLE"] as const;
 const phases = ["draft", "active", "paused", "ended"] as const;
 const statuses = ["scheduled", "completed", "failed", "paused"] as const;
 
@@ -299,14 +301,21 @@ export default async function SamplingPlansPage({
     );
   }
 
-  const [brand, writeScope, listed, attachable] = await Promise.all([
+  const [brand, writeScope, listed, attachable, capabilities] = await Promise.all([
     new BrandDao(connection).version(scope.ownerId, scope.brandId),
     authorizeBrandActor(connection, session.user.id, scope.brandId, "write"),
     listSamplingPlans(connection, session.user.id, scope.brandId),
     listAttachableOfficialRuns(connection, session.user.id, scope.brandId),
+    readUserCapabilities(),
   ]);
   if (!brand) notFound();
   const canWrite = Boolean(writeScope);
+  const channels = capabilities.items ?? [];
+  const channelNames = new Map(channels.map((channel) => [channel.channelId, channel.displayName]));
+  const channelGroups = monitoringTracks.map((track) => ({
+    track,
+    options: channels.filter((channel) => channel.kind === track && channel.eligibility === "eligible"),
+  })).filter((group) => group.options.length > 0);
   const brandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(scope.brandId)}` : "";
   const brandParam = requestedBrandId ? `&brandId=${encodeURIComponent(scope.brandId)}` : "";
   const returnBrandInput = requestedBrandId
@@ -527,7 +536,7 @@ export default async function SamplingPlansPage({
                   <th className="px-4 py-3 font-medium" scope="col">{t("slotAt")}</th>
                   <th className="px-4 py-3 font-medium" scope="col">{t("channel")}</th>
                   <th className="px-4 py-3 font-medium" scope="col">{t("status")}</th>
-                  <th className="px-4 py-3 font-medium" scope="col">{t("manual")}</th>
+                  <th className="px-4 py-3 font-medium" scope="col">{monitoring("track")}</th>
                   <th className="px-4 py-3 font-medium" scope="col">{t("costMinor")}</th>
                 </tr>
               </thead>
@@ -535,9 +544,9 @@ export default async function SamplingPlansPage({
                 {plan.slots.map((slot) => (
                   <tr key={slot.id} className="border-t">
                     <td className="whitespace-nowrap px-4 py-3">{showTime(locale, slot.at)}</td>
-                    <td className="min-w-36 max-w-48 px-4 py-3 [overflow-wrap:anywhere]">{slot.channelId}</td>
+                    <td className="min-w-36 max-w-48 px-4 py-3 [overflow-wrap:anywhere]">{channelNames.get(slot.channelId) ?? slot.channelId}</td>
                     <td className="whitespace-nowrap px-4 py-3">{statusLabel[slot.status]}</td>
-                    <td className="whitespace-nowrap px-4 py-3">{slot.manual ? t("manualYes") : t("manualNo")}</td>
+                    <td className="whitespace-nowrap px-4 py-3">{monitoring(slot.manual ? "consumer_ui" : "model_api")}</td>
                     <td className="whitespace-nowrap px-4 py-3 tabular-nums">{amount(plan.currency, slot.costMinor)}</td>
                   </tr>
                 ))}
@@ -623,7 +632,7 @@ export default async function SamplingPlansPage({
         </section>
       ))}
 
-      {canWrite ? (
+      {canWrite && channelGroups.length > 0 ? (
         <form id="new-sampling-plan" aria-labelledby="new-sampling-plan-title" action={createSamplingPlanAction}
           className="min-w-0 scroll-mt-20 space-y-4 rounded-2xl border bg-card p-4 sm:p-5">
           <h2 id="new-sampling-plan-title" className="text-lg font-semibold">{t("createTitle")}</h2>
@@ -671,9 +680,18 @@ export default async function SamplingPlansPage({
           {[0, 1, 2, 3].map((index) => (
             <fieldset key={index} className="grid min-w-0 gap-3 rounded-xl border p-3 sm:grid-cols-2 xl:grid-cols-5">
               <legend className="px-1 text-xs text-muted-foreground">{t("slotLegend", { index: index + 1 })}</legend>
-              <label className="text-sm">
+              <label className="min-w-0 text-sm xl:col-span-2">
                 <span className="mb-1 block text-muted-foreground">{t("channel")}</span>
-                <input name="channelId" maxLength={64} className={fieldClass} />
+                <select name="channelId" defaultValue="" className={fieldClass}>
+                  <option value="">{t("chooseChannel")}</option>
+                  {channelGroups.map(({ track, options }) => (
+                    <optgroup key={track} label={monitoring(track)}>
+                      {options.map((channel) => (
+                        <option key={channel.channelId} value={channel.channelId}>{channel.displayName}</option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
               </label>
               <label className="text-sm">
                 <span className="mb-1 block text-muted-foreground">{t("slotAt")}</span>
@@ -686,13 +704,6 @@ export default async function SamplingPlansPage({
                 </select>
               </label>
               <label className="text-sm">
-                <span className="mb-1 block text-muted-foreground">{t("manual")}</span>
-                <select name="manual" defaultValue="1" className={fieldClass}>
-                  <option value="1">{t("manualYes")}</option>
-                  <option value="0">{t("manualNo")}</option>
-                </select>
-              </label>
-              <label className="text-sm">
                 <span className="mb-1 block text-muted-foreground">{t("costMinor")}</span>
                 <input name="costMinor" inputMode="numeric" className={fieldClass} />
               </label>
@@ -701,6 +712,21 @@ export default async function SamplingPlansPage({
         </div>
         <Button type="submit">{t("savePlan")}</Button>
       </form>
+      ) : canWrite ? (
+        <section id="new-sampling-plan" aria-labelledby="new-sampling-plan-title"
+          className="min-w-0 scroll-mt-20 space-y-4 rounded-2xl border bg-card p-4 sm:p-5">
+          <h2 id="new-sampling-plan-title" className="text-lg font-semibold">{t("createTitle")}</h2>
+          {"traceId" in capabilities && capabilities.traceId ? (
+            <>
+              <p role="alert" className="text-sm">{t("channelsUnavailable")}</p>
+              <Button asChild variant="outline">
+                <a href={`/dashboard/monitoring/plans${brandQuery}#new-sampling-plan`}>{monitoring("retry")}</a>
+              </Button>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t("noEligibleChannels")}</p>
+          )}
+        </section>
       ) : null}
     </div>
   );

@@ -166,7 +166,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const manualSlotId = randomUUID();
     const dueOfficialSlotId = randomUUID();
     const futureSlotId = randomUUID();
-    const created = await saveSamplingPlan(db, member.id, {
+    const createDraft = {
       action: "create",
       brandId,
       phase: "draft",
@@ -175,6 +175,16 @@ for (const kind of ["sqlite", "postgresql"]) {
       spentMinor: 0,
       pendingMinor: 0,
       nextAt: futureAt,
+    };
+    const unavailable = await saveSamplingPlan(db, member.id, {
+      ...createDraft,
+      slots: [{ id: randomUUID(), channelId: randomUUID(), at: slotDueAt, status: "scheduled", costMinor: 0 }],
+    }, clock);
+    assert.deepEqual(unavailable, { error: "CHANNEL_UNVERIFIED" });
+    assert.deepEqual(await listSamplingPlans(db, member.id, brandId), { plans: [] });
+
+    const created = await saveSamplingPlan(db, member.id, {
+      ...createDraft,
       slots: [
         { id: manualSlotId, channelId: "consumer-sheet", at: slotDueAt, status: "scheduled", manual: true, costMinor: 0 },
         { id: dueOfficialSlotId, channelId: "official-api", at: officialAt, status: "scheduled", manual: false, costMinor: 50 },

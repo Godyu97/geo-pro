@@ -3,10 +3,13 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { CapabilityDao } from "../capabilities/dao.ts";
+import { formalRunEligibility } from "../capabilities/rules.ts";
 import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
 import type {
   ArriveSamplingPlanInput,
   CreateSamplingPlan,
+  CreateSamplingPlanForm,
   ExpireSamplingChannelInput,
   ReviseSamplingBudgetInput,
   SamplingPlanError,
@@ -244,7 +247,7 @@ export async function readSamplingPlanVersion(db: DatabaseConnection, actorId: s
 export async function saveSamplingPlan(
   db: DatabaseConnection,
   actorId: string,
-  input: CreateSamplingPlan,
+  input: CreateSamplingPlan | CreateSamplingPlanForm,
   clock: Clock = systemClock,
 ) {
   if (duplicateSlotIds(input.slots)) return { error: "INVALID_INPUT" as const };
@@ -257,6 +260,14 @@ export async function saveSamplingPlan(
     const ownerId = access.ownerId;
     const owned = await new BrandDao(tx).owned(ownerId, input.brandId);
     if (!owned) return { error: "NOT_FOUND" as const };
+    const selectedIds = [...new Set(input.slots.flatMap((slot) => "manual" in slot ? [] : [slot.channelId]))];
+    const selected = await new CapabilityDao(tx).latestByIds(selectedIds);
+    const manualByChannel = new Map(
+      selected
+        .filter((channel) => (channel.kind === "model_api" || channel.kind === "consumer_ui")
+          && formalRunEligibility(channel, now) === "eligible")
+        .map((channel) => [channel.channelId, channel.kind === "consumer_ui"]),
+    );
     const dao = new SamplingPlanDao(tx);
     const planId = randomUUID();
     const draft: SamplingPlanRecord = {
@@ -272,17 +283,22 @@ export async function saveSamplingPlan(
       trendThresholdPp,
       createdAt: now,
     };
-    const slots: SamplingSlotRecord[] = input.slots.map((slot) => ({
-      id: slot.id,
-      planId,
-      brandId: input.brandId,
-      ownerId,
-      channelId: slot.channelId,
-      at: slot.at,
-      status: slot.status,
-      manual: manualBit(slot.manual),
-      costMinor: slot.costMinor,
-    }));
+    const slots: SamplingSlotRecord[] = [];
+    for (const slot of input.slots) {
+      const manual = "manual" in slot ? slot.manual : manualByChannel.get(slot.channelId);
+      if (manual === undefined) return { error: "CHANNEL_UNVERIFIED" as const };
+      slots.push({
+        id: slot.id,
+        planId,
+        brandId: input.brandId,
+        ownerId,
+        channelId: slot.channelId,
+        at: slot.at,
+        status: slot.status,
+        manual: manualBit(manual),
+        costMinor: slot.costMinor,
+      });
+    }
     const paused = applyAffordability(slots, draft, input.nextAt);
     await dao.insertPlan(draft);
     await dao.insertSlots(paused.slots);
