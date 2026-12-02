@@ -1,0 +1,1 @@
+ALTER TABLE `content_brief_version` ADD `store_context_json` text;

@@ -2,6 +2,7 @@
 
 import { useRef, useState, useTransition, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -202,7 +203,16 @@ export function BrandStoresPanel({ brands, writableBrandIds, stores, uses, label
               <CardContent className="space-y-3">
                 <p className="text-sm leading-6 [overflow-wrap:anywhere]">{t("serviceAreaLine", { area: store.serviceArea })}</p>
                 <p className="text-sm leading-6 text-muted-foreground">{t("createdAt", { time: when.format(new Date(store.createdAt)) })}</p>
-                {writable.has(store.brandId) ? <UseForm store={store} t={t} /> : null}
+                {writable.has(store.brandId) ? (
+                  <>
+                    <Button asChild variant="outline" className={actionClass}>
+                      <Link href={`/dashboard/content?${new URLSearchParams({ brandId: store.brandId, storeId: store.id })}#new-brief-heading`} prefetch={false}>
+                        {t("createStoreBrief")}
+                      </Link>
+                    </Button>
+                    <UseForm store={store} t={t} />
+                  </>
+                ) : null}
                 {usesFor(store.id).length === 0 ? <p className="text-sm leading-6 text-muted-foreground">{t("useEmpty")}</p> : (
                   <ul className="space-y-2">
                     {usesFor(store.id).map((item) => (

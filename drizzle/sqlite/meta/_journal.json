@@ -771,6 +771,13 @@
       "when": 1796187055710,
       "tag": "0109_lonely_kree",
       "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "6",
+      "when": 1796188017132,
+      "tag": "0110_wealthy_revanche",
+      "breakpoints": true
     }
   ]
 }

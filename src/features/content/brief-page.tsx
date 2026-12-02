@@ -11,8 +11,9 @@ import { Button } from "@/components/ui/button";
 import { safeOptimizationReturnTo } from "../optimization/filters";
 import { confirmBriefAction, saveBriefAction } from "./actions";
 import { BriefPrimaryPageFocus } from "./brief-primary-page-focus";
-import { listApprovedBriefFacts, listBriefContentVersions, readBriefDetail } from "./commands";
-import type { ContentGapCode } from "./contracts";
+import { BriefStoreFields } from "./brief-store-fields";
+import { listApprovedBriefFacts, listBriefContentVersions, listBriefStores, readBriefDetail } from "./commands";
+import { briefStoreErrorSchema, type ContentGapCode } from "./contracts";
 import { FactDraftButton } from "./fact-draft-button";
 
 const actionClass = "h-auto max-w-full whitespace-normal";
@@ -80,11 +81,11 @@ export default async function ContentBriefPage({
   searchParams,
 }: {
   params: Promise<{ briefId: string }>;
-  searchParams: Promise<{ draftsPage?: string | string[]; returnTo?: string | string[] }>;
+  searchParams: Promise<{ draftsPage?: string | string[]; returnTo?: string | string[]; storeError?: string | string[] }>;
 }) {
   const session = await requireSession();
   const { briefId } = await params;
-  const { draftsPage, returnTo } = await searchParams;
+  const { draftsPage, returnTo, storeError: rawStoreError } = await searchParams;
   const optimizationReturnTo = safeOptimizationReturnTo(
     Array.isArray(returnTo) ? returnTo[0] : returnTo,
   );
@@ -122,12 +123,15 @@ export default async function ContentBriefPage({
   const { brief, version, gaps, fields, readOnly, readOnlyReason } = detail;
   const canEdit = !readOnly;
   const db = getConnection();
-  const [approvedFacts, savedDrafts] = await Promise.all([
+  const store = version?.store;
+  const storeError = briefStoreErrorSchema.safeParse(rawStoreError).data;
+  const [approvedFacts, savedDrafts, stores] = await Promise.all([
     listApprovedBriefFacts(db, session.user.id, brief.brandId),
     listBriefContentVersions(db, brief, page).catch(() => {
       console.error("content-brief-drafts-read-failed", { briefId: brief.id });
       return null;
     }),
+    canEdit ? listBriefStores(db, session.user.id, brief.brandId, store?.id) : Promise.resolve([]),
   ]);
   const draftsPageHref = (target: number) => (
     `${href}?brandId=${encodeURIComponent(brief.brandId)}&draftsPage=${target}#linked-versions`
@@ -169,6 +173,9 @@ export default async function ContentBriefPage({
       summary={(
         <div className="max-w-2xl space-y-3">
           <p role={readOnly ? "status" : undefined} className="break-words text-sm leading-7 text-muted-foreground">{task}</p>
+          {store ? (
+            <p className="text-sm [overflow-wrap:anywhere]">{t("briefSavedStore", { name: store.name, area: store.serviceArea })}</p>
+          ) : null}
           <Badge variant="secondary">{brief.status}</Badge>
         </div>
       )}
@@ -280,10 +287,19 @@ export default async function ContentBriefPage({
               <span className="mb-1 block text-muted-foreground">{t("targetGap")}</span>
               <input id="brief-target-gap" name="targetGap" defaultValue={fields?.targetGap ?? ""} className={`${fieldClass} scroll-mt-28`} />
             </label>
-            <label className="block min-w-0 text-sm break-words" htmlFor="brief-boundary">
-              <span className="mb-1 block text-muted-foreground">{t("boundary")}</span>
-              <input id="brief-boundary" name="applicableBoundary" defaultValue={fields?.applicableBoundary ?? ""} className={`${fieldClass} scroll-mt-28`} />
-            </label>
+            <BriefStoreFields
+              key={version?.id}
+              stores={stores}
+              initialStoreId={store?.id}
+              initialBoundary={fields?.applicableBoundary ?? ""}
+              fieldClass={fieldClass}
+              label={t("briefStoreLabel")}
+              noStoreLabel={t("briefNoStore")}
+              boundaryLabel={t("boundary")}
+              serviceAreaLabel={t("briefStoreServiceArea")}
+              mismatchMessage={t("BRIEF_STORE_AREA_MISMATCH")}
+              serverError={storeError ? t(storeError) : undefined}
+            />
             <label className="block min-w-0 text-sm break-words" htmlFor="brief-primary-page">
               <span className="mb-1 block text-muted-foreground">{t("primaryPage")}</span>
               <input

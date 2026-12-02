@@ -10,6 +10,7 @@ import {
   assetVisibilitySchema,
   batchStatusSchema,
   briefStatusSchema,
+  briefStoreSchema,
   exportJobStatusSchema,
   labelingStatusSchema,
   packageKindSchema,
@@ -61,6 +62,7 @@ const briefVersionRow = z.object({
   titleCandidatesJson: z.string(),
   factVersionIdsJson: z.string(),
   competitorSource: z.string().nullable(),
+  store: z.string().transform((value) => JSON.parse(value) as unknown).pipe(briefStoreSchema).nullable(),
   confirmedAt: z.iso.datetime({ precision: 3 }).nullable(),
   createdAt: z.iso.datetime({ precision: 3 }),
 });
@@ -348,7 +350,7 @@ const briefVersionColumns = `id, brief_id AS "briefId", brand_id AS "brandId", r
   primary_page AS "primaryPage", conversion_action AS "conversionAction",
   template_kind AS "templateKind", title_candidates_json AS "titleCandidatesJson",
   fact_version_ids_json AS "factVersionIdsJson", competitor_source AS "competitorSource",
-  confirmed_at AS "confirmedAt", created_at AS "createdAt"`;
+  store_context_json AS "store", confirmed_at AS "confirmedAt", created_at AS "createdAt"`;
 
 const batchColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", status,
   reservation_id AS "reservationId", operation_id AS "operationId",
@@ -480,7 +482,7 @@ export function clusterPublicationsQuery(ownerId: string, brandId: string, limit
 
 export function latestBriefVersionsBatchQuery(brandId: string, briefIds: readonly string[]) {
   return {
-    sql: `SELECT ${briefVersionColumns.split("\n").map((line) => line.replace(/\b(id|brief_id|brand_id|revision|audience|target_gap|applicable_boundary|primary_page|conversion_action|template_kind|title_candidates_json|fact_version_ids_json|competitor_source|confirmed_at|created_at)\b/g, "v.$1")).join("\n")}
+    sql: `SELECT ${briefVersionColumns.split("\n").map((line) => line.replace(/\b(id|brief_id|brand_id|revision|audience|target_gap|applicable_boundary|primary_page|conversion_action|template_kind|title_candidates_json|fact_version_ids_json|competitor_source|store_context_json|confirmed_at|created_at)\b/g, "v.$1")).join("\n")}
           FROM content_brief_version v
           JOIN (
             SELECT brief_id, MAX(revision) AS max_rev
@@ -706,13 +708,13 @@ export class ContentDao {
       `INSERT INTO content_brief_version (
         id, brief_id, brand_id, revision, audience, target_gap, applicable_boundary,
         primary_page, conversion_action, template_kind, title_candidates_json,
-        fact_version_ids_json, competitor_source, confirmed_at, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        fact_version_ids_json, competitor_source, store_context_json, confirmed_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id, row.briefId, row.brandId, row.revision, row.audience, row.targetGap,
         row.applicableBoundary, row.primaryPage, row.conversionAction, row.templateKind,
         row.titleCandidatesJson, row.factVersionIdsJson, row.competitorSource,
-        row.confirmedAt, row.createdAt,
+        row.store ? JSON.stringify(row.store) : null, row.confirmedAt, row.createdAt,
       ],
     );
   }

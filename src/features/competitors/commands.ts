@@ -658,6 +658,7 @@ export async function createContentBriefFromResearch(
       titleCandidatesJson: "[]",
       factVersionIdsJson: JSON.stringify(factVersionIds),
       competitorSource,
+      store: null,
       confirmedAt: null,
       createdAt: now,
     });

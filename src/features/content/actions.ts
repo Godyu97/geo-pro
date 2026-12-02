@@ -71,11 +71,13 @@ export async function saveBriefAction(formData: FormData): Promise<void> {
     ...splitIds(formData.get("factVersionIds")),
   ]);
   const templateKind = templateKindSchema.catch("fact_faq").parse(String(formData.get("templateKind") ?? "fact_faq"));
+  const storeId = formData.get("storeId");
   const parsed = saveBriefDraftSchema.safeParse({
     action: "save-brief-draft",
     brandId: String(formData.get("brandId") ?? ""),
     operationId: randomUUID(),
     briefId: String(formData.get("briefId") ?? "") || undefined,
+    storeId: storeId === null ? undefined : String(storeId) || null,
     optimizationTaskId: String(formData.get("optimizationTaskId") ?? "") || undefined,
     questionCluster: String(formData.get("questionCluster") ?? "") || undefined,
     fields: {
@@ -92,8 +94,19 @@ export async function saveBriefAction(formData: FormData): Promise<void> {
   });
   if (!parsed.success) return;
   const result = await saveBriefDraft(getConnection(), session.user.id, parsed.data);
+  if ("error" in result) {
+    if (result.error === "BRIEF_STORE_AREA_MISMATCH" || result.error === "BRIEF_STORE_UNAVAILABLE") {
+      const { brandId, briefId, storeId } = parsed.data;
+      const target = briefId ? `/dashboard/content/briefs/${briefId}` : contentListPath(brandId, "");
+      redirect(`${withSearch(target, { storeId: briefId ? undefined : storeId ?? undefined, storeError: result.error })}#brief-store`);
+    }
+    return;
+  }
   revalidatePath("/dashboard/content");
-  if (!("error" in result)) revalidatePath(`/dashboard/content/briefs/${result.briefId}`);
+  revalidatePath(`/dashboard/content/briefs/${result.briefId}`);
+  if (parsed.data.storeId && !parsed.data.briefId) {
+    redirect(`/dashboard/content/briefs/${result.briefId}`);
+  }
 }
 
 export async function confirmBriefAction(formData: FormData): Promise<void> {

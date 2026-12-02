@@ -54,6 +54,7 @@ export const contentBriefVersion = pgTable("content_brief_version", {
   competitorSource: text("competitor_source"),
   confirmedAt: text("confirmed_at"),
   createdAt: text("created_at").notNull(),
+  storeContextJson: text("store_context_json"),
 }, (table) => [
   foreignKey({
     name: "content_brief_version_brief_fk",

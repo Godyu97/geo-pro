@@ -86,7 +86,7 @@ const sections: Record<Exclude<ExportScope, "profile" | "brands">, Slice[]> = {
     byId("plans", "content_plan", `src.question_cluster AS "questionCluster", src.coverage_json AS "coverageJson", src.updated_at AS "updatedAt"`),
     byId("briefs", "content_brief", `src.plan_id AS "planId", src.status AS "status", src.updated_at AS "updatedAt"`),
     byId("briefVersions", "content_brief_version", `src.brief_id AS "briefId", src.revision AS "revision", src.title_candidates_json AS "titleCandidatesJson",
-      src.fact_version_ids_json AS "factVersionIdsJson", src.created_at AS "createdAt"`),
+      src.fact_version_ids_json AS "factVersionIdsJson", src.store_context_json AS "storeContextJson", src.created_at AS "createdAt"`),
     byId("batches", "content_batch", `src.status AS "status", src.cost_ledger_json AS "costLedgerJson", src.updated_at AS "updatedAt"`),
     byId("batchUnits", "content_batch_unit", `src.batch_id AS "batchId", src.brief_id AS "briefId", src.status AS "status", src.updated_at AS "updatedAt"`),
     byId("versions", "content_version", `src.title AS "title", src.body_markdown AS "bodyMarkdown", src.claims_json AS "claimsJson",

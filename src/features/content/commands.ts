@@ -75,6 +75,7 @@ import {
   type UpdateVariantInput,
   type VerifyPublicationInput,
 } from "./contracts.ts";
+import { BrandStoreDao } from "../local-presence/store-dao.ts";
 import { ContentDao, type AssetRow, type BriefVersionRow, type ChannelVariantRow, type ContentVersionRow, type PackageRow, type PublicationRow, type UnitRow } from "./dao.ts";
 import { ContentMaintenanceAbort, openLinkedPublicationMaintenance } from "./maintenance.ts";
 import { ChannelProfileDao } from "../channel-variants/dao.ts";
@@ -235,6 +236,7 @@ function versionFromFields(
   brandId: string,
   revision: number,
   fields: BriefDraftFields,
+  store: BriefVersionRow["store"],
   createdAt: string,
   confirmedAt: string | null,
 ): BriefVersionRow {
@@ -252,6 +254,7 @@ function versionFromFields(
     titleCandidatesJson: JSON.stringify(fields.titleCandidates),
     factVersionIdsJson: JSON.stringify(fields.factVersionIds),
     competitorSource: fields.competitorSource ?? null,
+    store,
     confirmedAt,
     createdAt,
   };
@@ -343,37 +346,48 @@ export async function saveBriefDraft(
     if (!adopted) return denied("NOT_FOUND");
     const effectiveOwnerId = adopted;
     const brands = new BrandDao(tx);
+    if (!await brands.lockOwner(effectiveOwnerId)) return denied("NOT_FOUND");
+    if (await adoptOwner(tx, ownerId, input.brandId, "write", now) !== effectiveOwnerId) return denied("NOT_FOUND");
     const brand = await brands.owned(effectiveOwnerId, input.brandId);
     if (!brand || brand.status !== "active") return denied("NOT_FOUND");
 
     const dao = new ContentDao(tx);
-    let briefId = input.briefId;
     let planId = input.planId ?? null;
-    let previousPlanId: string | null = null;
+    const brief = input.briefId ? await dao.getBrief(effectiveOwnerId, input.brandId, input.briefId) : null;
+    if (input.briefId && !brief) return denied("NOT_FOUND");
+    if (brief?.status === "invalidated") return denied("INVALID_INPUT");
+    const latest = brief ? await dao.latestBriefVersion(brief.id) : null;
+    const storeId = input.storeId === undefined ? latest?.store?.id : input.storeId;
+    let store: BriefVersionRow["store"] = null;
+    const fields = { ...input.fields };
+    if (storeId) {
+      const [selected] = await new BrandStoreDao(tx).storesByIds(effectiveOwnerId, [storeId]);
+      if (selected?.brandId !== input.brandId) return denied("BRIEF_STORE_UNAVAILABLE");
+      const proposedArea = fields.applicableBoundary.trim();
+      if (proposedArea && proposedArea !== selected.serviceArea) return denied("BRIEF_STORE_AREA_MISMATCH");
+      store = { id: selected.id, name: selected.name, serviceArea: selected.serviceArea };
+      fields.applicableBoundary = store.serviceArea;
+    }
 
-    if (briefId) {
-      const brief = await dao.getBrief(effectiveOwnerId, input.brandId, briefId);
-      if (!brief) return denied("NOT_FOUND");
-      if (brief.status === "invalidated") return denied("INVALID_INPUT");
-      previousPlanId = brief.planId;
+    if (brief) {
+      const briefId = brief.id;
       if (input.questionCluster) {
         const plan = await ensureClusterPlan(dao, effectiveOwnerId, input.brandId, input.questionCluster, now);
         planId = plan.id;
       } else {
         planId = planId ?? brief.planId;
       }
-      const latest = await dao.latestBriefVersion(briefId);
       const revision = (latest?.revision ?? 0) + 1;
       const versionId = randomUUID();
       await dao.insertBriefVersion(
-        versionFromFields(versionId, briefId, input.brandId, revision, input.fields, now, null),
+        versionFromFields(versionId, briefId, input.brandId, revision, fields, store, now, null),
       );
       if (planId !== brief.planId) {
         await dao.updateBriefPlanAndStatus(briefId, planId, "draft", now);
       } else {
         await dao.updateBriefStatus(briefId, "draft", now);
       }
-      const planIdsToSync = [...new Set([previousPlanId, planId].filter((id): id is string => Boolean(id)))];
+      const planIdsToSync = [...new Set([brief.planId, planId].filter((id): id is string => Boolean(id)))];
       if (planIdsToSync.length > 0) {
         const ownedCitations = await dao.listOwnedPageCitations(effectiveOwnerId, input.brandId, 200);
         const publications = await dao.listClusterPublications(effectiveOwnerId, input.brandId, 200);
@@ -381,7 +395,7 @@ export async function saveBriefDraft(
           await syncClusterPlanCoverage(dao, effectiveOwnerId, input.brandId, syncId, now, ownedCitations, publications);
         }
       }
-      return { briefId, versionId, planId, gaps: contentBriefGaps(input.fields) };
+      return { briefId, versionId, planId, gaps: contentBriefGaps(fields) };
     }
 
     if (input.optimizationTaskId && !await new OptimizationDao(tx).getTask(effectiveOwnerId, input.brandId, input.optimizationTaskId)) {
@@ -392,7 +406,7 @@ export async function saveBriefDraft(
       planId = plan.id;
     }
 
-    briefId = randomUUID();
+    const briefId = randomUUID();
     const versionId = randomUUID();
     await dao.insertBrief({
       id: briefId,
@@ -404,11 +418,11 @@ export async function saveBriefDraft(
       createdAt: now,
       updatedAt: now,
     });
-    await dao.insertBriefVersion(versionFromFields(versionId, briefId, input.brandId, 1, input.fields, now, null));
+    await dao.insertBriefVersion(versionFromFields(versionId, briefId, input.brandId, 1, fields, store, now, null));
     if (planId) {
       await syncClusterPlanCoverage(dao, effectiveOwnerId, input.brandId, planId, now);
     }
-    return { briefId, versionId, planId, gaps: contentBriefGaps(input.fields) };
+    return { briefId, versionId, planId, gaps: contentBriefGaps(fields) };
   });
 }
 
@@ -558,7 +572,9 @@ async function generateOneUnit(params: {
         titleCandidates: fields.titleCandidates,
         audience: fields.audience,
         targetGap: fields.targetGap,
-        applicableBoundary: fields.applicableBoundary,
+        applicableBoundary: version.store
+          ? `${version.store.name}: ${version.store.serviceArea}`
+          : fields.applicableBoundary,
         primaryPage: fields.primaryPage,
         conversionAction: fields.conversionAction,
         competitorSource: fields.competitorSource,
@@ -1158,6 +1174,18 @@ export async function listApprovedBriefFacts(
   const versions = await new FactDao(db, scope).latestVersions();
   return (await usableFactVersions(db, scope, versions, today))
     .map((fact) => ({ id: fact.id, title: fact.fields.title, claim: fact.fields.claim }));
+}
+
+export async function listBriefStores(db: DatabaseConnection, actorId: string, brandId: string, requestedStoreId?: string) {
+  const scope = await authorizeBrandActor(db, actorId, brandId, "write");
+  if (!scope) return [];
+  const dao = new BrandStoreDao(db);
+  const stores = await dao.storesForBrand(scope.ownerId, brandId);
+  if (requestedStoreId && !stores.some((store) => store.id === requestedStoreId)) {
+    const [requested] = await dao.storesByIds(scope.ownerId, [requestedStoreId]);
+    if (requested?.brandId === brandId) stores.push(requested);
+  }
+  return stores.map(({ id, name, serviceArea }) => ({ id, name, serviceArea }));
 }
 
 export async function readBatch(

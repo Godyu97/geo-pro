@@ -9,15 +9,17 @@ import { brandFixtureOrigin, brandIntakeOrigin } from "../brands/intake";
 import { ApplyMockContentButton, ApplyMockPublicationButton } from "@/features/functional-mock/run-buttons";
 import { safeOptimizationReturnTo } from "../optimization/filters";
 import { workspaceBrandViewer } from "../team-access/brand-scope";
+import { brandIdSchema } from "../brands/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { exportConfirmAction, exportPreflightAction, generateBatchAction, saveBriefAction } from "./actions";
 import { BatchBriefPicker } from "./batch-brief-picker";
+import { BriefStoreFields } from "./brief-store-fields";
 import { ImageExportBlockers } from "./image-export-blockers";
 import { MediaExportBlockers } from "./version-media-reviews";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
-import { listApprovedBriefFacts, listBriefs, listContentVersions, readExportJob, type ContentVersionFilter } from "./commands";
-import { batchUiError, exportUiError, type ContentGapCode, type ExportUiError } from "./contracts";
+import { listApprovedBriefFacts, listBriefs, listBriefStores, listContentVersions, readExportJob, type ContentVersionFilter } from "./commands";
+import { batchUiError, briefStoreErrorSchema, exportUiError, type ContentGapCode, type ExportUiError } from "./contracts";
 import { briefDisplayTitle, MAX_BATCH_BRIEFS, normalizeBriefPrimaryPage, type ClusterPlanView, type PageEvidenceBasis } from "./rules";
 
 const emptyClass = "rounded-2xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground";
@@ -420,10 +422,15 @@ export default async function ContentListPage({
   const filter: ContentVersionFilter | undefined = params.filter === "pending_review" || params.filter === "deliverable"
     ? params.filter
     : undefined;
-  const [versionList, approvedFacts] = await Promise.all([
+  const requestedStoreId = brandIdSchema.safeParse(params.storeId).data;
+  const [versionList, approvedFacts, stores] = await Promise.all([
     listContentVersions(connection, session.user.id, brandId, 50, filter),
     canEdit ? listApprovedBriefFacts(connection, session.user.id, brandId) : Promise.resolve([]),
+    canEdit ? listBriefStores(connection, session.user.id, brandId, requestedStoreId) : Promise.resolve([]),
   ]);
+  const initialStore = stores.find((store) => store.id === requestedStoreId);
+  const storeError = briefStoreErrorSchema.safeParse(params.storeError).data
+    ?? (params.storeId !== undefined && !initialStore ? "BRIEF_STORE_UNAVAILABLE" : undefined);
   const versions = "versions" in versionList ? versionList.versions : [];
   const filters = [
     { key: undefined, label: t("filterAll") },
@@ -507,7 +514,7 @@ export default async function ContentListPage({
               </Button>
             ) : null}
           </div>
-          <form key={`${prefillCluster}::${prefillPrimaryPage}::${prefillTaskId}`} action={saveBriefAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
+          <form key={`${prefillCluster}::${prefillPrimaryPage}::${prefillTaskId}::${initialStore?.id ?? ""}`} action={saveBriefAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
             <input type="hidden" name="brandId" value={brandId} />
             {prefillTaskId ? <input type="hidden" name="optimizationTaskId" value={prefillTaskId} /> : null}
             <label className="block min-w-0 text-sm break-words sm:col-span-2">
@@ -522,10 +529,18 @@ export default async function ContentListPage({
               <span className="mb-1 block text-muted-foreground">{t("targetGap")}</span>
               <input name="targetGap" className={fieldClass} />
             </label>
-            <label className="block min-w-0 text-sm break-words">
-              <span className="mb-1 block text-muted-foreground">{t("boundary")}</span>
-              <input name="applicableBoundary" className={fieldClass} />
-            </label>
+            <BriefStoreFields
+              stores={stores}
+              initialStoreId={initialStore?.id}
+              initialBoundary={initialStore?.serviceArea ?? ""}
+              fieldClass={fieldClass}
+              label={t("briefStoreLabel")}
+              noStoreLabel={t("briefNoStore")}
+              boundaryLabel={t("boundary")}
+              serviceAreaLabel={t("briefStoreServiceArea")}
+              mismatchMessage={t("BRIEF_STORE_AREA_MISMATCH")}
+              serverError={storeError ? t(storeError) : undefined}
+            />
             <label className="block min-w-0 text-sm break-words">
               <span className="mb-1 block text-muted-foreground">{t("primaryPage")}</span>
               <input name="primaryPage" defaultValue={prefillPrimaryPage} className={fieldClass} />

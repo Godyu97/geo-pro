@@ -1162,6 +1162,7 @@ CREATE TABLE `content_brief_version` (
 	`competitor_source` text,
 	`confirmed_at` text,
 	`created_at` text NOT NULL,
+	`store_context_json` text,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`brief_id`) REFERENCES `content_brief`(`id`) ON UPDATE no action ON DELETE cascade,
 	CONSTRAINT "content_brief_version_state_check" CHECK("content_brief_version"."revision" > 0

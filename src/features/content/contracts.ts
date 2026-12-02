@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { serviceAreaSchema, storeNameSchema } from "../local-presence/store-contracts.ts";
 import type { MediaKind } from "../local-presence/media-contracts.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 
@@ -141,6 +142,8 @@ export const contentErrors = {
   PRIMARY_PAGE_MISSING: 422,
   APPROVAL_REQUIRED: 422,
   FACT_INVALID: 422,
+  BRIEF_STORE_UNAVAILABLE: 404,
+  BRIEF_STORE_AREA_MISMATCH: 422,
   UNGROUNDED_CLAIM: 422,
   INVALID_MODEL_OUTPUT: 422,
   AI_UNAVAILABLE: 503,
@@ -226,11 +229,21 @@ export const briefDraftFieldsSchema = z.strictObject({
 });
 export type BriefDraftFields = z.infer<typeof briefDraftFieldsSchema>;
 
+export const briefStoreSchema = z.strictObject({
+  id: brandIdSchema,
+  name: storeNameSchema,
+  serviceArea: serviceAreaSchema,
+});
+export type BriefStore = z.infer<typeof briefStoreSchema>;
+
+export const briefStoreErrorSchema = z.enum(["BRIEF_STORE_UNAVAILABLE", "BRIEF_STORE_AREA_MISMATCH"]);
+
 export const saveBriefDraftSchema = z.strictObject({
   action: z.literal("save-brief-draft"),
   brandId: brandIdSchema,
   operationId: brandIdSchema,
   briefId: brandIdSchema.optional(),
+  storeId: brandIdSchema.nullable().optional(),
   planId: brandIdSchema.nullable().optional(),
   optimizationTaskId: brandIdSchema.nullable().optional(),
   questionCluster: z.string().min(1).max(128).optional(),

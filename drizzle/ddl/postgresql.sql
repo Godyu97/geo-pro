@@ -1001,6 +1001,7 @@ CREATE TABLE "content_brief_version" (
 	"competitor_source" text,
 	"confirmed_at" text,
 	"created_at" text NOT NULL,
+	"store_context_json" text,
 	CONSTRAINT "content_brief_version_state_check" CHECK ("content_brief_version"."revision" > 0
     and "content_brief_version"."template_kind" in ('fact_faq', 'scenario_solution', 'verifiable_comparison')
     and length("content_brief_version"."title_candidates_json") > 1

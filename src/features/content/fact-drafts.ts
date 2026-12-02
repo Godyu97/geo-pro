@@ -187,7 +187,11 @@ export async function draftContentFromBrief(
   if (facts.some((fact) => !fact)) return failure("FACT_INVALID");
   const usable = facts.filter((fact): fact is FactVersion => fact !== undefined);
   const promptFacts = usable.map(publicFact);
-  const allowedCorpus = promptFacts.map((fact) => Object.values(fact).join("\n")).join("\n");
+  const allowedCorpus = [
+    ...promptFacts.map((fact) => Object.values(fact).join("\n")),
+    latest.store?.name,
+    latest.store?.serviceArea,
+  ].join("\n");
 
   const env = options.env ?? process.env;
   if (!isAiConfigured(env)) return failure("AI_UNAVAILABLE");
@@ -195,7 +199,9 @@ export async function draftContentFromBrief(
   let response;
   try {
     response = await createAiResponse({
-      instructions: draftInstructions,
+      instructions: latest.store
+        ? `${draftInstructions} For local service coverage, use only the selected store and its supplied service area in brief.store.`
+        : draftInstructions,
       input: JSON.stringify({
         brief: {
           audience: fields.audience,
@@ -206,6 +212,7 @@ export async function draftContentFromBrief(
           templateKind: fields.templateKind,
           titleCandidates: fields.titleCandidates,
           competitorSource: fields.competitorSource ?? null,
+          ...(latest.store ? { store: { name: latest.store.name, serviceArea: latest.store.serviceArea } } : {}),
         },
         facts: promptFacts,
       }),
