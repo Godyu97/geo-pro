@@ -462,11 +462,14 @@ export async function saveChannelVariantAction(formData: FormData) {
 export async function approveChannelVariantAction(formData: FormData) {
   const session = await requireSession();
   const base = channelCommand(formData);
-  const parsed = approveChannelVariantSchema.safeParse({ action: "approve-channel-variant", ...base });
+  const parsed = approveChannelVariantSchema.safeParse({
+    action: "approve-channel-variant", ...base, expectedFingerprint: formData.get("expectedFingerprint") ?? undefined,
+  });
   if (!parsed.success) return { ok: false as const, error: "INVALID_INPUT" as const };
   const result = await approveChannelVariant(getConnection(), session.user.id, parsed.data);
   if ("error" in result) return { ok: false as const, error: result.error };
   revalidatePath(variantPath(parsed.data.versionId));
+  revalidatePath(versionPath(parsed.data.versionId));
   return { ok: true as const };
 }
 

@@ -8,6 +8,7 @@ import { formatNumber } from "@/lib/i18n/format";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Button } from "@/components/ui/button";
 import { listChannelProfiles } from "../channel-variants/commands";
+import { normalizeChannelVariantMarkdown } from "../channel-variants/rules";
 import { contentErrors, type ContentError } from "./contracts";
 import { readChannelVariants } from "./commands";
 import {
@@ -63,28 +64,36 @@ function VariantCanvas({
 function nextChannelVariant(
   variants: ReadonlyArray<{
     channel: string;
+    canApprove: boolean;
+    approvalStatus: "draft" | "approved";
     rejection: "body_diverged" | "master_unapproved" | "variant_unapproved" | "channel_blocked" | null;
   }>,
   readOnly: boolean,
+  canEdit: boolean,
+  canExport: boolean,
 ): ChannelVariantNext {
   if (readOnly) return { kind: "readonly", channel: variants[0]?.channel ?? "" };
-  const diverged = variants.find((item) => item.rejection === "body_diverged");
-  if (diverged) return { kind: "diverged", channel: diverged.channel };
+  const diverged = variants.find((item) => item.rejection === "body_diverged" && item.approvalStatus === "draft");
+  if (diverged && canEdit) return { kind: "diverged", channel: diverged.channel };
   const master = variants.find((item) => item.rejection === "master_unapproved");
   if (master) return { kind: "master", channel: master.channel };
   const unapproved = variants.find((item) => item.rejection === "variant_unapproved");
-  if (unapproved) return { kind: "unapproved", channel: unapproved.channel };
-  const exportable = variants.find((item) => item.rejection == null);
-  if (exportable) return { kind: "export", channel: exportable.channel };
+  const reviewable = variants.find((item) => item.canApprove
+    && (item.rejection === "variant_unapproved" || (item.rejection === "body_diverged" && item.approvalStatus === "draft")));
+  if (reviewable) return { kind: "unapproved", channel: reviewable.channel };
+  const exportable = variants.find((item) => item.rejection == null || (item.rejection === "body_diverged" && item.approvalStatus === "approved"));
+  if (exportable && canExport) return { kind: "export", channel: exportable.channel };
+  if (unapproved || diverged) return { kind: "waiting", channel: (unapproved ?? diverged)?.channel ?? "" };
   const blocked = variants.find((item) => item.rejection === "channel_blocked");
   if (blocked) return { kind: "blocked", channel: blocked.channel };
-  return { kind: "empty", channel: "" };
+  return canEdit ? { kind: "empty", channel: "" } : { kind: "readonly", channel: exportable?.channel ?? "" };
 }
 
 function taskCopy(t: Awaited<ReturnType<typeof getTranslator<"content">>>, next: ChannelVariantNext) {
   if (next.kind === "readonly") return t("readOnly");
   if (next.kind === "diverged") return t("channelVariantTaskDiverged");
   if (next.kind === "unapproved") return t("channelVariantTaskUnapproved");
+  if (next.kind === "waiting") return t("channelVariantTaskWaiting");
   if (next.kind === "master") return t("channelVariantTaskMaster");
   if (next.kind === "blocked") return t("channelVariantTaskBlocked");
   if (next.kind === "export") return t("channelVariantTaskExport");
@@ -129,7 +138,9 @@ export default async function ChannelVariantsPage({
 
   let profiles: Awaited<ReturnType<typeof listChannelProfiles>> | { error: "SERVICE_UNAVAILABLE" };
   try {
-    profiles = await listChannelProfiles(getConnection(), session.user.id, detail.version.brandId);
+    profiles = detail.canEdit
+      ? await listChannelProfiles(getConnection(), session.user.id, detail.version.brandId)
+      : { brandId: detail.version.brandId, readOnly: true, versions: [] };
   } catch {
     console.error("content-channel-variants-profiles-failed", { versionId });
     profiles = { error: "SERVICE_UNAVAILABLE" };
@@ -157,8 +168,8 @@ export default async function ChannelVariantsPage({
   const errors = Object.fromEntries(
     (Object.keys(contentErrors) as ContentError[]).map((code) => [code, t(code)]),
   );
-  const next = nextChannelVariant(detail.variants, detail.readOnly);
-  const primaryIsBack = next.kind === "master" || next.kind === "blocked" || next.kind === "readonly";
+  const next = nextChannelVariant(detail.variants, detail.readOnly, detail.canEdit, detail.canExport);
+  const primaryIsBack = next.kind === "master" || next.kind === "blocked" || next.kind === "readonly" || next.kind === "waiting";
   const related = [
     ...back,
     { href: `/dashboard/content/channel-profiles?brandId=${detail.version.brandId}`, label: t("channelProfilesLink") },
@@ -172,8 +183,6 @@ export default async function ChannelVariantsPage({
       primary={(
         <ChannelVariantPrimary
           next={next}
-          brandId={detail.version.brandId}
-          versionId={detail.version.id}
           versionHref={versionHref}
           className={actionClass}
           copy={{
@@ -181,7 +190,6 @@ export default async function ChannelVariantsPage({
             approve: t("approveChannelVariant"),
             export: t("exportChannelVariant"),
             back: t("backToVersion"),
-            errors,
           }}
         />
       )}
@@ -206,8 +214,10 @@ export default async function ChannelVariantsPage({
         variants={detail.variants.map((item) => ({
           id: item.id,
           channel: item.channel,
-          bodyMarkdown: item.bodyMarkdown,
+          bodyMarkdown: normalizeChannelVariantMarkdown(item.bodyMarkdown),
           approvalStatus: item.approvalStatus,
+          canApprove: item.canApprove,
+          reviewFingerprint: item.reviewFingerprint,
           needsOwnApproval: item.needsOwnApproval,
           blocked: item.blocked,
           rejection: item.rejection,
@@ -228,7 +238,8 @@ export default async function ChannelVariantsPage({
             limit: limitLabel(item.maxCharacters),
           }),
         }))}
-        readOnly={detail.readOnly}
+        canEdit={detail.canEdit}
+        canExport={detail.canExport}
         copy={{
           channel: t("channel"),
           body: t("bodyMarkdown"),
@@ -250,6 +261,7 @@ export default async function ChannelVariantsPage({
           exported: t("channelVariantExportDone"),
           empty: t("channelVariantEmpty"),
           unsaved: t("channelVariantUnsaved"),
+          saveBeforeReview: t("channelVariantSaveBeforeReview"),
           hint: t("channelVariantsHint"),
           pin: t("channelVariantPin"),
           pinRequired: t("channelVariantPinRequired"),

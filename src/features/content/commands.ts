@@ -70,6 +70,7 @@ import { ChannelProfileDao } from "../channel-variants/dao.ts";
 import {
   channelVariantFingerprint,
   exceedsPinnedCharacterLimit,
+  normalizeChannelVariantMarkdown,
   variantNeedsOwnApproval,
   variantRejection,
   type VariantRejectionCode,
@@ -2170,6 +2171,7 @@ async function readStoredPackageFiles(
 }
 
 type VariantPackageSource = {
+  variantId: string;
   bodyMarkdown: string;
   targetChannel: string;
   approvalId: string;
@@ -2192,11 +2194,13 @@ async function assemblePackage(
   const projected = source
     ? { ...version, bodyMarkdown: source.bodyMarkdown, targetChannel: source.targetChannel }
     : version;
-  const fingerprint = versionFingerprint(projected);
+  const projectedFingerprint = versionFingerprint(projected);
   const approvals = await dao.listApprovalsForVersions(ownerId, [version.id]);
   const approval = source
-    ? approvals.find((item) => item.id === source.approvalId && item.contentFingerprint === fingerprint) ?? null
-    : approvals.find((item) => item.contentFingerprint === fingerprint) ?? null;
+    ? approvals.find((item) => item.id === source.approvalId
+      && matchesChannelVariantApproval(item.contentFingerprint, source.variantId, projectedFingerprint)) ?? null
+    : approvals.find((item) => item.contentFingerprint === projectedFingerprint) ?? null;
+  const fingerprint = approval?.contentFingerprint ?? projectedFingerprint;
   if (kind === "formal") {
     // Channel variants assemble directly and do not go through export preflight.
     if (source) {
@@ -3168,6 +3172,7 @@ function presentChannelVariant(row: ChannelVariantRow, version: ContentVersionRo
     blocked: row.blocked === 1,
     rejection,
     fingerprint: row.fingerprint,
+    reviewFingerprint: channelVariantReviewFingerprint(row, version),
     channelProfileVersionId: row.channelProfileVersionId,
     profileVersionNumber: row.profileVersionNumber,
     profileMaxCharacters: row.profileMaxCharacters,
@@ -3175,6 +3180,35 @@ function presentChannelVariant(row: ChannelVariantRow, version: ContentVersionRo
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+}
+
+function channelVariantReviewFingerprint(row: ChannelVariantRow, version: ContentVersionRow) {
+  return versionFingerprint({ ...version, bodyMarkdown: row.bodyMarkdown, targetChannel: row.channel });
+}
+
+function channelVariantApprovalFingerprint(variantId: string, projectedFingerprint: string) {
+  return createHash("sha256").update(JSON.stringify([variantId, projectedFingerprint])).digest("hex");
+}
+
+function matchesChannelVariantApproval(fingerprint: string, variantId: string, projectedFingerprint: string) {
+  // Existing variant approvals stored the projected fingerprint directly.
+  return fingerprint === projectedFingerprint
+    || fingerprint === channelVariantApprovalFingerprint(variantId, projectedFingerprint);
+}
+
+async function resolveChannelVariantViewer(
+  db: QueryConnection,
+  actorId: string,
+  identity: { brandId: string; ownerId: string } | null,
+) {
+  if (!identity) return null;
+  const viewer = await authorizeBrandViewer(db, actorId, identity.brandId);
+  const ownerId = viewer?.ownerId ?? await delegatedOwnerId(db, actorId, identity.brandId, "content");
+  if (ownerId !== identity.ownerId) return null;
+  const brand = await new BrandDao(db).owned(ownerId, identity.brandId);
+  const restricted = viewer?.isPlatformAdmin === true
+    || (viewer?.role === "read_only" && !viewer.allowedActions?.includes("download"));
+  return brand ? { brand, ownerId, restricted } : null;
 }
 
 function profileLimitExceeded(row: ChannelVariantRow) {
@@ -3185,18 +3219,30 @@ function profileLimitExceeded(row: ChannelVariantRow) {
 
 export async function readChannelVariants(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   versionId: string,
 ) {
   const dao = new ContentDao(db);
-  const version = await dao.getContentVersion(ownerId, versionId);
+  const view = await resolveChannelVariantViewer(db, actorId, await dao.contentVersionIdentity(versionId));
+  if (!view) return denied("NOT_FOUND");
+  const { brand, ownerId } = view;
+  const version = await ownedVersion(dao, ownerId, brand.id, versionId);
   if (!version) return denied("NOT_FOUND");
-  const brand = await new BrandDao(db).owned(ownerId, version.brandId);
-  if (!brand) return denied("NOT_FOUND");
-  const [rows, images] = await Promise.all([
+  const [rows, editOwner, exportOwner, approvalAccess] = await Promise.all([
     dao.listChannelVariants(ownerId, version.id),
-    invalidImagesByVersion(db, ownerId, version.brandId, [version.id]),
+    adoptOwner(db, actorId, brand.id, "write"),
+    adoptOwner(db, actorId, brand.id, "download"),
+    resolveContentApprovalAccess(db, actorId, brand.id),
   ]);
+  const canEdit = editOwner === ownerId;
+  const canExport = exportOwner === ownerId;
+  const approvalScope = approvalAccess.ok && approvalAccess.ownerId === ownerId ? approvalAccess.scope : null;
+  const variants = rows.map((row) => ({
+    ...presentChannelVariant(row, version),
+    canApprove: version.status === "approved" && row.blocked === 0 && approvalScope !== null && (!approvalScope.dual
+      || (approvalScope.matchingDuty && (row.authorId ?? row.ownerId) !== actorId)),
+  }));
+  const images = view.restricted ? null : await invalidImagesByVersion(db, ownerId, brand.id, [version.id]);
   return {
     version: {
       id: version.id,
@@ -3206,44 +3252,56 @@ export async function readChannelVariants(
       status: version.status,
       targetChannel: version.targetChannel,
     },
-    variants: rows.map((row) => presentChannelVariant(row, version)),
-    invalidImageAssets: images.get(version.id) ?? [],
-    readOnly: brand.status !== "active",
+    variants,
+    invalidImageAssets: images?.get(version.id) ?? [],
+    canEdit,
+    canExport,
+    readOnly: !canEdit && !canExport && !variants.some((variant) => variant.canApprove),
   };
 }
 
 export async function readChannelVariant(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   variantId: string,
 ) {
   const dao = new ContentDao(db);
+  const view = await resolveChannelVariantViewer(db, actorId, await dao.channelVariantIdentity(variantId));
+  if (!view) return denied("NOT_FOUND");
+  const { brand, ownerId } = view;
   const row = await dao.getChannelVariant(ownerId, variantId);
-  if (!row) return denied("NOT_FOUND");
-  const version = await dao.getContentVersion(ownerId, row.contentVersionId);
-  if (!version || version.brandId !== row.brandId) return denied("NOT_FOUND");
-  const brand = await new BrandDao(db).owned(ownerId, row.brandId);
-  if (!brand) return denied("NOT_FOUND");
-  const images = await invalidImagesByVersion(db, ownerId, row.brandId, [version.id]);
+  if (!row || row.brandId !== brand.id) return denied("NOT_FOUND");
+  const version = await ownedVersion(dao, ownerId, brand.id, row.contentVersionId);
+  if (!version) return denied("NOT_FOUND");
+  const [images, editOwner] = await Promise.all([
+    view.restricted ? null : invalidImagesByVersion(db, ownerId, brand.id, [version.id]),
+    adoptOwner(db, actorId, brand.id, "write"),
+  ]);
   return {
     variant: presentChannelVariant(row, version),
-    invalidImageAssets: images.get(version.id) ?? [],
-    readOnly: brand.status !== "active",
+    invalidImageAssets: images?.get(version.id) ?? [],
+    readOnly: editOwner !== ownerId,
   };
 }
 
 export async function saveChannelVariant(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: SaveChannelVariantInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
+  const access = await resolveContentAccess(db, actorId, input.brandId, "write", clock());
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
   return locked(db, ownerId, async (transaction) => {
+    const now = clock();
+    const current = await resolveContentAccess(transaction, actorId, input.brandId, "write", now);
+    if (!current.ok) return denied(current.error);
+    if (current.ownerId !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
     if (!version) return denied("NOT_FOUND");
-    const now = clock();
     const existing = await dao.getChannelVariantForVersion(ownerId, version.id, input.channel);
     const profiles = new ChannelProfileDao(transaction);
     let pinnedId: string | null = existing?.channelProfileVersionId ?? null;
@@ -3262,25 +3320,28 @@ export async function saveChannelVariant(
     } else if (input.profileVersionId && input.profileVersionId !== existing.channelProfileVersionId) {
       return denied("PROFILE_PIN_LOCKED");
     }
-    const bodyChanged = !existing || existing.bodyMarkdown !== input.bodyMarkdown;
+    const normalizedBody = normalizeChannelVariantMarkdown(input.bodyMarkdown);
+    const bodyChanged = !existing || normalizeChannelVariantMarkdown(existing.bodyMarkdown) !== normalizedBody;
+    const bodyMarkdown = existing && !bodyChanged ? existing.bodyMarkdown : normalizedBody;
     const approvalStatus = bodyChanged || !existing ? "draft" as const : existing.approvalStatus;
     const approvalId = bodyChanged || !existing ? null : existing.approvalId;
     const needs = variantNeedsOwnApproval(version.status === "approved", {
       id: existing?.id ?? version.id,
       channel: input.channel,
       approved: approvalStatus === "approved",
-      body: input.bodyMarkdown,
+      body: bodyMarkdown,
     }, version.bodyMarkdown);
-    const fingerprint = channelVariantFingerprint(input.channel, input.bodyMarkdown);
+    const fingerprint = channelVariantFingerprint(input.channel, bodyMarkdown);
     const needsFlag = needs ? 1 : 0;
     if (!existing) {
       const row: ChannelVariantRow = {
         id: randomUUID(),
         brandId: input.brandId,
         ownerId,
+        authorId: actorId,
         contentVersionId: version.id,
         channel: input.channel,
-        bodyMarkdown: input.bodyMarkdown,
+        bodyMarkdown,
         approvalStatus,
         approvalId,
         needsOwnApproval: needsFlag,
@@ -3301,7 +3362,8 @@ export async function saveChannelVariant(
     }
     const next: ChannelVariantRow = {
       ...existing,
-      bodyMarkdown: input.bodyMarkdown,
+      bodyMarkdown,
+      authorId: bodyChanged ? actorId : existing.authorId,
       approvalStatus,
       approvalId,
       needsOwnApproval: needsFlag,
@@ -3315,64 +3377,97 @@ export async function saveChannelVariant(
 
 export async function approveChannelVariant(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: ApproveChannelVariantInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
+  const access = await resolveContentApprovalAccess(db, actorId, input.brandId, clock());
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
   return locked(db, ownerId, async (transaction) => {
+    const now = clock();
+    const current = await resolveContentApprovalAccess(transaction, actorId, input.brandId, now);
+    if (!current.ok) return denied(current.error);
+    if (current.ownerId !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
     if (!version) return denied("NOT_FOUND");
     const variant = await dao.getChannelVariantForVersion(ownerId, version.id, input.channel);
     if (!variant) return denied("NOT_FOUND");
-    const projected = { ...version, bodyMarkdown: variant.bodyMarkdown, targetChannel: variant.channel };
-    const contentFingerprint = versionFingerprint(projected);
-    const now = clock();
-    if (variant.approvalStatus === "approved" && variant.approvalId) {
-      const own = (await dao.listApprovals(ownerId, version.id)).find((item) =>
-        item.id === variant.approvalId
-        && item.decision === "approved"
-        && item.contentFingerprint === contentFingerprint);
-      if (own) return { variant: presentChannelVariant(variant, version), approvalId: own.id, replayed: true };
-    }
-    const approvalId = randomUUID();
-    await dao.insertApproval({
-      id: approvalId,
+    const separated = await rejectIfSeparated(transaction, {
+      scope: current.scope,
       brandId: input.brandId,
-      ownerId,
-      contentVersionId: version.id,
-      contentFingerprint,
-      factVersionIdsJson: version.factVersionIdsJson,
-      decision: "approved",
-      actorId: ownerId,
-      createdAt: now,
+      versionId: variant.id,
+      kind: "content",
+      authorId: variant.authorId ?? variant.ownerId,
+      actorId,
+      now,
     });
-    const needs = variantNeedsOwnApproval(version.status === "approved", {
-      id: variant.id,
-      channel: variant.channel,
-      approved: true,
-      body: variant.bodyMarkdown,
-    }, version.bodyMarkdown);
-    const next: ChannelVariantRow = {
-      ...variant,
-      approvalStatus: "approved",
-      approvalId,
-      needsOwnApproval: needs ? 1 : 0,
-      updatedAt: now,
-    };
-    await dao.updateChannelVariantApproval(next);
-    return { variant: presentChannelVariant(next, version), approvalId, replayed: false };
+    if (!separated.ok) return denied(separated.error);
+    if (variant.blocked === 1) return denied("VARIANT_CHANNEL_BLOCKED");
+    if (version.status !== "approved") return denied("APPROVAL_REQUIRED");
+    const reviewFingerprint = channelVariantReviewFingerprint(variant, version);
+    if (input.expectedFingerprint && input.expectedFingerprint !== reviewFingerprint) return denied("OPERATION_CONFLICT");
+    const factVersionIds = parseIds(version.factVersionIdsJson);
+    if (factVersionIds.length === 0) return denied("FACT_INVALID");
+
+    const gate = await withEligibleFacts(
+      db,
+      { ownerId, brandId: input.brandId },
+      { factVersionIds, contentVersionId: version.id, stage: "review" },
+      async () => {
+        if (variant.approvalStatus === "approved" && variant.approvalId) {
+          const own = (await dao.listApprovals(ownerId, version.id)).find((item) =>
+            item.id === variant.approvalId
+            && item.decision === "approved"
+            && matchesChannelVariantApproval(item.contentFingerprint, variant.id, reviewFingerprint));
+          if (own) return { variant: presentChannelVariant(variant, version), approvalId: own.id, replayed: true };
+        }
+        const approvalId = randomUUID();
+        await dao.insertApproval({
+          id: approvalId,
+          brandId: input.brandId,
+          ownerId,
+          contentVersionId: version.id,
+          contentFingerprint: channelVariantApprovalFingerprint(variant.id, reviewFingerprint),
+          factVersionIdsJson: version.factVersionIdsJson,
+          decision: "approved",
+          actorId,
+          createdAt: now,
+        });
+        const needs = variantNeedsOwnApproval(true, { ...asChannelVariant(variant), approved: true }, version.bodyMarkdown);
+        const next: ChannelVariantRow = {
+          ...variant,
+          approvalStatus: "approved",
+          approvalId,
+          needsOwnApproval: needs ? 1 : 0,
+          updatedAt: now,
+        };
+        await dao.updateChannelVariantApproval(next);
+        return { variant: presentChannelVariant(next, version), approvalId, replayed: false };
+      },
+      () => new Date(now),
+      transaction,
+    );
+    return "error" in gate ? factFailure(gate) : gate.data;
   });
 }
 
 export async function blockChannelVariant(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: BlockChannelVariantInput,
   clock: Clock = () => new Date().toISOString(),
 ) {
+  const access = await resolveContentAccess(db, actorId, input.brandId, "write", clock());
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
   return locked(db, ownerId, async (transaction) => {
+    const now = clock();
+    const current = await resolveContentAccess(transaction, actorId, input.brandId, "write", now);
+    if (!current.ok) return denied(current.error);
+    if (current.ownerId !== ownerId) return denied("NOT_FOUND");
     if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
     const dao = new ContentDao(transaction);
     const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
@@ -3380,7 +3475,6 @@ export async function blockChannelVariant(
     const variant = await dao.getChannelVariantForVersion(ownerId, version.id, input.channel);
     if (!variant) return denied("NOT_FOUND");
     if (variant.blocked === 1) return { variant: presentChannelVariant(variant, version), replayed: true };
-    const now = clock();
     await dao.blockChannelVariant(ownerId, variant.id, now);
     const next: ChannelVariantRow = { ...variant, blocked: 1, updatedAt: now };
     return { variant: presentChannelVariant(next, version), replayed: false };
@@ -3389,76 +3483,61 @@ export async function blockChannelVariant(
 
 export async function exportChannelVariant(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: ExportChannelVariantInput,
   clock: Clock = () => new Date().toISOString(),
   options: ObjectCommandOptions = {},
 ) {
-  if (!await activeBrand(db, ownerId, input.brandId)) return denied("NOT_FOUND");
-  const dao = new ContentDao(db);
-  const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
-  if (!version) return denied("NOT_FOUND");
-  const variant = await dao.getChannelVariantForVersion(ownerId, version.id, input.channel);
-  if (!variant) return denied("NOT_FOUND");
-  const imageFailure = await imageDeliveryFailure(db, ownerId, input.brandId, version.id);
-  if (imageFailure) return imageFailure;
-  const limited = profileLimitExceeded(variant);
-  if (limited) return limited;
-  if (variant.blocked === 1) return denied("VARIANT_CHANNEL_BLOCKED");
-  const gateVariant = asChannelVariant(variant);
-  if (variantNeedsOwnApproval(version.status === "approved", gateVariant, version.bodyMarkdown) || !variant.approvalId) {
-    return denied("VARIANT_REAPPROVAL_REQUIRED");
-  }
+  const access = await resolveContentAccess(db, actorId, input.brandId, "download", clock());
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
+  return locked(db, ownerId, async (transaction) => {
+    const now = clock();
+    const current = await resolveContentAccess(transaction, actorId, input.brandId, "download", now);
+    if (!current.ok) return denied(current.error);
+    if (current.ownerId !== ownerId) return denied("NOT_FOUND");
+    if (!await activeBrand(transaction, ownerId, input.brandId)) return denied("NOT_FOUND");
+    const dao = new ContentDao(transaction);
+    const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
+    if (!version) return denied("NOT_FOUND");
+    const variant = await dao.getChannelVariantForVersion(ownerId, version.id, input.channel);
+    if (!variant) return denied("NOT_FOUND");
+    const imageFailure = await imageDeliveryFailure(transaction, ownerId, input.brandId, version.id);
+    if (imageFailure) return imageFailure;
+    const limited = profileLimitExceeded(variant);
+    if (limited) return limited;
+    if (variant.blocked === 1) return denied("VARIANT_CHANNEL_BLOCKED");
+    const { approvalId } = variant;
+    if (!approvalId || variant.approvalStatus !== "approved" || version.status !== "approved") {
+      return denied("VARIANT_REAPPROVAL_REQUIRED");
+    }
+    const factVersionIds = parseIds(version.factVersionIdsJson);
+    if (factVersionIds.length === 0) return denied("FACT_INVALID");
 
-  const now = clock();
-  const gate = await withEligibleFacts(
-    db,
-    { ownerId, brandId: input.brandId },
-    { factVersionIds: parseIds(version.factVersionIdsJson), contentVersionId: version.id, stage: "delivery" },
-    async (transaction) => {
-      const txDao = new ContentDao(transaction);
-      const currentVersion = await ownedVersion(txDao, ownerId, input.brandId, input.versionId);
-      const current = currentVersion
-        ? await txDao.getChannelVariantForVersion(ownerId, currentVersion.id, input.channel)
-        : null;
-      if (!currentVersion || !current || !current.approvalId) {
-        return { ok: false as const, error: "NOT_FOUND" as const };
-      }
-      const imageFailure = await imageDeliveryFailure(transaction, ownerId, input.brandId, currentVersion.id);
-      if (imageFailure) return { ok: false as const, ...imageFailure };
-      if (current.channelProfileVersionId && current.profileVersionNumber == null) {
-        return { ok: false as const, error: "NOT_FOUND" as const };
-      }
-      if (exceedsPinnedCharacterLimit(current.bodyMarkdown, current.profileMaxCharacters)) {
-        return { ok: false as const, error: "PROFILE_LIMIT_EXCEEDED" as const };
-      }
-      if (current.blocked === 1) return { ok: false as const, error: "VARIANT_CHANNEL_BLOCKED" as const };
-      if (variantNeedsOwnApproval(currentVersion.status === "approved", asChannelVariant(current), currentVersion.bodyMarkdown)) {
-        return { ok: false as const, error: "VARIANT_REAPPROVAL_REQUIRED" as const };
-      }
-      return assemblePackage(
+    const gate = await withEligibleFacts(
+      db,
+      { ownerId, brandId: input.brandId },
+      { factVersionIds, contentVersionId: version.id, stage: "delivery" },
+      () => assemblePackage(
         transaction,
         db,
         ownerId,
         input.brandId,
-        currentVersion.id,
+        version.id,
         "formal",
         now,
         { ...options, connection: transaction },
-        {
-          bodyMarkdown: current.bodyMarkdown,
-          targetChannel: current.channel,
-          approvalId: current.approvalId,
-        },
-      );
-    },
-    () => new Date(now),
-  );
-  if ("error" in gate) return factFailure(gate);
-  if (!gate.data.ok) return denied(gate.data.error, gate.data.gaps, gate.data.blockers);
-  return {
-    package: summarizePackage(gate.data.row),
-    approvalId: gate.data.row.approvalId,
-    replayed: false,
-  };
+        { variantId: variant.id, bodyMarkdown: variant.bodyMarkdown, targetChannel: variant.channel, approvalId },
+      ),
+      () => new Date(now),
+      transaction,
+    );
+    if ("error" in gate) return factFailure(gate);
+    if (!gate.data.ok) return denied(gate.data.error, gate.data.gaps, gate.data.blockers);
+    return {
+      package: summarizePackage(gate.data.row),
+      approvalId: gate.data.row.approvalId,
+      replayed: false,
+    };
+  });
 }

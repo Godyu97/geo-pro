@@ -244,7 +244,7 @@ export default async function ContentVersionPage({
   const headerPreflight = canEdit && status === "approved" && approvalCurrent;
   const links = [
     { href: `/dashboard/content?brandId=${encodeURIComponent(version.brandId)}`, label: t("backToVersions") },
-    ...(canAccessDelivery ? [{ href: `/dashboard/content/versions/${version.id}/variants`, label: t("openChannelVariants") }] : []),
+    { href: `/dashboard/content/versions/${version.id}/variants`, label: t("openChannelVariants") },
     { href: `/dashboard/brands/${version.brandId}/facts`, label: t("brandFactsLink") },
     ...(canAccessDelivery ? [{ href: `/dashboard/content/assets?brandId=${version.brandId}`, label: t("assetsLink") }] : []),
     ...(canAccessDelivery ? [{ href: `/dashboard/content/sources?brandId=${encodeURIComponent(version.brandId)}`, label: t("sourcesLink") }] : []),

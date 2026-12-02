@@ -1,0 +1,1 @@
+ALTER TABLE `content_channel_variant` ADD `author_id` text;

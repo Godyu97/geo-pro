@@ -237,6 +237,7 @@ const channelVariantRow = z.object({
   id: brandIdSchema,
   brandId: brandIdSchema,
   ownerId: z.string().min(1),
+  authorId: z.string().min(1).nullable(),
   contentVersionId: brandIdSchema,
   channel: z.string().min(1),
   bodyMarkdown: z.string().min(1),
@@ -405,6 +406,7 @@ const publicationActionColumns = `id, publication_id AS "publicationId", brand_i
   kind, status, reason, created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 const channelVariantColumns = `v.id, v.brand_id AS "brandId", v.owner_id AS "ownerId",
+  v.author_id AS "authorId",
   v.content_version_id AS "contentVersionId", v.channel, v.body_markdown AS "bodyMarkdown",
   v.approval_status AS "approvalStatus", v.approval_id AS "approvalId",
   v.needs_own_approval AS "needsOwnApproval", v.blocked, v.fingerprint,
@@ -1297,26 +1299,26 @@ export class ContentDao {
       `INSERT INTO content_channel_variant (
         id, brand_id, owner_id, content_version_id, channel, body_markdown,
         approval_status, approval_id, needs_own_approval, blocked, fingerprint,
-        channel_profile_version_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        channel_profile_version_id, created_at, updated_at, author_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id, row.brandId, row.ownerId, row.contentVersionId, row.channel, row.bodyMarkdown,
         row.approvalStatus, row.approvalId, row.needsOwnApproval, row.blocked, row.fingerprint,
-        row.channelProfileVersionId, row.createdAt, row.updatedAt,
+        row.channelProfileVersionId, row.createdAt, row.updatedAt, row.authorId,
       ],
     );
   }
 
   async updateChannelVariantBody(row: Pick<ChannelVariantRow,
-    "id" | "ownerId" | "bodyMarkdown" | "approvalStatus" | "approvalId" | "needsOwnApproval" | "fingerprint" | "updatedAt">) {
+    "id" | "ownerId" | "authorId" | "bodyMarkdown" | "approvalStatus" | "approvalId" | "needsOwnApproval" | "fingerprint" | "updatedAt">) {
     await this.query(
       `UPDATE content_channel_variant SET
         body_markdown = ?, approval_status = ?, approval_id = ?, needs_own_approval = ?,
-        fingerprint = ?, updated_at = ?
+        fingerprint = ?, updated_at = ?, author_id = ?
        WHERE owner_id = ? AND id = ?`,
       [
         row.bodyMarkdown, row.approvalStatus, row.approvalId, row.needsOwnApproval,
-        row.fingerprint, row.updatedAt, row.ownerId, row.id,
+        row.fingerprint, row.updatedAt, row.authorId, row.ownerId, row.id,
       ],
     );
   }
@@ -1346,6 +1348,14 @@ export class ContentDao {
        WHERE owner_id = ? AND id = ? AND blocked = 0`,
       [updatedAt, ownerId, id],
     );
+  }
+
+  async channelVariantIdentity(variantId: string) {
+    const [row] = await this.query(
+      `SELECT brand_id AS "brandId", owner_id AS "ownerId" FROM content_channel_variant WHERE id = ?`,
+      [variantId],
+    );
+    return row ? z.object({ brandId: brandIdSchema, ownerId: z.string().min(1) }).parse(row) : null;
   }
 
   async getChannelVariant(ownerId: string, variantId: string) {

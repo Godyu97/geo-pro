@@ -1022,6 +1022,7 @@ CREATE TABLE "content_channel_variant" (
 	"created_at" text NOT NULL,
 	"updated_at" text NOT NULL,
 	"channel_profile_version_id" text,
+	"author_id" text,
 	CONSTRAINT "content_channel_variant_state_check" CHECK ("content_channel_variant"."approval_status" in ('draft', 'approved')
     and "content_channel_variant"."needs_own_approval" in (0, 1)
     and "content_channel_variant"."blocked" in (0, 1)

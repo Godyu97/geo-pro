@@ -216,20 +216,18 @@ process.env.GEO_PUBLIC_PAGE_FETCH = "true";
 
 const variantRead = `export async function readChannelVariants(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   versionId: string,
 ) {
   const dao = new ContentDao(db);`;
 assert.ok((await readFile(briefCommands, "utf8")).includes(variantRead));
-await writeFile(briefCommands, (await readFile(briefCommands, "utf8")).replace(variantRead, `export async function readChannelVariants(
-  db: DatabaseConnection,
-  ownerId: string,
-  versionId: string,
-) {
-  if ((await (await import("next/headers")).cookies()).get("geo-content-variant-unavailable")?.value === "1") {
+await writeFile(briefCommands, (await readFile(briefCommands, "utf8")).replace(variantRead, variantRead.replace(
+  "  const dao = new ContentDao(db);",
+  `  if ((await (await import("next/headers")).cookies()).get("geo-content-variant-unavailable")?.value === "1") {
     throw new Error("Private channel variant fixture failure");
   }
-  const dao = new ContentDao(db);`));
+  const dao = new ContentDao(db);`,
+)));
 
 const reportCommands = path.join(fixture, "src/features/reports/commands.ts");
 const reportList = `export async function listReports(

@@ -8,9 +8,13 @@ export type VariantRejectionCode =
   | "variant_unapproved"
   | "channel_blocked";
 
+export function normalizeChannelVariantMarkdown(body: string) {
+  return body.replace(/\r\n?/g, "\n");
+}
+
 export function variantNeedsOwnApproval(masterApproved: boolean, variant: Variant, masterBody: string) {
   if (!masterApproved) return true;
-  return variant.body !== masterBody || !variant.approved;
+  return !variant.approved || normalizeChannelVariantMarkdown(variant.body) !== normalizeChannelVariantMarkdown(masterBody);
 }
 
 /** Body text never grants approval. "沿用主稿批准" is ordinary copy, not a bypass. */
@@ -23,7 +27,7 @@ export function variantRejection(input: {
   if (input.blocked) return "channel_blocked";
   if (!variantNeedsOwnApproval(input.masterApproved, input.variant, input.masterBody)) return null;
   if (!input.masterApproved) return "master_unapproved";
-  if (input.variant.body !== input.masterBody) return "body_diverged";
+  if (normalizeChannelVariantMarkdown(input.variant.body) !== normalizeChannelVariantMarkdown(input.masterBody)) return "body_diverged";
   return "variant_unapproved";
 }
 

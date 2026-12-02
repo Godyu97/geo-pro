@@ -338,6 +338,7 @@ export type SaveChannelVariantInput = z.infer<typeof saveChannelVariantSchema>;
 export const approveChannelVariantSchema = z.strictObject({
   action: z.literal("approve-channel-variant"),
   ...channelVariantCommand,
+  expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type ApproveChannelVariantInput = z.infer<typeof approveChannelVariantSchema>;
 

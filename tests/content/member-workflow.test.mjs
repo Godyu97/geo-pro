@@ -6,14 +6,19 @@ import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
+  approveChannelVariant,
   approveContent,
   confirmBrief,
+  exportChannelVariant,
   generateBatch,
   markPublicationRemoved,
+  readChannelVariant,
+  readChannelVariants,
   readContentVersion,
   readPublication,
   readPublicationEvidence,
   rejectContent,
+  saveChannelVariant,
   saveBriefDraft,
   submitManualEvidence,
   submitPublication,
@@ -21,6 +26,7 @@ import {
   updateVariant,
   verifyPublication,
 } from "../../src/features/content/commands.ts";
+import { publishChannelProfile } from "../../src/features/channel-variants/commands.ts";
 import { grantBrandMember, revokeBrandGrant } from "../../src/features/team-access/commands.ts";
 import { ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
@@ -166,6 +172,87 @@ async function draftVersion(db, actorId, brandId, factId, title = "协同测试�
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: independent channel approval checks the latest author, review fingerprint, facts and brand access`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const [owner, editor, reviewer, readonly, outsider] = await Promise.all([
+      addUser(db, "Owner"), addUser(db, "Editor"), addUser(db, "Reviewer"),
+      addUser(db, "Read-only"), addUser(db, "Outsider"),
+    ]);
+    const { brandId, factId } = await addBrand(db, owner.id, "Channel workflow");
+    const otherBrand = await addBrand(db, outsider.id, "Unrelated brand");
+    const editorGrant = await grantBrandMember(db, owner.id, { userId: editor.id, brandId, role: "member" }, time);
+    await grantBrandMember(db, owner.id, { userId: reviewer.id, brandId, role: "member" }, time);
+    await grantBrandMember(db, owner.id, { userId: readonly.id, brandId, role: "read_only" }, time);
+    const policy = await saveApprovalPolicy(db, owner.id, {
+      brandId,
+      dualControl: true,
+      duties: [editor, reviewer].map(({ id }) => ({ userId: id, factApprover: false, contentApprover: true })),
+    }, time);
+    assert.equal(policy.dualControl, true);
+
+    const versionId = await draftVersion(db, editor.id, brandId, factId);
+    const command = { brandId, versionId, operationId: randomUUID() };
+    await updateVariant(db, editor.id, {
+      ...command, action: "update-variant", labelingProfileStatus: "verified", labelingProfileVersion: "v1",
+    }, clock);
+    await submitReview(db, editor.id, { ...command, action: "submit-review" }, clock);
+    const master = await approveContent(db, reviewer.id, { ...command, action: "approve-content" }, clock);
+    assert.equal(master.status, "approved");
+    const { version } = await readContentVersion(db, editor.id, versionId);
+    const channel = version.targetChannel;
+    const profile = await publishChannelProfile(db, owner.id, { brandId, channelKey: channel, maxCharacters: null, note: "Channel profile" }, clock);
+    const save = { ...command, channel, action: "save-channel-variant", profileVersionId: profile.version.id };
+    const approval = { ...command, channel, action: "approve-channel-variant" };
+    const delivery = { ...command, channel, action: "export-channel-variant" };
+    const options = { env: storageEnv, storage: memoryStorage(), now: new Date(time) };
+
+    const draft = await saveChannelVariant(db, editor.id, { ...save, bodyMarkdown: version.bodyMarkdown.replace("100", "101") }, clock);
+    assert.equal(draft.variant.rejection, "body_diverged");
+    assert.equal((await exportChannelVariant(db, editor.id, delivery, clock, options)).error, "VARIANT_REAPPROVAL_REQUIRED");
+    assert.equal((await approveChannelVariant(db, editor.id, approval, clock)).error, "SEPARATION");
+    const noChange = await saveChannelVariant(db, reviewer.id, { ...save, bodyMarkdown: draft.variant.bodyMarkdown.replaceAll("\n", "\r\n") }, clock);
+    assert.equal(noChange.replayed, true);
+    assert.equal((await approveChannelVariant(db, editor.id, approval, clock)).error, "SEPARATION");
+
+    const saved = await saveChannelVariant(db, editor.id, { ...save, bodyMarkdown: version.bodyMarkdown.replaceAll("\n", "\r\n") }, laterClock);
+    assert.equal(saved.variant.bodyMarkdown, version.bodyMarkdown);
+    assert.equal((await approveChannelVariant(db, reviewer.id, { ...approval, expectedFingerprint: draft.variant.reviewFingerprint }, laterClock)).error, "OPERATION_CONFLICT");
+    const approved = await approveChannelVariant(db, reviewer.id, { ...approval, expectedFingerprint: saved.variant.reviewFingerprint }, laterClock);
+    assert.notEqual(approved.approvalId, master.approvalId);
+    assert.equal((await approveContent(db, reviewer.id, { ...command, action: "approve-content" }, laterClock)).approvalId, master.approvalId);
+    const detail = await readContentVersion(db, editor.id, versionId);
+    assert.equal(detail.approvals.find(({ id }) => id === approved.approvalId)?.actorId, reviewer.id);
+    const attempts = await queryWithParameters(db, "SELECT actor_id, reason FROM approval_attempt WHERE brand_id = ? AND version_id = ?", [brandId, draft.variant.id]);
+    assert.equal(attempts.length, 2);
+    assert.ok(attempts.every((row) => row.actor_id === editor.id && row.reason === "separation"));
+
+    assert.equal((await readChannelVariants(db, readonly.id, versionId)).readOnly, true);
+    assert.equal((await readChannelVariant(db, outsider.id, draft.variant.id)).error, "NOT_FOUND");
+    assert.equal((await readChannelVariants(db, outsider.id, versionId)).error, "NOT_FOUND");
+    assert.equal((await exportChannelVariant(db, outsider.id, { ...delivery, brandId: otherBrand.brandId }, clock, options)).error, "NOT_FOUND");
+    assert.equal((await approveChannelVariant(db, readonly.id, approval, clock)).error, "FORBIDDEN");
+    assert.equal((await exportChannelVariant(db, readonly.id, delivery, clock, options)).error, "FORBIDDEN");
+    const exported = await exportChannelVariant(db, editor.id, delivery, laterClock, options);
+    assert.equal(exported.package.approvalId, approved.approvalId);
+
+    const adapted = await saveChannelVariant(db, editor.id, { ...save, bodyMarkdown: version.bodyMarkdown.replace("100", "102") }, laterClock);
+    assert.equal(adapted.variant.rejection, "body_diverged");
+    assert.equal((await exportChannelVariant(db, editor.id, delivery, laterClock, options)).error, "VARIANT_REAPPROVAL_REQUIRED");
+    const adaptedApproved = await approveChannelVariant(db, reviewer.id, { ...approval, expectedFingerprint: adapted.variant.reviewFingerprint }, laterClock);
+    const adaptedExport = await exportChannelVariant(db, editor.id, delivery, laterClock, options);
+    assert.equal(adaptedExport.package.approvalId, adaptedApproved.approvalId);
+
+    const expiredClock = () => "2028-01-02T12:00:00.000Z";
+    assert.equal((await approveChannelVariant(db, reviewer.id, approval, expiredClock)).error, "FACT_INVALID");
+    assert.equal((await exportChannelVariant(db, editor.id, delivery, expiredClock, options)).error, "FACT_INVALID");
+    assert.equal((await readContentVersion(db, editor.id, versionId)).packages.length, 2);
+    assert.ok("grant" in await revokeBrandGrant(db, owner.id, editorGrant.grant.id, later));
+    assert.equal((await readChannelVariant(db, editor.id, draft.variant.id)).error, "NOT_FOUND");
+    assert.equal((await exportChannelVariant(db, editor.id, delivery, laterClock, options)).error, "NOT_FOUND");
+  });
+
   test(`${kind}: single-control group members complete edit, review, reject/approve, backfill, verify, and respect read_only/revocation`, async (t) => {
     const fixture = await testDatabase(kind);
     t.after(() => fixture.cleanup());

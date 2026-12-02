@@ -435,6 +435,7 @@ export const contentChannelVariant = sqliteTable("content_channel_variant", {
   updatedAt: text("updated_at").notNull(),
   // Appended so ALTER TABLE matches a fresh table's column order.
   channelProfileVersionId: text("channel_profile_version_id"),
+  authorId: text("author_id"),
 }, (table) => [
   foreignKey({
     name: "content_channel_variant_version_fk",

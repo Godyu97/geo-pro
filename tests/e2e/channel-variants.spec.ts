@@ -168,8 +168,9 @@ test("channel variants keep the next approval action readable and recoverable", 
 
     const href = `/dashboard/content/versions/${versionId}/variants`;
     await page.goto(href);
-    await page.locator('input[name="channel"]').fill("zhihu");
-    const profileOption = page.locator('select[name="profileVersionId"] option').nth(1);
+    const editor = page.locator("form#channel-variant-form:visible");
+    await editor.locator('input[name="channel"]').fill("zhihu");
+    const profileOption = editor.locator('select[name="profileVersionId"] option').nth(1);
     await expect(profileOption).toHaveAttribute("value", /^[0-9a-f-]{36}$/);
     const profileVersionId = await profileOption.getAttribute("value");
     await post(context, "/api/content", {

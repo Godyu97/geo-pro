@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import {
 } from "./actions";
 
 export type ChannelVariantNext = {
-  kind: "empty" | "diverged" | "unapproved" | "export" | "master" | "blocked" | "readonly";
+  kind: "empty" | "diverged" | "unapproved" | "export" | "master" | "blocked" | "readonly" | "waiting";
   channel: string;
 };
 
@@ -21,6 +21,8 @@ export type ChannelVariantView = {
   channel: string;
   bodyMarkdown: string;
   approvalStatus: "draft" | "approved";
+  canApprove: boolean;
+  reviewFingerprint: string;
   needsOwnApproval: boolean;
   blocked: boolean;
   rejection: "master_unapproved" | "body_diverged" | "variant_unapproved" | "channel_blocked" | null;
@@ -55,6 +57,7 @@ type Copy = {
   exported: string;
   empty: string;
   unsaved: string;
+  saveBeforeReview: string;
   hint: string;
   pin: string;
   pinRequired: string;
@@ -71,66 +74,30 @@ const draftMemory = new Map<string, { channel: string; drafts: Record<string, st
 
 export function ChannelVariantPrimary({
   next,
-  brandId,
-  versionId,
   versionHref,
   className,
   copy,
 }: {
   next: ChannelVariantNext;
-  brandId: string;
-  versionId: string;
   versionHref: string;
   className: string;
-  copy: { save: string; approve: string; export: string; back: string; errors: Record<string, string> };
+  copy: { save: string; approve: string; export: string; back: string };
 }) {
-  const router = useRouter();
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   if (next.kind === "empty" || next.kind === "diverged") {
     return <Button type="submit" form="channel-variant-form" className={className}>{copy.save}</Button>;
   }
-  if (next.kind === "master" || next.kind === "blocked" || next.kind === "readonly") {
+  if (next.kind === "unapproved" || next.kind === "export") {
+    const approve = next.kind === "unapproved";
     return (
-      <Button asChild className={className}>
-        <Link href={versionHref} prefetch={false}>{copy.back}</Link>
+      <Button type="submit" form="channel-variant-form" formNoValidate value={approve ? "approve" : "export"} className={className}>
+        {approve ? copy.approve : copy.export}
       </Button>
     );
   }
-  const action = next.kind === "unapproved" ? approveChannelVariantAction : exportChannelVariantAction;
-  const label = next.kind === "unapproved" ? copy.approve : copy.export;
   return (
-    <div className="min-w-0 space-y-2">
-      <Button
-        type="button"
-        className={className}
-        disabled={pending || next.channel.length === 0}
-        onClick={() => {
-          if (pending) return;
-          setPending(true);
-          setError(null);
-          const formData = new FormData();
-          formData.set("brandId", brandId);
-          formData.set("versionId", versionId);
-          formData.set("channel", next.channel);
-          void action(formData).then((result) => {
-            if (!result.ok) {
-              setError(copy.errors[result.error] ?? copy.errors.INVALID_INPUT ?? result.error);
-              if (result.error === "IMAGE_RIGHTS_INVALID") router.refresh();
-              return;
-            }
-            router.refresh();
-          }).catch(() => {
-            setError(copy.errors.SERVICE_UNAVAILABLE ?? copy.errors.INVALID_INPUT ?? "");
-          }).finally(() => {
-            setPending(false);
-          });
-        }}
-      >
-        {label}
-      </Button>
-      {error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null}
-    </div>
+    <Button asChild className={className}>
+      <Link href={versionHref} prefetch={false}>{copy.back}</Link>
+    </Button>
   );
 }
 
@@ -140,7 +107,8 @@ export function ChannelVariantEditor({
   next,
   variants,
   profiles,
-  readOnly,
+  canEdit,
+  canExport,
   copy,
 }: {
   versionId: string;
@@ -148,13 +116,14 @@ export function ChannelVariantEditor({
   next: ChannelVariantNext;
   variants: ChannelVariantView[];
   profiles: ProfileOption[];
-  readOnly: boolean;
+  canEdit: boolean;
+  canExport: boolean;
   copy: Copy;
 }) {
   const router = useRouter();
   const serverDrafts = Object.fromEntries(variants.map((item) => [item.channel, item.bodyMarkdown]));
   const serverPins = Object.fromEntries(variants.flatMap((item) => item.channelProfileVersionId ? [[item.channel, item.channelProfileVersionId]] : []));
-  const remembered = draftMemory.get(versionId);
+  const remembered = canEdit ? draftMemory.get(versionId) : undefined;
   const initialChannel = remembered?.channel ?? (next.channel || variants[0]?.channel || "");
   const [channel, setChannel] = useState(initialChannel);
   const [drafts, setDrafts] = useState<Record<string, string>>(remembered?.drafts ?? serverDrafts);
@@ -162,7 +131,12 @@ export function ChannelVariantEditor({
   const [profileVersionId, setProfileVersionId] = useState(remembered?.pins?.[initialChannel] ?? serverPins[initialChannel] ?? "");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
   const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    if (error) errorRef.current?.focus();
+  }, [error]);
 
   function persist(nextChannel: string, nextDrafts: Record<string, string>, nextPins: Record<string, string>) {
     draftMemory.set(versionId, { channel: nextChannel, drafts: nextDrafts, pins: nextPins });
@@ -194,15 +168,27 @@ export function ChannelVariantEditor({
   }
 
   const saved = variants.find((item) => item.channel === channel) ?? null;
-  const body = drafts[channel] ?? "";
+  const body = canEdit ? drafts[channel] ?? "" : saved?.bodyMarkdown ?? "";
   const unsaved = saved ? saved.bodyMarkdown !== body : body.length > 0;
   const reason = !saved ? copy.empty : saved.rejection ? copy[saved.rejection] : copy.none;
+  const canApprove = saved?.canApprove
+    && (saved.rejection === "variant_unapproved" || (saved.rejection === "body_diverged" && saved.approvalStatus === "draft"));
+  const canExportSelection = canExport
+    && (saved?.rejection === null || (saved?.rejection === "body_diverged" && saved.approvalStatus === "approved"));
 
   async function run(
     action: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>,
     kind: "save" | "approve" | "block" | "export",
   ) {
     if (pending) return;
+    if (kind === "approve" && (!canApprove || unsaved)) {
+      setError(unsaved ? copy.saveBeforeReview : copy.errors.APPROVAL_REQUIRED);
+      return;
+    }
+    if (kind === "export" && (!canExportSelection || unsaved)) {
+      setError(unsaved ? copy.saveBeforeReview : copy.errors.VARIANT_REAPPROVAL_REQUIRED);
+      return;
+    }
     setPending(true);
     setError(null);
     setFeedback(null);
@@ -212,6 +198,7 @@ export function ChannelVariantEditor({
     formData.set("channel", channel);
     formData.set("bodyMarkdown", body);
     if (profileVersionId) formData.set("profileVersionId", profileVersionId);
+    if (kind === "approve" && saved) formData.set("expectedFingerprint", saved.reviewFingerprint);
     try {
       const result = await action(formData);
       if (!result.ok) {
@@ -230,10 +217,10 @@ export function ChannelVariantEditor({
   }
 
   const primarySaves = next.kind === "empty" || next.kind === "diverged";
-  const showSecondaryApprove = Boolean(saved)
-    && next.kind !== "unapproved"
-    && saved?.rejection != null
-    && saved.rejection !== "channel_blocked";
+  const showSecondaryApprove = canApprove && next.kind !== "unapproved";
+  const showSecondaryExport = canExportSelection && next.kind !== "export";
+  const showSave = canEdit && !primarySaves;
+  const showBlock = canEdit && saved && !saved.blocked;
 
   return (
     <div className="min-w-0 max-w-full space-y-6">
@@ -265,16 +252,25 @@ export function ChannelVariantEditor({
         className="grid min-w-0 max-w-full gap-3 rounded-2xl border bg-card p-5"
         onSubmit={(event) => {
           event.preventDefault();
-          void run(saveChannelVariantAction, "save");
+          const submitter = (event.nativeEvent as SubmitEvent).submitter;
+          if (submitter instanceof HTMLButtonElement && submitter.value === "approve") {
+            void run(approveChannelVariantAction, "approve");
+          } else if (submitter instanceof HTMLButtonElement && submitter.value === "export") {
+            void run(exportChannelVariantAction, "export");
+          } else if (canEdit) {
+            void run(saveChannelVariantAction, "save");
+          }
         }}
       >
+        {error ? <p ref={errorRef} tabIndex={-1} role="alert" className="text-sm text-destructive">{error}</p> : null}
         <label className="block text-sm">
           <span className="mb-1 block text-muted-foreground">{copy.channel}</span>
           <input
             name="channel"
             required
-            pattern="[a-z0-9][a-z0-9_-]*"
+            pattern={"[a-z0-9][a-z0-9_\\-]*"}
             maxLength={64}
+            readOnly={!canEdit}
             value={channel}
             onChange={(event) => updateChannel(event.target.value)}
             className={inputClass}
@@ -282,7 +278,7 @@ export function ChannelVariantEditor({
         </label>
         {saved ? (
           <p className="text-sm">{copy.pin}: {saved.pinLabel}</p>
-        ) : (
+        ) : canEdit ? (
           <label className="block text-sm">
             <span className="mb-1 block text-muted-foreground">{copy.pin}</span>
             <select
@@ -298,13 +294,14 @@ export function ChannelVariantEditor({
               ))}
             </select>
           </label>
-        )}
+        ) : null}
         <label className="block text-sm">
           <span className="mb-1 block text-muted-foreground">{copy.body}</span>
           <textarea
             name="bodyMarkdown"
             required
             rows={12}
+            readOnly={!canEdit}
             value={body}
             onChange={(event) => updateBody(event.target.value)}
             className={areaClass}
@@ -320,25 +317,29 @@ export function ChannelVariantEditor({
           {copy.reason}: {reason}
           {unsaved ? ` · ${copy.unsaved}` : ""}
         </p>
-        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         {feedback ? <p role="status" className="text-sm">{feedback}</p> : null}
-        {readOnly || (!primarySaves && !showSecondaryApprove && !saved) ? null : (
+        {showSave || showSecondaryApprove || showSecondaryExport || showBlock ? (
           <div className="flex min-w-0 flex-wrap gap-2">
-            {primarySaves ? null : (
+            {showSave ? (
               <Button type="submit" disabled={pending} className={buttonClass}>{copy.save}</Button>
-            )}
+            ) : null}
             {showSecondaryApprove ? (
-              <Button type="button" variant="outline" disabled={pending || !saved} className={buttonClass} onClick={() => void run(approveChannelVariantAction, "approve")}>
+              <Button type="button" variant="outline" disabled={pending || unsaved} className={buttonClass} onClick={() => void run(approveChannelVariantAction, "approve")}>
                 {copy.approve}
               </Button>
             ) : null}
-            {saved ? (
+            {showSecondaryExport ? (
+              <Button type="button" variant="outline" disabled={pending || unsaved} className={buttonClass} onClick={() => void run(exportChannelVariantAction, "export")}>
+                {copy.export}
+              </Button>
+            ) : null}
+            {showBlock ? (
               <Button type="button" variant="outline" disabled={pending} className={buttonClass} onClick={() => void run(blockChannelVariantAction, "block")}>
                 {copy.block}
               </Button>
             ) : null}
           </div>
-        )}
+        ) : null}
       </form>
     </div>
   );
