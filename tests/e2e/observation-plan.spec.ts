@@ -328,14 +328,18 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
         await expect(main.getByText(current.pendingTask, { exact: true })).toBeVisible();
         const request = main.getByRole("button", { name: current.requestFormal, exact: true });
         await expect(request).toHaveCount(1);
-        await expect(main.getByText(frozenSetId, { exact: true })).toBeVisible();
+        const frozenHeadingLink = main.getByRole("heading", { level: 2, name: current.frozenSetOption })
+          .getByRole("link", { name: current.frozenSetOption, exact: true });
+        await expect(frozenHeadingLink).toBeVisible();
+        await expect(frozenHeadingLink).toHaveAttribute("href", `/dashboard/brands/${brandId}/questions?version=${frozenSetId}`);
+        await expect(main.getByText(frozenSetId, { exact: true })).toHaveCount(0);
         await expect(main.getByText(current.observing, { exact: true })).toBeVisible();
         await expect(main.getByText(locale === "zh-CN" ? `生效日 ${effectiveOn}` : `Effective date ${effectiveOn}`)).toBeVisible();
         await expect(main.getByText(current.baselineWindow, { exact: true })).toBeVisible();
         await expect(main.getByText(current.baselineClear, { exact: true })).toBeVisible();
         if (width === 375) {
           await expect(request).toBeInViewport();
-          const edge = await main.getByText(frozenSetId, { exact: true }).evaluate((element) => {
+          const edge = await frozenHeadingLink.evaluate((element) => {
             const rect = element.getBoundingClientRect();
             return rect.right <= window.innerWidth && rect.left >= 0;
           });
@@ -514,7 +518,8 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
     await context.clearCookies({ name: "geo-observations-unavailable" });
     await activateFromKeyboard(page, reload);
     await expect(page.getByText(copy.en.exploratoryTask, { exact: true })).toBeVisible();
-    await expect(page.getByText(frozenSetId, { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: copy.en.frozenSetOption })
+      .getByRole("link", { name: copy.en.frozenSetOption, exact: true })).toBeVisible();
 
     await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
     await page.setViewportSize({ width: 1440, height: 800 });

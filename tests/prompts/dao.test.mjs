@@ -8,6 +8,7 @@ import { initialBrandFields } from "../../src/features/brands/contracts.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
 import { executePromptCommand, readPromptWorkspace } from "../../src/features/prompts/service.ts";
+import { PromptDao } from "../../src/features/prompts/dao.ts";
 import { isNearDuplicate, normalizeQuestion } from "../../src/features/prompts/rules.ts";
 import { migrateThrough, structure, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -175,6 +176,10 @@ for (const kind of ["sqlite", "postgresql"]) {
       console.log(`${kind} prompt workspace ${baseline} SQL, before bulk ${(performance.now() - before).toFixed(2)} ms, 500 versions ${(performance.now() - started).toFixed(2)} ms`);
       const older = await readPromptWorkspace(db, scope, { version: frozenId, after: listed.versions.next }, clock);
       assert.ok(older.versions.items.every((item) => !listed.versions.items.some((first) => first.id === item.id)));
+
+      const byIds = await new PromptDao(db, scope.brandId).versionsByIds([frozenId, secondId, randomUUID()]);
+      assert.deepEqual(byIds.map((item) => item.id).sort(), [frozenId, secondId].sort());
+      assert.deepEqual(await new PromptDao(db, other.brandId).versionsByIds([frozenId]), []);
 
       await db.transaction((tx) => new PurgeDao(tx).clearContents(scope, time));
       for (const table of ["prompt_draft", "prompt_set", "prompt_reference", "prompt_ai_suggestion"]) {

@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/auth/session";
 import { Button } from "@/components/ui/button";
 import { getConnection } from "@/lib/db/connection";
+import { formatNumber } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { primaryTypes } from "../prompts/contracts";
 import { PromptDao } from "../prompts/dao";
@@ -41,26 +42,39 @@ function associated(form?: string) {
   return form ? { form } : {};
 }
 
+function toFrozenSetOption(set: Awaited<ReturnType<PromptDao["versions"]>>[number]): FrozenPromptSetOption {
+  return {
+    id: set.id,
+    version: set.version,
+    region: set.region,
+    language: set.language,
+    nonBrandCount: set.content.questions.filter(
+      (question) => question.status === "confirmed" && question.primary && primaryTypes.has(question.type),
+    ).length,
+  };
+}
+
 async function readWorkspace(actorId: string, brandParam: string | string[] | undefined) {
   try {
     const workspace = await readRetestWorkspace(actorId, brandParam);
     if (workspace.kind !== "ready") return workspace;
     const db = getConnection();
+    const promptDao = new PromptDao(db, workspace.brand.id);
     const [listed, promptSets] = await Promise.all([
       listFormalObservations(db, actorId, workspace.brand.id),
-      workspace.canWrite ? new PromptDao(db, workspace.brand.id).versions() : Promise.resolve([]),
+      promptDao.versions(),
     ]);
     if ("error" in listed) return { kind: "notFound" } as const;
-    const frozenSets: FrozenPromptSetOption[] = promptSets.slice(0, 20).map((set) => ({
-      id: set.id,
-      version: set.version,
-      region: set.region,
-      language: set.language,
-      nonBrandCount: set.content.questions.filter(
-        (question) => question.status === "confirmed" && question.primary && primaryTypes.has(question.type),
-      ).length,
-    }));
-    return { ...workspace, observations: listed.observations, frozenSets };
+    const frozenSets: FrozenPromptSetOption[] = promptSets.slice(0, 20).map(toFrozenSetOption);
+    const frozenSetMap = new Map(promptSets.map((set) => [set.id, toFrozenSetOption(set)]));
+    const missingSetIds = [...new Set(listed.observations.map((item) => item.frozenSetId))]
+      .filter((id) => !frozenSetMap.has(id));
+    if (missingSetIds.length > 0) {
+      for (const set of await promptDao.versionsByIds(missingSetIds)) {
+        frozenSetMap.set(set.id, toFrozenSetOption(set));
+      }
+    }
+    return { ...workspace, observations: listed.observations, frozenSets, frozenSetMap };
   } catch {
     console.error("formal-observations-read-failed");
     return { kind: "error" } as const;
@@ -231,7 +245,7 @@ export default async function FormalObservationsPage({
     );
   }
 
-  const { brand, canWrite, observations, frozenSets } = result;
+  const { brand, canWrite, observations, frozenSets, frozenSetMap } = result;
   const brandId = brand.id;
   const brandField = <input type="hidden" name="brandId" value={brandId} />;
   const hasFrozenSets = frozenSets.length > 0;
@@ -374,10 +388,26 @@ export default async function FormalObservationsPage({
       {observations.length === 0 ? <p className={emptyClass}>{t("empty")}</p> : observations.map((observation) => {
         const checkpointTarget = recordsCheckpoint && next.observation?.id === observation.id;
         const excludedAnchor = observation.checkpoints.findLast((item) => item.mode === "exploratory")?.id;
+        const frozenSet = frozenSetMap.get(observation.frozenSetId);
         return (
           <section key={observation.id} className={cardClass}>
             <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-3">
-              <h2 className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">{observation.frozenSetId}</h2>
+              <h2 className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">
+                {frozenSet ? (
+                  <Link
+                    href={`${questionsHref}?version=${encodeURIComponent(frozenSet.id)}`}
+                    prefetch={false}
+                    className="underline underline-offset-4 outline-none focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50"
+                  >
+                    {t("frozenSetOption", {
+                      version: formatNumber(locale, frozenSet.version),
+                      region: frozenSet.region,
+                      language: frozenSet.language,
+                      count: formatNumber(locale, frozenSet.nonBrandCount),
+                    })}
+                  </Link>
+                ) : observation.frozenSetId}
+              </h2>
               <p className="text-sm">{statusLabel[observation.status]}</p>
             </div>
             <p className="text-sm tabular-nums">{t("effectiveLine", { date: observation.effectiveOn })}</p>

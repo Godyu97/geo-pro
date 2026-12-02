@@ -73,6 +73,24 @@ export class PromptDao {
     return { ...parsed, content: parseContent(parsed.content) };
   }
 
+  /** Loads specific frozen prompt-set versions scoped to this brand, chunked in batches of 100. */
+  async versionsByIds(ids: readonly string[]) {
+    const found: Array<Awaited<ReturnType<PromptDao["versions"]>>[number]> = [];
+    const unique = [...new Set(ids)];
+    for (let index = 0; index < unique.length; index += 100) {
+      const part = unique.slice(index, index + 100);
+      if (!part.length) continue;
+      const rows = await this.query(
+        `SELECT id, set_id AS "setId", version, entity_version AS "entityVersion",
+          region, language, content, created_at AS "createdAt"
+          FROM prompt_set WHERE brand_id = ? AND id IN (${part.map(() => "?").join(", ")})`,
+        [this.brandId, ...part],
+      );
+      found.push(...z.array(setRow).parse(rows).map((row) => ({ ...row, content: parseContent(row.content) })));
+    }
+    return found;
+  }
+
   async latestVersion() {
     const [row] = await this.query(`SELECT id, set_id AS "setId", version, entity_version AS "entityVersion",
       region, language, content, created_at AS "createdAt"
