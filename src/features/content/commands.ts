@@ -1323,6 +1323,7 @@ export async function readContentVersion(
     currentFingerprint,
     approvalCurrent: version.status === "approved"
       && approvals.some((item) => item.decision === "approved" && item.contentFingerprint === currentFingerprint),
+    canPreviewExternalAction: readOnlyReason === null && (scope?.role === "owner" || scope?.role === "member"),
     readOnly: readOnlyReason !== null,
     readOnlyReason,
   };

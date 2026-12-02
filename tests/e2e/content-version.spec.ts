@@ -226,11 +226,38 @@ test("content version keeps the next review action readable and recoverable", as
     await expect(page.getByText("in_review", { exact: true })).toBeVisible();
     await expect(page.locator("section").filter({ has: page.getByRole("heading", { name: copy.en.titleField, exact: true }) }).getByText(longTitle, { exact: true })).toBeVisible();
 
+    const previewTitle = "Preview external actions";
+    await expect(page.getByRole("link", { name: previewTitle })).toHaveCount(0);
+    await activateFromKeyboard(page, page.getByRole("button", { name: copy.en.approve, exact: true }));
+    const connection = await context.request.post("/api/settings/connections", {
+      headers: { Origin: origin },
+      data: { brandId, label: "Draft-only desk", canRead: true, canDraft: true, canPublish: false },
+    });
+    expect(connection.ok()).toBe(true);
+    const connectionId = (await connection.json()).connection.id as string;
+    const setStatus = (status: "verified" | "revoked") => context.request.post("/api/settings/connections", {
+      headers: { Origin: origin },
+      data: { id: connectionId, status },
+    });
+    expect((await setStatus("verified")).ok()).toBe(true);
+
+    await activateFromKeyboard(page, page.getByRole("link", { name: previewTitle, exact: true }));
+    const preview = page.getByRole("region", { name: previewTitle, exact: true });
+    await expect(preview.getByText("Draft-only desk", { exact: true })).toBeVisible();
+    await expect(preview.getByText("Waiting for an authorized CMS", { exact: true })).toBeVisible();
+    await expect(preview.getByText("Public publishing is unauthorized. Use manual delivery.", { exact: true })).toBeVisible();
+    await expect(preview.getByRole("button")).toHaveCount(0);
+    await expectNoOverflow(page);
+    expect((await setStatus("revoked")).ok()).toBe(true);
+    await page.reload();
+    await expect(preview.getByText("Revoked", { exact: true })).toHaveCount(2);
+
     const stranger = await outsider.newPage();
     await outsider.addCookies([{ name: "geo-locale", value: "en", url: origin }]);
     await stranger.setViewportSize({ width: 375, height: 800 });
-    await stranger.goto(href);
+    await stranger.goto(`${href}?preview=external`);
     await expect(stranger.getByRole("heading", { name: copy.en.missing, exact: true })).toBeVisible();
+    await expect(stranger.getByText("Draft-only desk")).toHaveCount(0);
     await expect(stranger.getByText(longTitle)).toHaveCount(0);
     await expect(stranger.getByText(versionId)).toHaveCount(0);
     await expect(stranger.getByText(longPage)).toHaveCount(0);

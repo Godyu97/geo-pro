@@ -18,6 +18,7 @@ import {
 import { brandIdSchema } from "../brands/contracts";
 import { readContentVersion, readExportJob, readRegisteredAsset } from "./commands";
 import { exportUiError, MAX_VERSION_IMAGES, type ContentVersionImageOption, type VersionStatus } from "./contracts";
+import { ExternalActionPreview } from "./external-action-preview";
 import { ImageExportBlockers } from "./image-export-blockers";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
 import { formatContentActor } from "./rules";
@@ -120,7 +121,7 @@ function ExportPreflightForm({
       <input type="hidden" name="versionId" value={version.id} />
       <label className="block w-full min-w-0 max-w-full text-sm sm:w-auto">
         <span className="mb-1 block text-muted-foreground">{t("exportMode")}</span>
-        <select name="mode" defaultValue="auto" className={inputClass}>
+        <select id="export-preflight-mode" name="mode" defaultValue="auto" className={inputClass}>
           <option value="auto">{t("modeAuto")}</option>
           <option value="formal">{t("modeFormal")}</option>
           <option value="review">{t("modeReview")}</option>
@@ -242,12 +243,16 @@ export default async function ContentVersionPage({
   const publicationError = publicationErrorCodes.find((code) => code === query.publicationError);
   const status = version.status;
   const headerPreflight = canEdit && status === "approved" && approvalCurrent;
+  const canPreviewExternalAction = headerPreflight && detail.canPreviewExternalAction;
+  const previewOpen = canPreviewExternalAction && query.preview === "external";
+  const external = canPreviewExternalAction ? await getTranslator("externalConnections") : null;
   const links = [
     { href: `/dashboard/content?brandId=${encodeURIComponent(version.brandId)}`, label: t("backToVersions") },
     { href: `/dashboard/content/versions/${version.id}/variants`, label: t("openChannelVariants") },
     { href: `/dashboard/brands/${version.brandId}/facts`, label: t("brandFactsLink") },
     ...(canAccessDelivery ? [{ href: `/dashboard/content/assets?brandId=${version.brandId}`, label: t("assetsLink") }] : []),
     ...(canAccessDelivery ? [{ href: `/dashboard/content/sources?brandId=${encodeURIComponent(version.brandId)}`, label: t("sourcesLink") }] : []),
+    ...(external && !previewOpen ? [{ href: `${href}?preview=external#external-action-preview`, label: external("previewTitle") }] : []),
   ];
 
   return (
@@ -273,6 +278,7 @@ export default async function ContentVersionPage({
       relatedLabel={t("relatedEntries")}
       related={links}
     >
+      {previewOpen && <ExternalActionPreview db={db} actorId={session.user.id} version={version} />}
       <section className="min-w-0 space-y-2">
         <h2 className="text-lg font-semibold">{t("titleField")}</h2>
         <p className="[overflow-wrap:anywhere] text-sm leading-6">{version.title}</p>
@@ -568,7 +574,7 @@ export default async function ContentVersionPage({
             ) : null}
             <label className="block min-w-0 text-sm sm:col-span-2">
               <span className="mb-1 block text-muted-foreground">{t("pageUrl")}</span>
-              <input name="pageUrl" required placeholder="https://example.com/published" className={inputClass} />
+              <input id="publication-backfill-url" name="pageUrl" required placeholder="https://example.com/published" className={inputClass} />
             </label>
             <label className="block min-w-0 text-sm">
               <span className="mb-1 block text-muted-foreground">{t("targetAccount")}</span>

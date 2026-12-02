@@ -1,8 +1,9 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { DatabaseConnection } from "../../lib/db/connection.ts";
+import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import type {
   ExternalActionView,
   ExternalConnectionList,
@@ -116,6 +117,18 @@ export async function listBrandConnections(db: DatabaseConnection, ownerId: stri
     const actions = await dao.actionsForConnections(ownerId, connections.map((row) => row.id));
     return { connections: connections.map((row) => toConnection(row, actions)) };
   });
+}
+
+export async function readExternalActionTargets(db: QueryConnection, actorId: string, brandId: string) {
+  const scope = await authorizeBrandActor(db, actorId, brandId, "write");
+  if (!scope) return null;
+  const rows = await new ExternalConnectionDao(db).connectionsForBrand(scope.ownerId, brandId);
+  return {
+    canManage: scope.role === "owner" && scope.ownerId === actorId,
+    targets: rows.map(({ id, label, status, canDraft, canPublish }) => ({
+      id, label, status, canDraft: canDraft === 1, canPublish: canPublish === 1,
+    })),
+  };
 }
 
 export async function getExternalConnection(db: DatabaseConnection, ownerId: string, connectionId: string): Promise<ActionResult> {

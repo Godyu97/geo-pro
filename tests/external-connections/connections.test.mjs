@@ -6,6 +6,7 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
   getExternalConnection,
   listBrandConnections,
+  readExternalActionTargets,
   registerExternalConnection,
   retryExternalAction,
   submitExternalAction,
@@ -23,6 +24,7 @@ import {
   externalConnectionBrandQuery,
 } from "../../src/features/external-connections/dao.ts";
 import { receiptEffect, requestPublish, retryAction } from "../../src/features/external-connections/rules.ts";
+import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -171,6 +173,46 @@ async function actionRows(db, connectionId, key) {
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: external action preview projects only the authorized brand's target capabilities`, async () => {
+    const fixture = await testDatabase(kind);
+    try {
+      const db = fixture.connection;
+      const [owner, member, reader, outsider] = await Promise.all(Array.from({ length: 4 }, () => account(db)));
+      const brandId = randomUUID();
+      const otherBrandId = randomUUID();
+      const brands = new BrandDao(db);
+      await brands.insertBrand(owner, brandId, time);
+      await brands.insertBrand(outsider, otherBrandId, time);
+      assert.ok("grant" in await grantBrandMember(db, owner, { userId: member, brandId, role: "member", expiresAt: null }, time));
+      assert.ok("grant" in await grantBrandMember(db, owner, { userId: reader, brandId, role: "read_only", expiresAt: null }, time));
+
+      const register = { brandId, label: "Draft desk", canRead: true, canDraft: true, canPublish: false };
+      const draft = await registerExternalConnection(db, owner, register);
+      await registerExternalConnection(db, outsider, { ...register, brandId: otherBrandId, label: "Other brand" });
+      assert.ok(draft.connection);
+      await updateExternalConnection(db, owner, { id: draft.connection.id, status: "verified" });
+      await submitExternalAction(db, owner, draft.connection.id, publishInput("history-key"));
+
+      const targets = [{ id: draft.connection.id, label: "Draft desk", status: "verified", canDraft: true, canPublish: false }];
+      assert.deepEqual(await readExternalActionTargets(db, owner, brandId), { canManage: true, targets });
+      const observed = watch(db);
+      assert.deepEqual(await readExternalActionTargets(observed.connection, member, brandId), { canManage: false, targets });
+      assert.equal(observed.captured.filter(({ sql }) => isSelect(sql, "external_connection")).length, 1);
+      assert.equal(observed.captured.some(({ sql }) => /\bexternal_action\b/i.test(sql)), false);
+      assert.equal(await readExternalActionTargets(db, member, otherBrandId), null);
+      assert.equal(await readExternalActionTargets(db, reader, brandId), null);
+      assert.equal(await readExternalActionTargets(db, outsider, brandId), null);
+
+      await updateExternalConnection(db, owner, { id: draft.connection.id, status: "revoked" });
+      assert.deepEqual(await readExternalActionTargets(db, member, brandId), {
+        canManage: false,
+        targets: [{ ...targets[0], status: "revoked" }],
+      });
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   test(`${kind}: draft publish stays manual, an unknown key reconciles in one row, and another user cannot read it`, async () => {
     const fixture = await testDatabase(kind);
     try {
