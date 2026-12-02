@@ -88,9 +88,10 @@ export default async function ContentCalendarPage({
   const query = calendarQuerySchema.partial({ brandId: true }).safeParse({
     brandId: params.brandId,
     factVersionId: params.factVersionId,
+    taskId: params.taskId,
   });
   if (!query.success) notFound();
-  const { brandId, factVersionId } = query.data;
+  const { brandId, factVersionId, taskId } = query.data;
   const requested = brandId ?? (await workspaceBrandViewer(connection, session.user.id, undefined))?.brandId;
   const brandsAction = (
     <Button asChild className={actionClass}>
@@ -113,10 +114,11 @@ export default async function ContentCalendarPage({
   const factsHref = `/dashboard/brands/${requested}/facts`;
   const calendarQuery = new URLSearchParams({ brandId: requested });
   if (factVersionId) calendarQuery.set("factVersionId", factVersionId);
+  if (taskId) calendarQuery.set("taskId", taskId);
   const calendarHref = `${contentCalendarPath}?${calendarQuery}`;
   let calendar: Awaited<ReturnType<typeof readContentCalendar>>;
   try {
-    calendar = await readContentCalendar(connection, session.user.id, { brandId: requested, factVersionId });
+    calendar = await readContentCalendar(connection, session.user.id, { brandId: requested, factVersionId, taskId });
   } catch {
     console.error("content-calendar-read-failed", { brandId: requested });
     calendar = { error: "SERVICE_UNAVAILABLE" };

@@ -7,6 +7,7 @@ import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { assistantWorkspaceUnavailable, readAssistantWorkspace } from "./commands";
 import { assistantErrors, type AssistantError } from "./contracts";
+import { planSourceLabels } from "./plan-source";
 import { AssistantJump, PlansWorkspace } from "./plans-workspace";
 
 const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center";
@@ -30,7 +31,8 @@ export default async function AssistantPlansPage({
   const params = await searchParams;
   const locale = await getLocale();
   const t = await getTranslator("assistant");
-  const messages = getMessages(locale).assistant;
+  const translations = getMessages(locale);
+  const messages = translations.assistant;
   const queryError = typeof params.error === "string" ? params.error : undefined;
   const errorCode = isKnownError(queryError) ? queryError : null;
   if (Array.isArray(params.brandId)) notFound();
@@ -132,6 +134,7 @@ export default async function AssistantPlansPage({
         initialPlans={result.plans}
         factOptions={result.factOptions}
         messages={messages}
+        sourceLabels={planSourceLabels(translations)}
         initialError={errorCode}
       />
     </div>

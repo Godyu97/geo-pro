@@ -319,7 +319,7 @@ export async function readContentCalendar(
   if (!access) return denied("NOT_FOUND");
   const { ownerId } = access;
   const dao = new ContentDao(db);
-  const tasks = await dao.listMaintenanceTasks(ownerId, query.brandId, query.factVersionId, taskCap);
+  const tasks = await dao.listMaintenanceTasks(ownerId, query.brandId, query.factVersionId, taskCap, query.taskId);
   const pages = await presentPages(dao, ownerId, await dao.listMaintenancePages(ownerId, tasks.map((task) => task.id)));
   return {
     canWrite: access.canWrite,

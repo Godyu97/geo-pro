@@ -9,13 +9,13 @@ import { readBoundedJson } from "@/lib/http/read-bounded-json";
 import { getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
 import {
-  confirmPlanItems, draftWeeklyPlan, executeConfirmedPlan, listAssistantPlans,
+  confirmPlanItems, draftBacklogPlan, draftWeeklyPlan, executeConfirmedPlan, listAssistantPlans,
   readAssistantPlanReview, saveAssistantPlanReview,
 } from "./commands.ts";
 import {
   assistantErrors,
+  assistantPlanRequestSchema,
   confirmAssistantPlanSchema,
-  createAssistantPlanSchema,
   type AssistantError,
 } from "./contracts.ts";
 
@@ -76,9 +76,13 @@ export async function assistantPlanCreateResponse(request: Request) {
   try {
     if (new URL(request.url).searchParams.size) return failure("INVALID_INPUT");
     const body = await readBoundedJson(request, 16_384);
-    const command = createAssistantPlanSchema.safeParse(body);
+    const command = assistantPlanRequestSchema.safeParse(body);
     if (!command.success) return failure("INVALID_INPUT");
-    const result = await draftWeeklyPlan(getConnection(), gate.session.session.user.id, command.data);
+    const db = getConnection();
+    const actorId = gate.session.session.user.id;
+    const result = "kind" in command.data
+      ? await draftBacklogPlan(db, actorId, command.data)
+      : await draftWeeklyPlan(db, actorId, command.data);
     if ("error" in result && result.error) return failure(result.error, "traceId" in result ? result.traceId : undefined);
     return json(result);
   } catch {

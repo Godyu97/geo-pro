@@ -12,10 +12,12 @@ export async function calendarBrandUnavailable(actorId: string, requestPath: str
   if (url.pathname !== contentCalendarPath) return false;
   const brandIds = url.searchParams.getAll("brandId");
   const factIds = url.searchParams.getAll("factVersionId");
-  if (brandIds.length > 1 || factIds.length > 1) return true;
+  const taskIds = url.searchParams.getAll("taskId");
+  if (brandIds.length > 1 || factIds.length > 1 || taskIds.length > 1) return true;
   const query = calendarQuerySchema.partial({ brandId: true }).safeParse({
     brandId: brandIds[0],
     factVersionId: factIds[0],
+    taskId: taskIds[0],
   });
   if (!query.success) return true;
   if (!query.data.brandId) return false;

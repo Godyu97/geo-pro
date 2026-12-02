@@ -3,7 +3,10 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { blockReasonSchema, itemStatusSchema, planStatusSchema, reviewNextStepSchema, type AssistantPlanReviewView } from "./contracts.ts";
+import {
+  blockReasonSchema, itemStatusSchema, planSourceSchema, planStatusSchema, reviewNextStepSchema,
+  type AssistantPlanReviewView,
+} from "./contracts.ts";
 
 const stamp = z.iso.datetime({ precision: 3 });
 const flag = z.coerce.number().int().min(0).max(1);
@@ -36,7 +39,11 @@ const itemRow = z.object({
   ownerId: z.string().min(1).max(128),
   position: z.coerce.number().int().min(1).max(5),
   actionText: z.string().min(1).max(200),
-  factVersionId: brandIdSchema,
+  factVersionId: brandIdSchema.nullable(),
+  source: z.preprocess(
+    (value) => typeof value === "string" ? JSON.parse(value) : value,
+    planSourceSchema.nullable(),
+  ),
   factCurrent: flag,
   status: itemStatusSchema,
   blockReason: blockReasonSchema.nullable(),
@@ -72,7 +79,7 @@ const planColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", material_
   strategy_label AS "strategyLabel", guaranteed, successes, created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 const itemColumns = `id, plan_id AS "planId", brand_id AS "brandId", owner_id AS "ownerId", position,
-  action_text AS "actionText", fact_version_id AS "factVersionId", fact_current AS "factCurrent",
+  action_text AS "actionText", fact_version_id AS "factVersionId", source_json AS source, fact_current AS "factCurrent",
   status, block_reason AS "blockReason", created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 function lockClause(db: QueryConnection) {
@@ -129,14 +136,14 @@ export class AssistantPlanDao {
     const groups = rows.map((row) => {
       values.push(
         row.id, row.planId, row.brandId, row.ownerId, row.position, row.actionText, row.factVersionId,
-        row.factCurrent, row.status, row.blockReason, row.createdAt, row.updatedAt,
+        row.source ? JSON.stringify(row.source) : null, row.factCurrent, row.status, row.blockReason, row.createdAt, row.updatedAt,
       );
-      return "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+      return "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     });
     await queryWithParameters(
       this.db,
       `INSERT INTO assistant_plan_item (
-        id, plan_id, brand_id, owner_id, position, action_text, fact_version_id, fact_current,
+        id, plan_id, brand_id, owner_id, position, action_text, fact_version_id, source_json, fact_current,
         status, block_reason, created_at, updated_at
       ) VALUES ${groups.join(", ")}`,
       values,
@@ -166,6 +173,21 @@ export class AssistantPlanDao {
   async plansForBrand(ownerId: string, brandId: string) {
     const query = assistantPlanListQuery(ownerId, brandId);
     return z.array(planRow).parse(await queryWithParameters(this.db, query.sql, query.values));
+  }
+
+  async savedBacklogDraft(ownerId: string, brandId: string, materialHash: string, weekStart: string) {
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT ${planColumns} FROM assistant_plan p
+       WHERE p.owner_id = ? AND p.brand_id = ? AND p.material_hash = ? AND p.status = 'draft' AND p.created_at >= ?
+         AND EXISTS (
+           SELECT 1 FROM assistant_plan_item i
+           WHERE i.owner_id = p.owner_id AND i.plan_id = p.id AND i.source_json IS NOT NULL
+         )
+       ORDER BY p.created_at DESC, p.id ASC LIMIT 1`,
+      [ownerId, brandId, materialHash, weekStart],
+    );
+    return row ? planRow.parse(row) : null;
   }
 
   async reviewsForPlans(ownerId: string, planIds: readonly string[]) {

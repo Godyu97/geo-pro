@@ -186,6 +186,33 @@ test("content calendar keeps the next maintenance action readable and recoverabl
     expect(taskId).toMatch(/^[0-9a-f-]{36}$/);
     const href = `/dashboard/content/calendar?brandId=${brandId}`;
 
+    const windowId = "synthetic-calendar-window";
+    const quality = await post(context, "/api/monitoring/alerts", {
+      action: "record", brandId,
+      windows: [{ windowId, completed: true, coverageSufficient: false, citationFieldChanged: false,
+        modeChanged: false, recommendationRate: null }],
+    });
+    const assistantHref = `/dashboard/assistant?brandId=${brandId}`;
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto(assistantHref);
+    const assembled = page.waitForResponse((response) => response.url().endsWith("/api/assistant/plans")
+      && response.request().method() === "POST");
+    await activateFromKeyboard(page, page.getByRole("button", { name: "从当前品牌真实待办汇编草案", exact: true }));
+    expect((await assembled).ok()).toBeTruthy();
+    const card = page.getByRole("region", { name: "品牌待办草案（2 条）" });
+    await expect(card).toBeFocused();
+    await expect(card.getByText("汇编时没有未完成的优化任务。", { exact: true })).toBeVisible();
+    const link = card.getByRole("link", { name: `核对窗口 ${windowId} 的质量提醒` });
+    await activateFromKeyboard(page, link);
+    await expect(page).toHaveURL(`/dashboard/monitoring/alerts?brandId=${brandId}#alert-${quality.alert.id}`);
+    await expect(page.locator(`#alert-${quality.alert.id}`)).toBeVisible();
+    await page.goto(assistantHref);
+    await expect(card.getByText("待确认", { exact: true })).toHaveCount(2);
+    await activateFromKeyboard(page, card.getByRole("link", { name: /^跟进内容维护/ }));
+    await expect(page).toHaveURL(`${href}&taskId=${taskId}#calendar-tasks`);
+    await expect(page.getByRole("main").getByText(longUrl, { exact: true })).toBeVisible();
+    await expect(page.getByRole("main").getByText(plannedOn, { exact: true }).first()).toBeVisible();
+
     for (const locale of ["zh-CN", "en"] as const) {
       const current = copy[locale];
       await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);

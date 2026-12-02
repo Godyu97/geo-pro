@@ -1513,17 +1513,18 @@ export class ContentDao {
     );
   }
 
-  async listMaintenanceTasks(ownerId: string, brandId: string, factVersionId: string | undefined, limit: number) {
+  async listMaintenanceTasks(ownerId: string, brandId: string, factVersionId: string | undefined, limit: number, taskId?: string) {
     const factFilter = factVersionId ? " AND fact_version_id = ?" : "";
-    const values: QueryValue[] = factVersionId
-      ? [ownerId, brandId, factVersionId, limit]
-      : [ownerId, brandId, limit];
+    const taskFilter = taskId ? " AND id = ?" : "";
+    const values: QueryValue[] = [ownerId, brandId];
+    if (factVersionId) values.push(factVersionId);
+    if (taskId) values.push(taskId);
     const rows = await this.query(
       `SELECT ${maintenanceTaskColumns} FROM content_maintenance_task
-       WHERE owner_id = ? AND brand_id = ?${factFilter}
+       WHERE owner_id = ? AND brand_id = ?${factFilter}${taskFilter}
        ORDER BY updated_at DESC, id DESC
        LIMIT ?`,
-      values,
+      [...values, limit],
     );
     return rows.map((row) => maintenanceTaskRow.parse(row));
   }

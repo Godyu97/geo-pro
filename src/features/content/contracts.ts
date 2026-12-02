@@ -522,6 +522,7 @@ export type MaintenanceWriteInput = z.infer<typeof maintenanceWriteSchema>;
 export const calendarQuerySchema = z.strictObject({
   brandId: brandIdSchema,
   factVersionId: brandIdSchema.optional(),
+  taskId: brandIdSchema.optional(),
 });
 export type CalendarQuery = z.infer<typeof calendarQuerySchema>;
 

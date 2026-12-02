@@ -8,6 +8,7 @@ import { FactDao } from "../brand-facts/dao.ts";
 import { factStatus } from "../brand-facts/rules.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { readAssistantBacklog } from "./backlog-dao.ts";
 import {
   lockAssistantWrite,
   readAssistantAccess,
@@ -17,12 +18,15 @@ import {
 import {
   confirmAssistantPlanSchema,
   createAssistantPlanSchema,
+  draftBacklogPlanSchema,
   saveAssistantPlanReviewSchema,
   type AssistantError,
   type AssistantPlanReviewView,
   type AssistantPlanView,
   type ConfirmAssistantPlanInput,
   type CreateAssistantPlanInput,
+  type DraftBacklogPlanInput,
+  weeklyPlanItemLimit,
 } from "./contracts.ts";
 import { AssistantPlanDao, type AssistantPlanItemRecord, type AssistantPlanRecord } from "./dao.ts";
 import { draftPlan, executeConfirmed, materialIgnored, saveStrategy } from "./weekly-plan.ts";
@@ -104,6 +108,7 @@ function toView(
       factCurrent: item.factCurrent === 1,
       status: item.status,
       blockReason: item.blockReason,
+      ...(item.source ? { source: item.source } : {}),
     })),
   };
 }
@@ -244,7 +249,7 @@ export async function draftWeeklyPlan(
   if ("error" in access) return access;
   const brand = await new BrandDao(db).version(access.ownerId, parsed.data.brandId);
   if (!brand || brand.status !== "active") return failed("NOT_FOUND");
-  const requested = parsed.data.items.slice(0, 5);
+  const requested = parsed.data.items.slice(0, weeklyPlanItemLimit);
   const knownFacts = await new AssistantPlanDao(db).currentFacts(brand.id, requested.map((item) => item.factVersionId));
   const known = new Set(knownFacts.map((fact) => fact.id));
   if (requested.some((item) => !known.has(item.factVersionId))) return failed("NOT_FOUND");
@@ -282,7 +287,7 @@ export async function draftWeeklyPlan(
   }
   const ignoredByModel = modelIgnored(response.outputText);
   if (ignoredByModel === null) return failed("INVALID_MODEL_OUTPUT");
-  const droppedRequest = parsed.data.items.length > 5;
+  const droppedRequest = parsed.data.items.length > weeklyPlanItemLimit;
   const planId = randomUUID();
   try {
     return await db.transaction(async (tx) => {
@@ -317,6 +322,7 @@ export async function draftWeeklyPlan(
         position: index + 1,
         actionText: drafted.items[index] ?? item.action,
         factVersionId: item.factVersionId,
+        source: null,
         factCurrent: byId.get(item.factVersionId) === 1 ? 1 : 0,
         status: "draft",
         blockReason: null,
@@ -331,6 +337,59 @@ export async function draftWeeklyPlan(
     if (error instanceof PlanAbort) return error.failure;
     throw error;
   }
+}
+
+export async function draftBacklogPlan(
+  db: DatabaseConnection,
+  actorId: string,
+  input: DraftBacklogPlanInput,
+  options: Pick<PlanOptions, "clock"> = {},
+) {
+  const parsed = draftBacklogPlanSchema.safeParse(input);
+  if (!parsed.success) return failed("INVALID_INPUT");
+  const now = stampOf(options.clock);
+  return db.transaction(async (tx) => {
+    const access = await lockAssistantWrite(tx, actorId, parsed.data.brandId, now);
+    if ("error" in access) return access;
+    const { ownerId, brandId } = access;
+    const brand = await new BrandDao(tx).owned(ownerId, brandId);
+    if (brand?.status !== "active") return failed("NOT_FOUND");
+    const sources = await readAssistantBacklog(tx, access, now.slice(0, 10));
+    if (!sources.length) return { plan: null };
+
+    const dao = new AssistantPlanDao(tx);
+    const materialHash = createHash("sha256").update(JSON.stringify(sources)).digest("hex");
+    const weekStart = new Date(now);
+    weekStart.setUTCHours(0, 0, 0, 0);
+    weekStart.setUTCDate(weekStart.getUTCDate() - (weekStart.getUTCDay() + 6) % 7);
+    const existing = await dao.savedBacklogDraft(ownerId, brandId, materialHash, weekStart.toISOString());
+    if (existing) return loadView(dao, ownerId, existing);
+
+    const plan: AssistantPlanRecord = {
+      id: randomUUID(), ownerId, brandId, materialHash, status: "draft", controlsUnchanged: 1,
+      ignored: 0, budgetMinor: 0, strategyLabel: "observation", guaranteed: 0, successes: 0,
+      createdAt: now, updatedAt: now,
+    };
+    const items: AssistantPlanItemRecord[] = sources.map((source, index) => ({
+      id: randomUUID(),
+      planId: plan.id,
+      ownerId,
+      brandId,
+      position: index + 1,
+      actionText: source.kind === "optimization" ? source.title.slice(0, 200).toWellFormed()
+        : source.kind === "qualityAlert" ? source.windowId : source.dueOn,
+      factVersionId: null,
+      source,
+      factCurrent: 0,
+      status: "draft",
+      blockReason: null,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    await dao.insertPlan(plan);
+    await dao.insertItems(items);
+    return { plan: toView(plan, items) };
+  });
 }
 
 export async function confirmPlanItems(
@@ -390,19 +449,21 @@ export async function executeConfirmedPlan(
       const plan = await dao.planForOwner(access.ownerId, id.data, true);
       if (!plan) throw new PlanAbort(failed("NOT_FOUND"));
       const items = await dao.itemsForPlans(access.ownerId, [plan.id], true);
+      if (items.some((item) => item.source)) throw new PlanAbort(failed("PLAN_SOURCE_ACTION_REQUIRED"));
       const confirmed = items.filter((item) => item.status === "confirmed");
       if (confirmed.length === 0 || plan.status !== "draft") throw new PlanAbort(failed("INVALID_INPUT"));
-      const facts = await dao.currentFacts(plan.brandId, confirmed.map((item) => item.factVersionId), true);
+      const factIds = confirmed.flatMap((item) => item.factVersionId ? [item.factVersionId] : []);
+      const facts = await dao.currentFacts(plan.brandId, factIds, true);
       const fresh = new Map(facts.map((fact) => [fact.id, fact.factCurrent === 1]));
       const decisions = executeConfirmed({
         confirmedIds: confirmed.map((item) => item.id),
-        items: confirmed.map((item) => ({ id: item.id, factCurrent: fresh.get(item.factVersionId) === true })),
+        items: confirmed.map((item) => ({ id: item.id, factCurrent: fresh.get(item.factVersionId ?? "") === true })),
       });
       if (decisions.length !== confirmed.length) throw new PlanAbort(failed("INVALID_INPUT"));
       const updates = decisions.map((decision) => ({
         id: decision.id,
         status: decision.status === "execute" ? "executed" as const : "blocked" as const,
-        factCurrent: (fresh.get(confirmed.find((item) => item.id === decision.id)?.factVersionId ?? "") === true ? 1 : 0) as 0 | 1,
+        factCurrent: decision.status === "execute" ? 1 as const : 0 as const,
         blockReason: decision.status === "blocked" ? "fact_stale" as const : null,
       }));
       const settled = await dao.settleItems(access.ownerId, plan.id, updates, now);

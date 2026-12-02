@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { maintenanceReasonSchema } from "../content/contracts.ts";
+import { taskStatusSchema } from "../optimization/contracts.ts";
+import { alertReasonSchema, alertWindowIdSchema } from "../quality-alerts/contracts.ts";
 import { containsGuaranteeClaim } from "./strategy-template.ts";
 
 export const planStatuses = ["draft", "settled"] as const;
@@ -32,8 +35,39 @@ export const createAssistantPlanSchema = z.strictObject({
   items: z.array(planItemInputSchema).min(1).max(8),
 }).refine((value) => new Set(value.items.map((item) => item.factVersionId)).size === value.items.length);
 
+export const draftBacklogPlanSchema = z.strictObject({
+  kind: z.literal("backlog"),
+  brandId: brandIdSchema,
+});
+export const assistantPlanRequestSchema = z.union([draftBacklogPlanSchema, createAssistantPlanSchema]);
+
+export const planSourceKinds = ["optimization", "qualityAlert", "maintenance"] as const;
+export const weeklyPlanItemLimit = 5;
+
+export const planSourceSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("optimization"),
+    id: brandIdSchema,
+    title: z.string().min(1),
+    status: taskStatusSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("qualityAlert"),
+    id: brandIdSchema,
+    windowId: alertWindowIdSchema,
+    reason: alertReasonSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("maintenance"),
+    id: brandIdSchema,
+    factVersionId: brandIdSchema,
+    dueOn: z.iso.date(),
+    reason: maintenanceReasonSchema,
+  }),
+]);
+
 export const confirmAssistantPlanSchema = z.strictObject({
-  itemIds: z.array(brandIdSchema).min(1).max(5),
+  itemIds: z.array(brandIdSchema).min(1).max(weeklyPlanItemLimit),
 }).refine((value) => new Set(value.itemIds).size === value.itemIds.length);
 
 export const reviewNextStepMaxLength = 500;
@@ -51,6 +85,7 @@ export const assistantErrors = {
   INVALID_INPUT: 400,
   INVALID_REVIEW: 400,
   PLAN_NOT_SETTLED: 409,
+  PLAN_SOURCE_ACTION_REQUIRED: 409,
   REVIEW_ALREADY_SAVED: 409,
   AI_UNAVAILABLE: 503,
   AI_FAILED: 502,
@@ -60,6 +95,8 @@ export const assistantErrors = {
 
 export type AssistantError = keyof typeof assistantErrors;
 export type CreateAssistantPlanInput = z.infer<typeof createAssistantPlanSchema>;
+export type DraftBacklogPlanInput = z.infer<typeof draftBacklogPlanSchema>;
+export type PlanSource = z.infer<typeof planSourceSchema>;
 export type ConfirmAssistantPlanInput = z.infer<typeof confirmAssistantPlanSchema>;
 export type PlanItemInput = z.infer<typeof planItemInputSchema>;
 
@@ -67,10 +104,11 @@ export type AssistantPlanItemView = {
   id: string;
   position: number;
   action: string;
-  factVersionId: string;
+  factVersionId: string | null;
   factCurrent: boolean;
   status: (typeof itemStatuses)[number];
   blockReason: (typeof blockReasons)[number] | null;
+  source?: PlanSource;
 };
 
 export type AssistantPlanReviewView = {

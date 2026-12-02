@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, useTransition, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useTransition, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
@@ -17,13 +17,16 @@ import {
   assistantErrors,
   confirmAssistantPlanSchema,
   createAssistantPlanSchema,
+  planSourceKinds,
   saveAssistantPlanReviewSchema,
   type AssistantError,
+  type AssistantPlanItemView,
   type AssistantPlanView,
 } from "./contracts";
+import { planSourceHref, type planSourceLabels } from "./plan-source";
 
 type Copy = Messages["assistant"];
-type Notice = { kind: "status" | "alert"; text: string; planId?: string };
+type Notice = { kind: "status" | "alert"; text: string; planId?: string; focusTarget?: string };
 type Slot = { action: string; fact: string };
 
 const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center aria-disabled:opacity-60";
@@ -39,6 +42,50 @@ const itemStatusKey = {
   executed: "statusExecuted",
   blocked: "statusBlocked",
 } as const;
+
+const emptySourceKey = {
+  optimization: "backlogNoOptimization",
+  qualityAlert: "backlogNoAlerts",
+  maintenance: "backlogNoMaintenance",
+} as const;
+
+function PlanItemDescription({ item, brandId, locale, sourceLabels, t }: {
+  item: AssistantPlanItemView;
+  brandId: string;
+  locale: Locale;
+  sourceLabels: ReturnType<typeof planSourceLabels>;
+  t: ReturnType<typeof createTranslator<Copy>>;
+}) {
+  const { source } = item;
+  if (!source) return <p className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{item.action}</p>;
+
+  let action: string;
+  let basis: string;
+  switch (source.kind) {
+    case "optimization":
+      action = t("backlogTask", { title: source.title });
+      basis = t("backlogTaskBasis", { status: sourceLabels.taskStatuses.find(({ value }) => value === source.status)?.label ?? source.status });
+      break;
+    case "qualityAlert":
+      action = t("backlogAlert", { window: source.windowId });
+      basis = sourceLabels.alerts[source.reason];
+      break;
+    case "maintenance":
+      action = t("backlogMaintenance", { reason: sourceLabels.maintenance[source.reason] });
+      basis = t("backlogMaintenanceBasis", {
+        date: new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "medium" }).format(new Date(source.dueOn)),
+      });
+      break;
+  }
+  return (
+    <div className="min-w-0 space-y-1 text-sm [overflow-wrap:anywhere]">
+      <Link href={planSourceHref(brandId, source)} prefetch={false} className="font-medium text-primary underline underline-offset-4">
+        {action}
+      </Link>
+      <p className="text-muted-foreground">{basis}</p>
+    </div>
+  );
+}
 
 export function AssistantJump({ href, children, onClick, ...props }: ComponentProps<"a"> & { href: string; children: ReactNode }) {
   return (
@@ -83,6 +130,7 @@ export function PlansWorkspace({
   initialPlans,
   factOptions,
   messages,
+  sourceLabels,
   initialError,
 }: {
   brandId: string;
@@ -91,6 +139,7 @@ export function PlansWorkspace({
   initialPlans: AssistantPlanView[];
   factOptions: { id: string; title: string; version: number }[];
   messages: Copy;
+  sourceLabels: ReturnType<typeof planSourceLabels>;
   initialError: AssistantError | null;
 }) {
   const t = createTranslator(locale, messages);
@@ -108,7 +157,13 @@ export function PlansWorkspace({
   );
   const [pending, setPending] = useState<string | null>(null);
   const [, startTransition] = useTransition();
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    if (!notice?.focusTarget) return;
+    workspaceRef.current?.querySelector<HTMLElement>(`#${notice.focusTarget}`)?.focus();
+  }, [notice]);
 
   function replacePlan(plan: AssistantPlanView) {
     setPlans((current) => {
@@ -117,14 +172,16 @@ export function PlansWorkspace({
     });
   }
 
-  async function submit(path: string, body: unknown, onSuccess: (plan: AssistantPlanView) => void, planId?: string) {
+  async function submit(path: string, body: unknown, onSuccess: (plan: AssistantPlanView) => void, {
+    planId, onEmpty,
+  }: { planId?: string; onEmpty?: () => void } = {}) {
     const response = await fetch(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
     const payload = await response.json().catch(() => null) as
-      | { plan?: AssistantPlanView; error?: { code?: string } }
+      | { plan?: AssistantPlanView | null; error?: { code?: string } }
       | null;
     if (!response.ok) {
       const code = payload && "error" in payload ? payload.error?.code : undefined;
@@ -137,6 +194,10 @@ export function PlansWorkspace({
         text: typeof code === "string" && isKnownError(code) ? t(code) : t("SERVICE_UNAVAILABLE"),
         planId,
       });
+      return;
+    }
+    if (payload?.plan === null && onEmpty) {
+      onEmpty();
       return;
     }
     if (!payload?.plan) {
@@ -158,6 +219,22 @@ export function PlansWorkspace({
   function finish() {
     inFlightRef.current = false;
     setPending(null);
+  }
+
+  function handleBacklog() {
+    if (!begin("backlog")) return;
+    startTransition(async () => {
+      try {
+        await submit("/api/assistant/plans", { kind: "backlog", brandId }, (plan) => {
+          replacePlan(plan);
+          setNotice({ kind: "status", text: t("saved"), focusTarget: `assistant-plan-${plan.id}` });
+        }, { onEmpty: () => setNotice({ kind: "status", text: t("backlogEmpty") }) });
+      } catch {
+        setNotice({ kind: "alert", text: t("SERVICE_UNAVAILABLE") });
+      } finally {
+        finish();
+      }
+    });
   }
 
   function handleCreate(event: FormEvent<HTMLFormElement>) {
@@ -202,7 +279,8 @@ export function PlansWorkspace({
   function handleConfirm(event: FormEvent<HTMLFormElement>, planId: string) {
     event.preventDefault();
     if (inFlightRef.current) return;
-    const itemIds = Object.entries(selected).filter(([, checked]) => checked).map(([id]) => id);
+    const itemIds = plans.find(({ id }) => id === planId)?.items
+      .filter((item) => item.status === "draft" && selected[item.id]).map(({ id }) => id) ?? [];
     const command = confirmAssistantPlanSchema.safeParse({ itemIds });
     if (!command.success) {
       setNotice({ kind: "alert", text: t("INVALID_INPUT") });
@@ -258,7 +336,7 @@ export function PlansWorkspace({
         await submit(`/api/assistant/plans/${planId}/review`, command.data, (plan) => {
           setPlans((current) => current.map((item) => item.id === plan.id ? plan : item));
           setNotice({ kind: "status", text: t("reviewSaved"), planId });
-        }, planId);
+        }, { planId });
       } catch {
         setNotice({ kind: "alert", text: t("SERVICE_UNAVAILABLE"), planId });
       } finally {
@@ -268,7 +346,7 @@ export function PlansWorkspace({
   }
 
   return (
-    <div className="min-w-0 space-y-6">
+    <div ref={workspaceRef} className="min-w-0 space-y-6">
       <NoticeBanner notice={notice?.planId ? null : notice} />
       {canWrite ? (
         <Card id="assistant-create" className="min-w-0 scroll-mt-24">
@@ -278,6 +356,12 @@ export function PlansWorkspace({
             </CardTitle>
           </CardHeader>
           <CardContent>
+            <div className="mb-5 space-y-2 border-b pb-5">
+              <Button type="button" onClick={handleBacklog} aria-disabled={pending !== null} className={actionClass}>
+                {pending === "backlog" ? t("saving") : t("draftBacklog")}
+              </Button>
+              <p className="text-sm leading-6 text-muted-foreground">{t("draftBacklogHint")}</p>
+            </div>
             {factOptions.length === 0 ? (
               <div className="mb-4 space-y-2">
                 <p className="text-sm leading-6 text-muted-foreground">{t("noApprovedFacts")}</p>
@@ -379,70 +463,82 @@ export function PlansWorkspace({
             const savingReview = pending === `review:${plan.id}`;
             const canConfirm = canWrite && plan.status === "draft" && plan.items.some((item) => item.status === "draft");
             const reviewField = `assistant-review-${plan.id}`;
+            const sourceKinds = new Set(plan.items.map((item) => item.source?.kind));
+            const fromBacklog = plan.items.some((item) => item.source);
+            const headingId = `assistant-plan-heading-${plan.id}`;
+            const items = (
+              <ul className="space-y-3">
+                {plan.items.map((item) => (
+                  <li key={item.id} className="min-w-0 rounded-xl border border-dashed p-4">
+                    <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+                      <PlanItemDescription item={item} brandId={brandId} locale={locale} sourceLabels={sourceLabels} t={t} />
+                      <Badge variant="outline" className={wrapBadgeClass}>
+                        {item.source && item.status === "draft" ? t("backlogPending") : t(itemStatusKey[item.status])}
+                      </Badge>
+                    </div>
+                    {item.status === "blocked" && item.blockReason === "fact_stale" ? (
+                      <p className="mt-2 text-sm leading-6">{t("blockFactStale")}</p>
+                    ) : null}
+                    {canConfirm && item.status === "draft" ? (
+                      <label className="mt-3 flex min-w-0 items-start gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          className={checkboxClass}
+                          checked={selected[item.id] === true}
+                          onChange={(event) => setSelected((current) => ({ ...current, [item.id]: event.target.checked }))}
+                        />
+                        <span>{t("selectItem")}</span>
+                      </label>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            );
             return (
-              <Card key={plan.id} className="min-w-0">
+              <Card key={plan.id} id={`assistant-plan-${plan.id}`} tabIndex={-1} role="region" aria-labelledby={headingId}
+                className="min-w-0 scroll-mt-24 outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <CardHeader>
                   <CardTitle>
-                    <h2 className="[overflow-wrap:anywhere]">{t("planHeading", { count: plan.items.length })}</h2>
+                    <h2 id={headingId} className="[overflow-wrap:anywhere]">
+                      {t(fromBacklog ? "backlogHeading" : "planHeading", { count: formatNumber(locale, plan.items.length) })}
+                    </h2>
                   </CardTitle>
                   <div className="flex min-w-0 flex-wrap gap-2">
                     <Badge variant="secondary" className={wrapBadgeClass}>
                       {plan.status === "settled" ? t("planSettled") : t("planDraft")}
                     </Badge>
-                    <Badge variant="outline" className={wrapBadgeClass}>{t("strategyObservation")}</Badge>
-                    <Badge variant="outline" className={wrapBadgeClass}>{t("strategyNotGuaranteed")}</Badge>
+                    {fromBacklog ? null : (
+                      <>
+                        <Badge variant="outline" className={wrapBadgeClass}>{t("strategyObservation")}</Badge>
+                        <Badge variant="outline" className={wrapBadgeClass}>{t("strategyNotGuaranteed")}</Badge>
+                      </>
+                    )}
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <p className="text-sm tabular-nums">{t("budgetLine", { amount: formatNumber(locale, plan.budgetMinor) })}</p>
-                  <p className="text-sm tabular-nums">{t("successLine", { count: formatNumber(locale, plan.strategy.successes) })}</p>
+                  {fromBacklog ? (
+                    <div className="space-y-1 text-sm leading-6 text-muted-foreground">
+                      <p>{t("backlogConfirmHint")}</p>
+                      {planSourceKinds.filter((kind) => !sourceKinds.has(kind)).map((kind) => (
+                        <p key={kind}>{t(emptySourceKey[kind])}</p>
+                      ))}
+                    </div>
+                  ) : (
+                    <>
+                      <p className="text-sm tabular-nums">{t("budgetLine", { amount: formatNumber(locale, plan.budgetMinor) })}</p>
+                      <p className="text-sm tabular-nums">{t("successLine", { count: formatNumber(locale, plan.strategy.successes) })}</p>
+                    </>
+                  )}
                   {plan.ignored ? <p className="text-sm leading-6">{t("ignored")}</p> : null}
                   {canConfirm ? (
                     <form onSubmit={(event) => handleConfirm(event, plan.id)} className="space-y-3">
-                      <ul className="space-y-3">
-                        {plan.items.map((item) => (
-                          <li key={item.id} className="min-w-0 rounded-xl border border-dashed p-4">
-                            <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-                              <p className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{item.action}</p>
-                              <Badge variant="outline" className={wrapBadgeClass}>{t(itemStatusKey[item.status])}</Badge>
-                            </div>
-                            {item.status === "blocked" && item.blockReason === "fact_stale" ? (
-                              <p className="mt-2 text-sm leading-6">{t("blockFactStale")}</p>
-                            ) : null}
-                            {item.status === "draft" ? (
-                              <label className="mt-3 flex min-w-0 items-start gap-2 text-sm">
-                                <input
-                                  type="checkbox"
-                                  className={checkboxClass}
-                                  checked={selected[item.id] === true}
-                                  onChange={(event) => setSelected((current) => ({ ...current, [item.id]: event.target.checked }))}
-                                />
-                                <span>{t("selectItem")}</span>
-                              </label>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
+                      {items}
                       <Button type="submit" aria-disabled={confirming} className={actionClass}>
                         {confirming ? t("saving") : t("confirm")}
                       </Button>
                     </form>
-                  ) : (
-                    <ul className="space-y-3">
-                      {plan.items.map((item) => (
-                        <li key={item.id} className="min-w-0 rounded-xl border border-dashed p-4">
-                          <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-                            <p className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{item.action}</p>
-                            <Badge variant="outline" className={wrapBadgeClass}>{t(itemStatusKey[item.status])}</Badge>
-                          </div>
-                          {item.status === "blocked" && item.blockReason === "fact_stale" ? (
-                            <p className="mt-2 text-sm leading-6">{t("blockFactStale")}</p>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {canWrite && plan.status === "draft" ? (
+                  ) : items}
+                  {canWrite && !fromBacklog && plan.status === "draft" ? (
                     <form onSubmit={(event) => handleExecute(event, plan.id)}>
                       <Button type="submit" variant="outline" aria-disabled={executing} className={actionClass}>
                         {executing ? t("saving") : t("execute")}

@@ -2203,12 +2203,13 @@ CREATE TABLE `assistant_plan_item` (
 	`owner_id` text NOT NULL,
 	`position` integer NOT NULL,
 	`action_text` text NOT NULL,
-	`fact_version_id` text NOT NULL,
+	`fact_version_id` text,
 	`fact_current` integer NOT NULL,
 	`status` text NOT NULL,
 	`block_reason` text,
 	`created_at` text NOT NULL,
 	`updated_at` text NOT NULL,
+	`source_json` text,
 	FOREIGN KEY (`plan_id`) REFERENCES `assistant_plan`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`brand_id`,`fact_version_id`) REFERENCES `brand_fact_version`(`brand_id`,`id`) ON UPDATE no action ON DELETE cascade,
@@ -2220,7 +2221,12 @@ CREATE TABLE `assistant_plan_item` (
       or ("assistant_plan_item"."status" <> 'blocked' and "assistant_plan_item"."block_reason" is null)
     )
     and length("assistant_plan_item"."action_text") between 1 and 200
-    and length("assistant_plan_item"."fact_version_id") between 1 and 64
+    and (
+      ("assistant_plan_item"."source_json" is null and "assistant_plan_item"."fact_version_id" is not null
+        and length("assistant_plan_item"."fact_version_id") between 1 and 64)
+      or ("assistant_plan_item"."source_json" is not null and "assistant_plan_item"."fact_version_id" is null
+        and "assistant_plan_item"."fact_current" = 0 and "assistant_plan_item"."status" in ('draft', 'confirmed'))
+    )
     and length("assistant_plan_item"."owner_id") between 1 and 128
     and length("assistant_plan_item"."created_at") between 20 and 40
     and length("assistant_plan_item"."updated_at") between 20 and 40)

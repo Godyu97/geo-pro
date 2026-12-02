@@ -40,12 +40,13 @@ export const assistantPlanItem = sqliteTable("assistant_plan_item", {
   ownerId: text("owner_id").notNull(),
   position: integer("position").notNull(),
   actionText: text("action_text").notNull(),
-  factVersionId: text("fact_version_id").notNull(),
+  factVersionId: text("fact_version_id"),
   factCurrent: integer("fact_current").notNull(),
   status: text("status").notNull(),
   blockReason: text("block_reason"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
+  sourceJson: text("source_json"),
 }, (table) => [
   uniqueIndex("assistant_plan_item_position_uidx").on(table.planId, table.position),
   index("assistant_plan_item_owner_idx").on(table.ownerId, table.planId, table.position),
@@ -62,7 +63,12 @@ export const assistantPlanItem = sqliteTable("assistant_plan_item", {
       or (${table.status} <> 'blocked' and ${table.blockReason} is null)
     )
     and length(${table.actionText}) between 1 and 200
-    and length(${table.factVersionId}) between 1 and 64
+    and (
+      (${table.sourceJson} is null and ${table.factVersionId} is not null
+        and length(${table.factVersionId}) between 1 and 64)
+      or (${table.sourceJson} is not null and ${table.factVersionId} is null
+        and ${table.factCurrent} = 0 and ${table.status} in ('draft', 'confirmed'))
+    )
     and length(${table.ownerId}) between 1 and 128
     and length(${table.createdAt}) between 20 and 40
     and length(${table.updatedAt}) between 20 and 40`),

@@ -785,6 +785,13 @@
       "when": 1796188016277,
       "tag": "0111_vengeful_salo",
       "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1796188770882,
+      "tag": "0112_careless_magik",
+      "breakpoints": true
     }
   ]
 }

@@ -778,6 +778,13 @@
       "when": 1796188017132,
       "tag": "0110_wealthy_revanche",
       "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "6",
+      "when": 1796188771688,
+      "tag": "0111_silly_venom",
+      "breakpoints": true
     }
   ]
 }
