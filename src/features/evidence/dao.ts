@@ -241,6 +241,10 @@ function observationScope(input: ScopedObservationInput) {
     filters.push("s.channel_id = ?", "s.channel_version = ?", "r.id IS NOT NULL");
     values.push(channelId, Number(version));
   }
+  if (input.channelId) {
+    filters.push("s.channel_id = ?", "r.id IS NOT NULL");
+    values.push(input.channelId);
+  }
   if (input.from) {
     filters.push(`o.captured_at >= ?`);
     values.push(input.from);
@@ -316,9 +320,9 @@ const answerListContextRow = z.object({
   promptSetId: brandIdSchema.nullable(),
 });
 
-export function answerListContextQuery(ownerId: string, brandId: string, observationIds: readonly string[]) {
+export function answerListContextQuery(ownerId: string, brandId: string, observationIds: readonly string[], includeOriginal = true) {
   return {
-    sql: `SELECT o.id AS "observationId", o.answer_text AS "answerText",
+    sql: `SELECT o.id AS "observationId", ${includeOriginal ? "o.answer_text" : "''"} AS "answerText",
             CASE WHEN s.brand_id = o.brand_id THEN s.question_id ELSE NULL END AS "questionId",
             CASE WHEN s.brand_id = o.brand_id AND r.brand_id = o.brand_id AND r.owner_id = o.owner_id
               THEN r.prompt_set_id ELSE NULL END AS "promptSetId"
@@ -893,10 +897,10 @@ export class EvidenceDao {
     })).parse(await this.query(built.sql, built.values));
   }
 
-  async listAnswerContexts(ownerId: string, brandId: string, observationIds: readonly string[]) {
+  async listAnswerContexts(ownerId: string, brandId: string, observationIds: readonly string[], includeOriginal: boolean) {
     const found = new Map<string, z.infer<typeof answerListContextRow>>();
     for (const ids of chunkIds([...observationIds])) {
-      const built = answerListContextQuery(ownerId, brandId, ids);
+      const built = answerListContextQuery(ownerId, brandId, ids, includeOriginal);
       const rows = await this.query(built.sql, built.values);
       for (const row of z.array(answerListContextRow).parse(rows)) found.set(row.observationId, row);
     }

@@ -893,6 +893,14 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(noVersion.metrics.recommended.equalWeight, null);
     assert.equal(noVersion.coverage.reason, "channel-selection-required");
     assert.deepEqual(noVersion.answers, []);
+    const byChannelId = await readEvidenceOverview(db, owner, { ...window, channelId }, cache, () => now);
+    assert.equal(byChannelId.channelSelectionRequired, true);
+    assert.deepEqual(byChannelId.channelOptions.map((item) => item.value), [v1, v2]);
+    assert.deepEqual(byChannelId.answers, []);
+    const otherChannel = await readEvidenceOverview(db, owner, { ...window, channelId: "other-channel" }, cache, () => now);
+    assert.equal(otherChannel.channelSelectionRequired, false);
+    assert.equal(otherChannel.coverage.planned, 0);
+    assert.deepEqual(otherChannel.answers, []);
     const first = await scopedView(v1);
     const second = await scopedView(v2);
     const ids = (view) => new Set(view.answers.map((answer) => answer.observationId));
@@ -952,6 +960,11 @@ for (const kind of ["sqlite", "postgresql"]) {
       });
       const before = await scopedView(v1, writer);
       await scopedView(v2, writer);
+      const channelScope = { ...window, channelId };
+      await readEvidenceOverview(db, owner, channelScope, writer, () => now);
+      const channelKey = overviewCacheIdentity({ ...expected, ownerId: owner, scope: channelScope, token: context.token });
+      assert.equal((await readOverviewCache(reader, channelKey, { ...expected, channelId })).channelSelectionRequired, true);
+      assert.equal(await readOverviewCache(reader, channelKey, expected), null);
       assert.deepEqual(ids(await readOverviewCache(reader, key(v1), { ...expected, channel: v1 })), ids(first));
       assert.deepEqual(ids(await readOverviewCache(reader, key(v2), { ...expected, channel: v2 })), ids(second));
       const revised = await reviseAnalysis(db, owner, {
@@ -963,6 +976,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(revised.error, undefined);
       assert.equal(await readOverviewCache(reader, key(v1), { ...expected, channel: v1 }), null);
       assert.equal(await readOverviewCache(reader, key(v2), { ...expected, channel: v2 }), null);
+      assert.equal(await readOverviewCache(reader, channelKey, { ...expected, channelId }), null);
       const after = await scopedView(v1, reader);
       assert.notEqual(after.metrics.recommended.equalWeight, before.metrics.recommended.equalWeight);
       assert.equal((await scopedView(v2, reader)).metrics.recommended.equalWeight, 0);
@@ -978,6 +992,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     const versionPlan = await queryWithParameters(db, `${explainPrefix}${versionQuery.sql}`, versionQuery.values);
     assert.match(versionQuery.sql, /s\.channel_id = \?.*s\.channel_version = \?/);
     assert.match(JSON.stringify(versionPlan), /monitoring_slot|INDEX.*s/);
+    const channelQuery = scopedObservationQuery({ ...window, channelId, ownerId: owner });
+    const channelPlan = await queryWithParameters(db, `${explainPrefix}${channelQuery.sql}`, channelQuery.values);
+    assert.match(JSON.stringify(channelPlan), /monitoring_slot|INDEX.*s/);
     console.log(`${kind} official channel scope P=7 V=6 E=5 Jm=5 Jr=5 Jc=0; EXPLAIN ${JSON.stringify(versionPlan)}`);
   });
 }

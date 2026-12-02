@@ -52,7 +52,7 @@ function fold(value: string) {
 export function answerListFiltersFromSearch(params: Record<string, string | string[] | undefined>) {
   const input: Record<string, string> = {};
   for (const key of filterKeys) {
-    const value = searchValue(params, key);
+    const value = key === "cluster" ? searchValue(params, "clusterId") ?? searchValue(params, key) : searchValue(params, key);
     if (value !== undefined) input[key] = value;
   }
   return answerListFilterSchema.safeParse(input);
@@ -127,8 +127,11 @@ export function answerListPath(
   filter: AnswerListFilter,
 ) {
   const params = new URLSearchParams(overviewScopeQuery(scope));
+  params.delete("sourceMode");
+  params.set("track", scope.sourceMode);
+  if (scope.channel && scope.channel.includes("@")) params.set("channelId", scope.channel.split("@")[0]);
   if (filter.q) params.set("q", filter.q);
-  if (filter.cluster) params.set("cluster", filter.cluster);
+  if (filter.cluster) params.set("clusterId", filter.cluster);
   if (filter.mentioned) params.set("mentioned", filter.mentioned);
   if (filter.recommended) params.set("recommended", filter.recommended);
   if (filter.officialSiteCited) params.set("officialSiteCited", filter.officialSiteCited);

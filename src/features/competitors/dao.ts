@@ -3,7 +3,9 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { citationOrigins } from "../evidence/contracts.ts";
+import { citationOrigins, sourceModes } from "../evidence/contracts.ts";
+
+type SourceMode = (typeof sourceModes)[number];
 
 const setRow = z.object({
   id: brandIdSchema,
@@ -69,6 +71,14 @@ const citationViewRow = z.object({
   supportsBrand: flag.nullable(),
   supportedClaim: z.string().nullable(),
   factVersionId: brandIdSchema.nullable(),
+});
+const citationWorkspaceRow = citationViewRow.extend({
+  questionText: z.string(),
+  questionId: brandIdSchema.nullable(),
+  promptSetId: brandIdSchema.nullable(),
+  channelId: z.string().nullable(),
+  channelVersion: z.coerce.number().int().positive().nullable(),
+  channelDisplayName: z.string().nullable(),
 });
 
 export type SourceInspectionRow = z.infer<typeof inspectionRow>;
@@ -177,12 +187,25 @@ export class CompetitorDao {
     );
   }
 
-  async listMentions(ownerId: string, brandId: string, setId: string) {
+  async defaultTrack(ownerId: string, brandId: string): Promise<SourceMode> {
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT source_mode AS "sourceMode" FROM answer_observation
+       WHERE brand_id = ? AND owner_id = ? ORDER BY source_mode DESC LIMIT 1`,
+      [brandId, ownerId],
+    );
+    return z.enum(sourceModes).parse(row?.sourceMode ?? "model_api");
+  }
+
+  async listMentions(ownerId: string, brandId: string, setId: string, track?: SourceMode) {
+    const from = `FROM competitor_mention m
+       JOIN answer_observation o ON o.id = m.observation_id AND o.brand_id = m.brand_id AND o.owner_id = m.owner_id`;
+    const where = `WHERE m.owner_id = ? AND m.brand_id = ? AND m.set_id = ?${track ? " AND o.source_mode = ?" : ""}`;
+    const values = track ? [ownerId, brandId, setId, track] : [ownerId, brandId, setId];
     const countRows = await queryWithParameters(
       this.db,
-      `SELECT COUNT(*) AS "count" FROM competitor_mention
-       WHERE owner_id = ? AND brand_id = ? AND set_id = ?`,
-      [ownerId, brandId, setId],
+      `SELECT COUNT(*) AS "count" ${from} ${where}`,
+      values,
     );
     const count = z.object({ count: z.coerce.number().int().nonnegative() }).parse(countRows[0]).count;
     if (count > 5000) return { truncated: true as const, rows: [] as CompetitorMentionDetailRow[] };
@@ -193,12 +216,11 @@ export class CompetitorDao {
               m.mention_state AS "mentionState", m."ordered", m.position, m.created_at AS "createdAt",
               CASE WHEN s.brand_id = o.brand_id THEN s.question_id ELSE NULL END AS "questionId",
               o.question_text AS "questionText"
-       FROM competitor_mention m
-       JOIN answer_observation o ON o.id = m.observation_id AND o.brand_id = m.brand_id AND o.owner_id = m.owner_id
+       ${from}
        LEFT JOIN monitoring_slot s ON s.id = o.slot_id
-       WHERE m.owner_id = ? AND m.brand_id = ? AND m.set_id = ?
+       ${where}
        ORDER BY m.created_at ASC, m.id ASC`,
-      [ownerId, brandId, setId],
+      values,
     );
     return { truncated: false as const, rows: rows.map((row) => mentionDetailRow.parse(row)) };
   }
@@ -285,45 +307,55 @@ export class CompetitorDao {
     return rows.map((row) => z.object({ id: brandIdSchema, content: z.string() }).parse(row));
   }
 
-  async listCitationSources(ownerId: string, brandId: string) {
+  async listCitationSources(ownerId: string, brandId: string, track?: SourceMode) {
+    const from = `FROM answer_citation c
+       JOIN answer_observation o ON o.id = c.observation_id`;
+    const where = `WHERE c.brand_id = ? AND o.brand_id = ? AND o.owner_id = ?${track ? " AND o.source_mode = ?" : ""}`;
+    const values = track ? [brandId, brandId, ownerId, track] : [brandId, brandId, ownerId];
     const countRows = await queryWithParameters(
       this.db,
-      `SELECT COUNT(*) AS "count"
-       FROM answer_citation c
-       JOIN answer_observation o ON o.id = c.observation_id
-       WHERE c.brand_id = ? AND o.brand_id = ? AND o.owner_id = ?`,
-      [brandId, brandId, ownerId],
+      `SELECT COUNT(*) AS "count" ${from} ${where}`,
+      values,
     );
     const count = z.object({ count: z.coerce.number().int().nonnegative() }).parse(countRows[0]).count;
-    if (count > 200) return { truncated: true as const, rows: [] as CitationSourceRow[] };
+    if (count > 200) return { truncated: true as const, rows: [] as z.infer<typeof citationWorkspaceRow>[] };
     const rows = await queryWithParameters(
       this.db,
       `SELECT c.id AS "citationId", c.observation_id AS "observationId", c.raw_url AS "rawUrl",
               c.normalized_url AS "normalizedUrl", c.citation_origin AS "citationOrigin", c.ownership, c.page_status AS "pageStatus",
               i.state, i.support, i.page_live AS "pageLive", i.readable,
               i.author_known AS "authorKnown", i.supports_brand AS "supportsBrand",
-              i.supported_claim AS "supportedClaim", i.fact_version_id AS "factVersionId"
-       FROM answer_citation c
-       JOIN answer_observation o ON o.id = c.observation_id
+              i.supported_claim AS "supportedClaim", i.fact_version_id AS "factVersionId",
+              o.question_text AS "questionText", r.prompt_set_id AS "promptSetId",
+              CASE WHEN r.id IS NOT NULL THEN s.question_id END AS "questionId",
+              CASE WHEN r.id IS NOT NULL THEN s.channel_id END AS "channelId",
+              CASE WHEN r.id IS NOT NULL THEN s.channel_version END AS "channelVersion",
+              cv.display_name AS "channelDisplayName"
+       ${from}
        LEFT JOIN source_inspection i ON i.citation_id = c.id AND i.brand_id = c.brand_id
-       WHERE c.brand_id = ? AND o.brand_id = ? AND o.owner_id = ?
+       LEFT JOIN monitoring_slot s ON s.id = o.slot_id AND s.brand_id = o.brand_id
+       LEFT JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = o.brand_id
+         AND r.owner_id = o.owner_id AND r.track = o.source_mode
+       LEFT JOIN capability_version cv ON r.id IS NOT NULL AND cv.channel_id = s.channel_id
+         AND cv.version = s.channel_version
+       ${where}
        ORDER BY c.created_at ASC, c.id ASC`,
-      [brandId, brandId, ownerId],
+      values,
     );
-    return { truncated: false as const, rows: rows.map((row) => citationViewRow.parse(row)) };
+    return { truncated: false as const, rows: rows.map((row) => citationWorkspaceRow.parse(row)) };
   }
 
-  async listRecentObservations(ownerId: string, brandId: string) {
+  async listRecentObservations(ownerId: string, brandId: string, track: SourceMode) {
     const rows = await queryWithParameters(
       this.db,
       `SELECT o.id, o.question_text AS "questionText",
               CASE WHEN s.brand_id = o.brand_id THEN s.question_id ELSE NULL END AS "questionId"
        FROM answer_observation o
        LEFT JOIN monitoring_slot s ON s.id = o.slot_id
-       WHERE o.owner_id = ? AND o.brand_id = ?
+       WHERE o.owner_id = ? AND o.brand_id = ? AND o.source_mode = ?
        ORDER BY o.created_at DESC, o.id DESC
        LIMIT 20`,
-      [ownerId, brandId],
+      [ownerId, brandId, track],
     );
     return rows.map((row) => z.object({
       id: brandIdSchema,

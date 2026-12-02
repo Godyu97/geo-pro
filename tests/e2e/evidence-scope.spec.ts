@@ -254,7 +254,7 @@ test("evidence scope stays on overview, answers and detail in both locales", asy
 
     await page.getByLabel("界面语言", { exact: true }).selectOption("en");
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
-    await expect(page).toHaveURL(/sourceMode=model_api/);
+    await expect(page).toHaveURL(/track=model_api/);
     await expect(page).toHaveURL(/region=CN/);
     await expect(page.getByRole("heading", { name: "AI answer list", exact: true })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Related entries" })).toBeVisible();

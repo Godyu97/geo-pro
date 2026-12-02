@@ -4,7 +4,7 @@ import { KeywordField } from "./keyword-field";
 import type { OverviewPayload } from "./overview-cache";
 import { unknownOfficialChannel, type OverviewUrlScope } from "./overview-contracts";
 
-type ScopeTranslator = ((key:
+export type ScopeTranslator = ((key:
   | "track"
   | "trackApi"
   | "trackConsumer"
@@ -26,6 +26,12 @@ type ScopeTranslator = ((key:
   & ((key: "channelVersionOption", params: { name: string; version: string }) => string);
 
 const fieldClass = "h-10 w-full min-w-0 rounded-md border bg-background px-3 sm:w-auto";
+
+export function channelVersionLabel(value: string, displayName: string | null, t: ScopeTranslator) {
+  if (value === unknownOfficialChannel) return t("unknownOfficialChannelVersion");
+  const [id, version] = value.split("@");
+  return t("channelVersionOption", { name: displayName ?? id, version });
+}
 
 export type AnswerListForm = {
   filter: AnswerListFilter;
@@ -89,11 +95,13 @@ export function OverviewScopeForm({
   return (
     <form className="flex min-w-0 max-w-full flex-wrap items-end gap-3 rounded-2xl border bg-secondary/40 p-4" method="get">
       <input type="hidden" name="brandId" value={scope.brandId} />
+      {scope.channelId ? <input type="hidden" name="channelId" value={scope.channelId} /> : null}
       <label className="min-w-0 max-w-full break-words text-sm" htmlFor="overview-source-mode">
         <span className="mb-1 block text-muted-foreground">{t("track")}</span>
         <select
           id="overview-source-mode"
           name="sourceMode"
+          key={scope.sourceMode}
           defaultValue={scope.sourceMode}
           className={fieldClass}
         >
@@ -112,13 +120,9 @@ export function OverviewScopeForm({
             className={`${fieldClass} sm:max-w-64`}
           >
             <option value="">{t("automaticChannelVersion")}</option>
-            {options.map(({ value, displayName }) => {
-              const [id, version] = value.split("@");
-              const label = value === unknownOfficialChannel
-                ? t("unknownOfficialChannelVersion")
-                : t("channelVersionOption", { name: displayName ?? id, version });
-              return <option key={value} value={value}>{label}</option>;
-            })}
+            {options.map(({ value, displayName }) => (
+              <option key={value} value={value}>{channelVersionLabel(value, displayName, t)}</option>
+            ))}
           </select>
         </label>
       ) : null}
@@ -190,7 +194,7 @@ export function OverviewScopeForm({
           </label>
           <label className="min-w-0 max-w-full break-words text-sm" htmlFor="answer-cluster">
             <span className="mb-1 block text-muted-foreground">{list.labels.cluster}</span>
-            <select id="answer-cluster" name="cluster" key={list.filter.cluster ?? "all"} defaultValue={list.filter.cluster ?? ""} className={`${fieldClass} sm:max-w-xs`}>
+            <select id="answer-cluster" name="clusterId" key={list.filter.cluster ?? "all"} defaultValue={list.filter.cluster ?? ""} className={`${fieldClass} sm:max-w-xs`}>
               <option value="">{list.labels.clusterAny}</option>
               {list.clusters.map((cluster) => (
                 <option key={cluster.id} value={cluster.id}>{cluster.label}</option>

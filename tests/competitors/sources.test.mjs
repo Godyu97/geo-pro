@@ -312,6 +312,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const ws = await readCompetitorWorkspace(db, owner2, brand2);
     assert.equal("error" in ws, false);
     if (!("error" in ws)) {
+      assert.equal(ws.track, "consumer_ui");
       assert.equal(ws.citations.length, 4);
       assert.equal(ws.supportSummary.supportsCount, 1);
       assert.equal(ws.supportSummary.doesNotSupportCount, 1);
@@ -321,6 +322,10 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(ws.supportSummary.supportRate, 0.5);
       assert.equal(ws.supportSummary.unavailableReason, null);
     }
+    const apiWorkspace = await readCompetitorWorkspace(db, owner2, brand2, undefined, "model_api");
+    assert.equal(apiWorkspace.track, "model_api");
+    assert.deepEqual(apiWorkspace.citations, []);
+    assert.equal(apiWorkspace.supportSummary.judgableCount, 0);
 
     // Unknown authorship stays unknown even if supportsBrand is checked, and outsider is refused
     const unknownAuth = await inspectCitationSource(db, owner2, {

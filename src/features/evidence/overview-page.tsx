@@ -8,13 +8,13 @@ import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { workspaceBrandViewer } from "../team-access/brand-scope";
 import { Button } from "@/components/ui/button";
 import { TaskSummaryList } from "../optimization/task-summary.tsx";
-import { clusterLabel } from "./answer-list.ts";
+import { answerListPath, clusterLabel } from "./answer-list.ts";
 import { ClusterMetricsTable } from "./cluster-metrics-table";
 import { CollectionLine, CoverageCard, MetricCard } from "./metric-card.tsx";
 import { questionMetricRows, type QuestionMetricCell, type RateBreakdown } from "./metrics.ts";
 import { readEvidenceOverview } from "./overview-commands";
 import { overviewScopeFromSearch, overviewScopePath } from "./overview-contracts";
-import { OverviewScopeForm } from "./scope-form";
+import { channelVersionLabel, OverviewScopeForm } from "./scope-form";
 
 function formatRate(locale: Locale, value: number | null) {
   if (value == null) return "N/A";
@@ -178,7 +178,8 @@ export default async function EvidenceOverviewPage({
     );
   }
 
-  const answersHref = overviewScopePath("/dashboard/monitoring/answers", parsed.data);
+  const trackLabel = t(parsed.data.sourceMode === "model_api" ? "trackApi" : "trackConsumer");
+  const answersHref = answerListPath("/dashboard/monitoring/answers", parsed.data, {});
   const hasSamples = overview.viewStatus !== "empty" || overview.answers.length > 0;
   const showMetrics = hasSamples || (parsed.data.channel !== undefined && overview.coverage.status === "ready");
   const clusterByQuestion = new Map<string, string>();
@@ -201,13 +202,29 @@ export default async function EvidenceOverviewPage({
       )}
       primary={hasSamples ? (
         <Button asChild className={actionClass}>
-          <Link href={answersHref} prefetch={false}>{t("viewAnswers")}</Link>
+          <Link href={overviewScopePath("/dashboard/monitoring/answers", parsed.data)} prefetch={false}>{t("viewAnswers")}</Link>
         </Button>
       ) : undefined}
       relatedLabel={t("relatedEntries")}
       related={related}
     >
       <OverviewScopeForm scope={parsed.data} t={t} channelOptions={overview.channelOptions} />
+
+      <nav aria-label={t("viewAnswers")} className="flex min-w-0 flex-wrap gap-2">
+        <Link href={answersHref} prefetch={false} className={relatedClass}>
+          {t("viewTrackAnswers", { track: trackLabel })}
+        </Link>
+        {overview.channelOptions.map(({ value, displayName }) => (
+          <Link
+            key={value}
+            href={answerListPath("/dashboard/monitoring/answers", { ...parsed.data, channel: value }, {})}
+            prefetch={false}
+            className={relatedClass}
+          >
+            {t("viewChannelAnswers", { channel: channelVersionLabel(value, displayName, t) })}
+          </Link>
+        ))}
+      </nav>
 
       {overview.channelSelectionRequired ? (
         <p className="rounded-xl border bg-card px-4 py-3 text-sm leading-6" role="status">{t("channelSelectionRequired")}</p>

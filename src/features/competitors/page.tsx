@@ -7,6 +7,10 @@ import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Button } from "@/components/ui/button";
 import { BrandDao } from "../brands/dao";
+import { answerListPath, clusterLabel } from "../evidence/answer-list";
+import { sourceModes } from "../evidence/contracts";
+import { overviewScopePath } from "../evidence/overview-contracts";
+import { channelVersionLabel } from "../evidence/scope-form";
 import { authorizeBrandActor, authorizeBrandViewer, workspaceBrand } from "../team-access/brand-scope";
 import {
   briefStatusAction,
@@ -98,6 +102,7 @@ export default async function CompetitorAnalysisPage({
   const params = await searchParams;
   const locale = await getLocale();
   const t = await getTranslator("competitorAnalysis");
+  const te = await getTranslator("evidenceOverview");
   const connection = getConnection();
   const defaultScope = await workspaceBrand(connection, session.user.id, undefined, "read");
   const requestedBrand = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
@@ -105,6 +110,7 @@ export default async function CompetitorAnalysisPage({
   const version = typeof params.version === "string" && /^[1-9]\d*$/.test(params.version)
     ? Number(params.version)
     : undefined;
+  const requestedTrack = sourceModes.find((track) => track === params.track);
   const error = typeof params.error === "string" ? params.error : "";
   const reason = typeof params.reason === "string" ? params.reason : "";
   const relatedLabel = t("relatedEntries");
@@ -133,7 +139,7 @@ export default async function CompetitorAnalysisPage({
     );
   }
 
-  const workspace = await readCompetitorWorkspace(connection, session.user.id, brandId, version);
+  const workspace = await readCompetitorWorkspace(connection, session.user.id, brandId, version, requestedTrack);
   if ("error" in workspace) {
     const recoveryHref = defaultScope ? "/dashboard/monitoring/competitors" : "/dashboard/brands";
     return (
@@ -160,6 +166,13 @@ export default async function CompetitorAnalysisPage({
   const canWrite = Boolean(writeScope);
   const isReadOnly = workspace.role === "read_only";
   const hasCitations = workspace.citationCount > 0;
+  const answerScope = { brandId, sourceMode: workspace.track };
+  const trackLabel = (track: typeof workspace.track) => te(track === "model_api" ? "trackApi" : "trackConsumer");
+  const competitorHref = (track: typeof workspace.track, selectedVersion?: number) => {
+    const query = new URLSearchParams({ brandId, track });
+    if (selectedVersion !== undefined) query.set("version", String(selectedVersion));
+    return `/dashboard/monitoring/competitors?${query.toString()}`;
+  };
   const notice = reason === "copied_replacement"
     ? t("copied")
     : reason === "missing_evidence"
@@ -179,6 +192,8 @@ export default async function CompetitorAnalysisPage({
         </>
       )}
       {...canvasLinks}
+      answersHref={answerListPath("/dashboard/monitoring/answers", answerScope, {})}
+      overviewHref={overviewScopePath("/dashboard/monitoring/overview", answerScope)}
     >
       {notice ? <p role="alert" className="rounded-xl border border-dashed bg-card px-4 py-3 text-sm leading-6 wrap-anywhere">{notice}</p> : null}
       {isReadOnly ? <p className="rounded-xl border border-dashed bg-card px-4 py-3 text-sm leading-6 text-muted-foreground wrap-anywhere">{t("readOnlyNotice")}</p> : null}
@@ -192,7 +207,7 @@ export default async function CompetitorAnalysisPage({
             {workspace.sets.map((set) => (
               <li key={set.id} className="min-w-0">
                 <Link
-                  href={`/dashboard/monitoring/competitors?brandId=${brandId}&version=${set.version}`}
+                  href={competitorHref(workspace.track, set.version)}
                   prefetch={false}
                   className="underline-offset-4 hover:underline"
                   aria-current={workspace.selected?.id === set.id ? "page" : undefined}
@@ -211,6 +226,7 @@ export default async function CompetitorAnalysisPage({
         {canWrite ? (
           <form action={saveCompetitorSetAction} className="space-y-3">
             <input type="hidden" name="brandId" value={brandId} />
+            <input type="hidden" name="track" value={workspace.track} />
             <label className="block min-w-0 text-sm">
               <span className="mb-1 block text-muted-foreground">{t("labels")}</span>
               <textarea name="labels" rows={3} className={fieldClass} />
@@ -219,6 +235,20 @@ export default async function CompetitorAnalysisPage({
           </form>
         ) : null}
       </section>
+
+      <nav aria-label={te("track")} className="flex min-w-0 flex-wrap gap-2">
+        {sourceModes.map((track) => (
+          <Link
+            key={track}
+            href={competitorHref(track, version)}
+            prefetch={false}
+            aria-current={workspace.track === track ? "page" : undefined}
+            className={`${linkClass} aria-[current=page]:border-primary aria-[current=page]:bg-secondary`}
+          >
+            {trackLabel(track)}
+          </Link>
+        ))}
+      </nav>
 
       <section className="min-w-0 space-y-3">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -485,6 +515,7 @@ export default async function CompetitorAnalysisPage({
           ) : (
             <form action={recordMentionsAction} className="min-w-0 space-y-3">
               <input type="hidden" name="brandId" value={brandId} />
+              <input type="hidden" name="track" value={workspace.track} />
               <input type="hidden" name="setId" value={workspace.selected.id} />
               <div className="min-w-0 text-sm">
                 <label htmlFor="competitor-observation" className="mb-1 block text-muted-foreground">
@@ -548,6 +579,9 @@ export default async function CompetitorAnalysisPage({
 
       <section className="min-w-0 space-y-3">
         <h2 className="text-lg font-semibold">{t("sources")}</h2>
+        <Link href={answerListPath("/dashboard/monitoring/answers", answerScope, {})} prefetch={false} className={linkClass}>
+          {te("viewTrackAnswers", { track: trackLabel(workspace.track) })}
+        </Link>
         {workspace.sourcesTruncated ? (
           <p className={emptyClass}>{t("sourcesTruncated")}</p>
         ) : hasCitations ? (
@@ -613,6 +647,34 @@ export default async function CompetitorAnalysisPage({
                 </p>
                 <p className="mt-1 [overflow-wrap:anywhere]">{citation.rawUrl}</p>
                 <p className="mt-1">{t(citation.citationOrigin)}</p>
+                <div className="mt-2 flex min-w-0 flex-wrap gap-2">
+                  {citation.cluster ? (
+                    <Link
+                      href={answerListPath("/dashboard/monitoring/answers", {
+                        ...answerScope, channel: citation.channel, channelId: citation.channelId,
+                      }, { cluster: citation.cluster.id })}
+                      prefetch={false}
+                      className={linkClass}
+                    >
+                      {te("viewClusterAnswers", { cluster: clusterLabel(citation.cluster, te("cluster")) })}
+                    </Link>
+                  ) : null}
+                  {citation.channel || citation.channelId ? (
+                    <Link
+                      href={answerListPath("/dashboard/monitoring/answers", {
+                        ...answerScope, channel: citation.channel, channelId: citation.channelId,
+                      }, {})}
+                      prefetch={false}
+                      className={linkClass}
+                    >
+                      {te("viewChannelAnswers", {
+                        channel: citation.channel
+                          ? channelVersionLabel(citation.channel, citation.channelDisplayName, te)
+                          : citation.channelDisplayName ?? citation.channelId ?? "",
+                      })}
+                    </Link>
+                  ) : null}
+                </div>
                 <p className="mt-1 flex min-w-0 flex-wrap gap-x-2 text-muted-foreground">
                   <span>{t(sourceState[citation.state])}</span>
                   <span>
@@ -635,6 +697,7 @@ export default async function CompetitorAnalysisPage({
             <h3 className="font-medium">{t("inspect")}</h3>
             <p className="text-xs leading-6 text-muted-foreground">{t("inspectHint")}</p>
             <input type="hidden" name="brandId" value={brandId} />
+            <input type="hidden" name="track" value={workspace.track} />
             <label className="block min-w-0 text-sm">
               <span className="mb-1 block text-muted-foreground">{t("sources")}</span>
               <span className={selectWrap}>
@@ -689,6 +752,7 @@ export default async function CompetitorAnalysisPage({
                 {canWrite && brief.status === "proposed" ? (
                   <form action={briefStatusAction} className="mt-3 flex flex-wrap gap-2">
                     <input type="hidden" name="brandId" value={brandId} />
+                    <input type="hidden" name="track" value={workspace.track} />
                     <input type="hidden" name="briefId" value={brief.id} />
                     <Button type="submit" name="status" value="accepted" size="sm" className={actionClass}>{t("accept")}</Button>
                     <Button type="submit" name="status" value="dismissed" size="sm" variant="outline" className={actionClass}>{t("dismiss")}</Button>
@@ -700,11 +764,13 @@ export default async function CompetitorAnalysisPage({
                       <>
                         <form action={createContentBriefFromResearchAction}>
                           <input type="hidden" name="brandId" value={brandId} />
+                          <input type="hidden" name="track" value={workspace.track} />
                           <input type="hidden" name="briefId" value={brief.id} />
                           <Button type="submit" size="sm" className={actionClass}>{t("createContentBrief")}</Button>
                         </form>
                         <form action={createOptimizationTaskFromResearchAction}>
                           <input type="hidden" name="brandId" value={brandId} />
+                          <input type="hidden" name="track" value={workspace.track} />
                           <input type="hidden" name="briefId" value={brief.id} />
                           <Button type="submit" size="sm" variant="outline" className={actionClass}>{t("createOptimizationTask")}</Button>
                         </form>
@@ -729,6 +795,7 @@ export default async function CompetitorAnalysisPage({
         {canWrite ? (
           <form action={proposeBriefAction} className={panelClass}>
             <input type="hidden" name="brandId" value={brandId} />
+            <input type="hidden" name="track" value={workspace.track} />
             <label className="block min-w-0 text-sm">
               <span className="mb-1 block text-muted-foreground">{t("questionCluster")}</span>
               <input name="questionCluster" required className={`${fieldClass} h-10`} />

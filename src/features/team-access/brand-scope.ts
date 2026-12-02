@@ -163,6 +163,9 @@ const brandScopedWorkspacePaths = new Set([
   "/dashboard/settings/approval-policy",
   "/dashboard/reports/shares",
 ]);
+const brandViewerWorkspacePaths = new Set([
+  "/dashboard/monitoring/answers",
+]);
 
 export async function scopedWorkspaceBrandUnavailable(
   db: QueryConnection,
@@ -172,7 +175,8 @@ export async function scopedWorkspaceBrandUnavailable(
 ) {
   if (!requestPath) return false;
   const url = new URL(requestPath, "http://localhost");
-  if (!brandScopedWorkspacePaths.has(url.pathname)) return false;
+  const viewerPath = brandViewerWorkspacePaths.has(url.pathname);
+  if (!viewerPath && !brandScopedWorkspacePaths.has(url.pathname)) return false;
   const brandIds = url.searchParams.getAll("brandId");
   if (brandIds.length === 0) return false;
   if (brandIds.length > 1) return true;
@@ -180,7 +184,10 @@ export async function scopedWorkspaceBrandUnavailable(
   if (!raw) return url.pathname === "/dashboard/settings/approval-policy";
   if (!brandIdSchema.safeParse(raw).success) return true;
   try {
-    return !(await authorizeBrandActor(db, actorId, raw, "read", now));
+    const scope = viewerPath
+      ? await authorizeBrandViewer(db, actorId, raw, now)
+      : await authorizeBrandActor(db, actorId, raw, "read", now);
+    return !scope;
   } catch {
     return false;
   }

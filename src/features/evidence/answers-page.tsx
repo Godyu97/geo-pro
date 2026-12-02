@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { headers } from "next/headers";
+import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { formatCount, formatNumber } from "@/lib/i18n/format";
@@ -18,10 +19,10 @@ import {
 } from "./answer-list";
 import { answerListRows, readAnswerListContext } from "./answer-list-context";
 import { ManualEvidenceForm } from "./manual-evidence-form";
-import { readManualEvidenceContext } from "./commands";
+import { canReadOriginalAnswer, readManualEvidenceContext } from "./commands";
 import { readEvidenceOverview } from "./overview-commands";
 import { overviewScopeFromSearch, overviewScopePath } from "./overview-contracts";
-import { OverviewScopeForm } from "./scope-form";
+import { channelVersionLabel, OverviewScopeForm } from "./scope-form";
 
 const actionClass = "h-auto max-w-full whitespace-normal text-left";
 const relatedClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 break-words outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
@@ -103,10 +104,11 @@ export default async function EvidenceAnswersPage({
   const brandId = scope?.brandId;
 
   if (!brandId) {
+    if (requested) notFound();
     return (
       <AnswerCanvas
         title={title}
-        summary={<p className="max-w-2xl text-sm leading-7 text-muted-foreground">{requested ? te("NOT_FOUND") : t("answersNoBrand")}</p>}
+        summary={<p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("answersNoBrand")}</p>}
         primary={brandsAction}
         relatedLabel={t("relatedEntries")}
         related={relatedLinks(t, {
@@ -179,6 +181,7 @@ export default async function EvidenceAnswersPage({
     session.user.id,
     parsed.data.brandId,
     overview.answers.map((answer) => answer.observationId),
+    Boolean(filters.data.q),
   );
   const details = answerListRows(overview.answers, listContext);
   const rows = overview.answers.map((answer) => {
@@ -197,8 +200,33 @@ export default async function EvidenceAnswersPage({
     (index) => t("clusterUnnamed", { index: formatNumber(locale, index) }),
   );
   const overviewHref = overviewScopePath("/dashboard/monitoring/overview", parsed.data);
+  const { sourceMode, channel, channelId } = parsed.data;
+  const trackFiltered = sourceMode === "consumer_ui";
   const listFiltered = answerListFilterActive(filters.data);
+  const canClearFilters = Boolean(channel || channelId || trackFiltered || listFiltered);
+  const clearScopePath = overviewScopePath("/dashboard/monitoring/answers", {
+    ...parsed.data,
+    sourceMode: "model_api",
+    channel: undefined,
+    channelId: undefined,
+  });
+  const selectedChannel = overview.channelOptions.find((option) => option.value === channel);
+  const selectedCluster = clusters.find((cluster) => cluster.id === filters.data.cluster);
+  const activeFilters = [
+    { label: t("track"), value: t(sourceMode === "model_api" ? "trackApi" : "trackConsumer") },
+    ...(channel ? [{
+      label: t("officialChannelVersion"),
+      value: channelVersionLabel(channel, selectedChannel?.displayName ?? null, t),
+    }] : channelId ? [{ label: t("channel"), value: channelId }] : []),
+    ...(selectedCluster ? [{ label: t("cluster"), value: selectedCluster.label }] : []),
+    ...(filters.data.q ? [{ label: t("keyword"), value: filters.data.q }] : []),
+    ...(["mentioned", "recommended", "officialSiteCited"] as const).flatMap((key) => {
+      const value = filters.data[key];
+      return value ? [{ label: te(key), value: te(value) }] : [];
+    }),
+  ];
   const canWrite = scope.role !== null && scope.role !== "read_only";
+  const canOpenOriginal = canReadOriginalAnswer(scope.role, scope.isPlatformAdmin);
   const manualContext = canWrite ? await readManualEvidenceContext(connection, session.user.id, parsed.data.brandId) : null;
   const answerCount = formatCount(locale, visible.length, listFiltered
     ? { one: messages.listResultCountOne, other: messages.listResultCountOther }
@@ -216,7 +244,7 @@ export default async function EvidenceAnswersPage({
       relatedLabel={t("relatedEntries")}
       related={relatedLinks(t, {
         overviewHref,
-        competitorsHref: `/dashboard/monitoring/competitors${brandQuery}`,
+        competitorsHref: `/dashboard/monitoring/competitors${brandQuery}${trackFiltered || params.track ? `&track=${sourceMode}` : ""}`,
         captureHref: `/dashboard/monitoring/capture${brandQuery}`,
       })}
     >
@@ -242,12 +270,21 @@ export default async function EvidenceAnswersPage({
           },
         }}
       />
-      {!overview.channelSelectionRequired ? <p className="break-words text-sm text-muted-foreground">{answerCount}</p> : null}
-      {listFiltered ? (
-        <Button asChild variant="outline" className={actionClass}>
-          <Link href={scopePath} prefetch={false}>{t("clearListFilters")}</Link>
-        </Button>
-      ) : null}
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <ul aria-label={t("activeFilters")} className="flex min-w-0 flex-wrap gap-2">
+          {activeFilters.map(({ label, value }) => (
+            <li key={label} className="max-w-full rounded-md border bg-secondary/40 px-2 py-1 text-xs wrap-anywhere">
+              {t("filterLabel", { label, value })}
+            </li>
+          ))}
+        </ul>
+        {!overview.channelSelectionRequired ? <p className="break-words text-sm text-muted-foreground">{answerCount}</p> : null}
+        {canClearFilters ? (
+          <Button asChild variant="outline" className={actionClass}>
+            <Link href={clearScopePath} prefetch={false}>{t("clearListFilters")}</Link>
+          </Button>
+        ) : null}
+      </div>
       {manualContext && (
         <ManualEvidenceForm mode="create" context={manualContext} messages={getMessages(locale).evidence} />
       )}
@@ -289,7 +326,7 @@ export default async function EvidenceAnswersPage({
                   <dd className="break-words">{te(answer.officialSiteCited)}</dd>
                 </div>
               </dl>
-              {canWrite ? (
+              {canOpenOriginal ? (
                 <div className="mt-4">
                   <Button asChild className={actionClass}>
                     <Link href={answerListPath(`/dashboard/monitoring/evidence/${answer.observationId}`, parsed.data, filters.data)} prefetch={false}>

@@ -85,6 +85,7 @@ export async function readEvidenceOverview(
     brandId: scope.brandId,
     sourceMode: scope.sourceMode,
     channel: scope.channel,
+    channelId: scope.channelId,
     hasOfficialWebsite,
   });
   if (cached) return cached;
@@ -117,6 +118,7 @@ export async function readEvidenceOverview(
   }
   const channelKeys = new Set<string>();
   const availableRows = optionRows ?? scopedRows;
+  const scopedPlanSlots = scope.channelId ? planSlots.filter((slot) => slot.channelId === scope.channelId) : planSlots;
   const planChannelIds = [...new Set(planSlots.map((slot) => slot.channelId))];
   const channelIds = [...new Set([
     ...planChannelIds,
@@ -124,7 +126,7 @@ export async function readEvidenceOverview(
   ])];
   if (scope.sourceMode === "model_api") {
     for (const row of availableRows) channelKeys.add(officialChannelKey(row.channelId, row.channelVersion));
-    for (const slot of planSlots) {
+    for (const slot of scopedPlanSlots) {
       if ((scope.from && slot.at < scope.from) || (scope.to && slot.at > scope.to)) continue;
       const related = (linksBySlot.get(slot.id) ?? []).filter((link) => link.channelId === slot.channelId);
       const key = planChannel(slot.channelId, related);
@@ -213,7 +215,7 @@ export async function readEvidenceOverview(
 
   const coverageSlots: CoveragePlanSlot[] = [];
   const watchedChannels: string[] = [];
-  for (const slot of channelSelectionRequired ? [] : planSlots) {
+  for (const slot of channelSelectionRequired ? [] : scopedPlanSlots) {
     const kind = channelKinds.get(slot.channelId);
     if (kind !== "model_api" && kind !== "consumer_ui") continue;
     const allLinks = linksBySlot.get(slot.id) ?? [];
@@ -319,6 +321,7 @@ export async function readEvidenceOverview(
       brandName,
       sourceMode: scope.sourceMode,
       channel: scope.channel ?? null,
+      ...(scope.channelId ? { channelId: scope.channelId } : {}),
       region: scope.region ?? null,
       requestedNetworkMode: scope.requestedNetworkMode ?? null,
       from: scope.from ?? null,

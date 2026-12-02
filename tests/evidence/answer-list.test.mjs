@@ -90,6 +90,7 @@ test("return query keeps list filters and the original scope", () => {
   const scope = {
     brandId,
     sourceMode: "model_api",
+    channel: "official-test@2",
     region: "CN",
     requestedNetworkMode: "off",
     from: "2026-11-20T00:00:00.000Z",
@@ -98,11 +99,18 @@ test("return query keeps list filters and the original scope", () => {
   const filter = { q: "安装&维护", cluster: clusterId, mentioned: "true", recommended: "unknown", officialSiteCited: "false" };
   const href = answerListPath("/dashboard/monitoring/answers", scope, filter);
   const params = Object.fromEntries(new URL(href, "http://localhost").searchParams.entries());
+  assert.equal(params.track, "model_api");
+  assert.equal(params.channelId, "official-test");
+  assert.equal(params.clusterId, clusterId);
+  assert.equal(overviewScopeFromSearch({ ...params, channelId: "other-channel" }).success, false);
+  assert.equal(overviewScopeFromSearch({ brandId, track: "consumer_ui", sourceMode: "model_api" }).data.sourceMode, "consumer_ui");
+  assert.deepEqual(answerListFiltersFromSearch({ cluster: clusterId }).data, { cluster: clusterId });
   const parsedScope = overviewScopeFromSearch(params, { brandId, sourceMode: "consumer_ui" });
   const parsedFilter = answerListFiltersFromSearch(params);
   assert.equal(parsedScope.success, true);
   assert.equal(parsedFilter.success, true);
   assert.equal(parsedScope.data.sourceMode, "model_api");
+  assert.equal(parsedScope.data.channel, "official-test@2");
   assert.equal(parsedScope.data.region, "CN");
   assert.equal(parsedScope.data.requestedNetworkMode, "off");
   assert.equal(parsedScope.data.from, scope.from);

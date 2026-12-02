@@ -25,12 +25,17 @@ export const overviewScopeSchema = z.strictObject({
   brandId: brandIdSchema,
   sourceMode: z.enum(sourceModes),
   channel: officialChannelScopeSchema.optional(),
+  channelId: channelIdSchema.optional(),
   region: overviewRegionSchema.optional(),
   requestedNetworkMode: z.enum(networkModes).optional(),
   from: z.iso.datetime({ precision: 3 }).optional(),
   to: z.iso.datetime({ precision: 3 }).optional(),
   hasOfficialWebsite: z.boolean().optional(),
-}).refine((scope) => scope.sourceMode === "model_api" || scope.channel === undefined);
+}).refine((scope) => {
+  if (!scope.channel) return true;
+  return scope.sourceMode === "model_api"
+    && (!scope.channelId || scope.channel.startsWith(`${scope.channelId}@`));
+});
 export type OverviewScope = z.infer<typeof overviewScopeSchema>;
 export type OverviewUrlScope = Omit<OverviewScope, "hasOfficialWebsite">;
 
@@ -58,16 +63,21 @@ export function overviewScopeFromSearch(
   params: Record<string, string | string[] | undefined>,
   fallback: { brandId?: string; sourceMode?: OverviewScope["sourceMode"] } = {},
 ) {
-  const sourceMode = searchValue(params, "sourceMode") ?? fallback.sourceMode ?? "model_api";
-  return overviewScopeSchema.safeParse({
+  const sourceMode = searchValue(params, "track") ?? searchValue(params, "sourceMode") ?? fallback.sourceMode ?? "model_api";
+  const parsed = overviewScopeSchema.safeParse({
     brandId: searchValue(params, "brandId") ?? fallback.brandId,
     sourceMode,
     channel: sourceMode === "model_api" ? searchValue(params, "channel") : undefined,
+    channelId: searchValue(params, "channelId"),
     region: canonicalOverviewRegion(searchValue(params, "region")),
     requestedNetworkMode: searchValue(params, "requestedNetworkMode"),
     from: searchValue(params, "from"),
     to: searchValue(params, "to"),
   });
+  if (parsed.success && parsed.data.channel && parsed.data.channelId) {
+    delete parsed.data.channelId;
+  }
+  return parsed;
 }
 
 export function overviewScopeQuery(scope: OverviewUrlScope) {
@@ -75,6 +85,7 @@ export function overviewScopeQuery(scope: OverviewUrlScope) {
   params.set("brandId", scope.brandId);
   params.set("sourceMode", scope.sourceMode);
   if (scope.sourceMode === "model_api" && scope.channel) params.set("channel", scope.channel);
+  if (scope.channelId) params.set("channelId", scope.channelId);
   if (scope.region) params.set("region", scope.region);
   if (scope.requestedNetworkMode) params.set("requestedNetworkMode", scope.requestedNetworkMode);
   if (scope.from) params.set("from", scope.from);
@@ -92,7 +103,9 @@ export function overviewScopeForReturn(
     {
       brandId: fallback.brandId,
       sourceMode: params.sourceMode,
+      track: params.track,
       channel: params.channel,
+      channelId: params.channelId,
       region: params.region,
       requestedNetworkMode: params.requestedNetworkMode,
     },

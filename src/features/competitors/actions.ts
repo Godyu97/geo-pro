@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
+import { sourceModes } from "../evidence/contracts";
 import {
   createContentBriefFromResearch,
   createOptimizationTaskFromResearch,
@@ -22,9 +23,11 @@ import {
   saveCompetitorSetSchema,
 } from "./contracts";
 
-function finish(brandId: string, error?: string, reason?: string): never {
+function finish(formData: FormData, brandId: string, error?: string, reason?: string): never {
   const params = new URLSearchParams();
   if (brandId) params.set("brandId", brandId);
+  const track = sourceModes.find((mode) => mode === formData.get("track"));
+  if (track) params.set("track", track);
   if (error) params.set("error", error);
   if (reason) params.set("reason", reason);
   revalidatePath("/dashboard/monitoring/competitors");
@@ -36,10 +39,10 @@ export async function saveCompetitorSetAction(formData: FormData): Promise<void>
   const brandId = String(formData.get("brandId") ?? "");
   const labels = String(formData.get("labels") ?? "").split("\n");
   const parsed = saveCompetitorSetSchema.safeParse({ brandId, labels });
-  if (!parsed.success) finish(brandId, "INVALID_INPUT");
+  if (!parsed.success) finish(formData, brandId, "INVALID_INPUT");
   const result = await saveCompetitorSet(getConnection(), session.user.id, parsed.data);
-  if ("error" in result) finish(brandId, result.error);
-  finish(brandId);
+  if ("error" in result) finish(formData, brandId, result.error);
+  finish(formData, brandId);
 }
 
 export async function recordMentionsAction(formData: FormData): Promise<void> {
@@ -61,10 +64,10 @@ export async function recordMentionsAction(formData: FormData): Promise<void> {
     ordered,
     mentions,
   });
-  if (!parsed.success || parsed.data.mentions.length === 0) finish(brandId, "INVALID_INPUT");
+  if (!parsed.success || parsed.data.mentions.length === 0) finish(formData, brandId, "INVALID_INPUT");
   const result = await recordCompetitorMentions(getConnection(), session.user.id, parsed.data);
-  if ("error" in result) finish(brandId, result.error);
-  finish(brandId);
+  if ("error" in result) finish(formData, brandId, result.error);
+  finish(formData, brandId);
 }
 
 export async function inspectCitationAction(formData: FormData): Promise<void> {
@@ -80,10 +83,10 @@ export async function inspectCitationAction(formData: FormData): Promise<void> {
     supportedClaim: String(formData.get("supportedClaim") ?? ""),
     factVersionId: String(formData.get("factVersionId") ?? "") || null,
   });
-  if (!parsed.success) finish(brandId, "INVALID_INPUT");
+  if (!parsed.success) finish(formData, brandId, "INVALID_INPUT");
   const result = await inspectCitationSource(getConnection(), session.user.id, parsed.data);
-  if ("error" in result) finish(brandId, result.error);
-  finish(brandId);
+  if ("error" in result) finish(formData, brandId, result.error);
+  finish(formData, brandId);
 }
 
 export async function proposeBriefAction(formData: FormData): Promise<void> {
@@ -100,10 +103,10 @@ export async function proposeBriefAction(formData: FormData): Promise<void> {
     sourceBrand: String(formData.get("sourceBrand") ?? ""),
     ownBrand: String(formData.get("ownBrand") ?? ""),
   });
-  if (!parsed.success) finish(brandId, "INVALID_INPUT");
+  if (!parsed.success) finish(formData, brandId, "INVALID_INPUT");
   const result = await proposeResearchBrief(getConnection(), session.user.id, parsed.data);
-  if ("error" in result) finish(brandId, result.error, "reason" in result ? result.reason : undefined);
-  finish(brandId);
+  if ("error" in result) finish(formData, brandId, result.error, "reason" in result ? result.reason : undefined);
+  finish(formData, brandId);
 }
 
 export async function briefStatusAction(formData: FormData): Promise<void> {
@@ -114,10 +117,10 @@ export async function briefStatusAction(formData: FormData): Promise<void> {
     briefId: String(formData.get("briefId") ?? ""),
     status: String(formData.get("status") ?? ""),
   });
-  if (!parsed.success) finish(brandId, "INVALID_INPUT");
+  if (!parsed.success) finish(formData, brandId, "INVALID_INPUT");
   const result = await setResearchBriefStatus(getConnection(), session.user.id, parsed.data);
-  if ("error" in result) finish(brandId, result.error);
-  finish(brandId);
+  if ("error" in result) finish(formData, brandId, result.error);
+  finish(formData, brandId);
 }
 
 export async function createContentBriefFromResearchAction(formData: FormData): Promise<void> {
@@ -127,10 +130,10 @@ export async function createContentBriefFromResearchAction(formData: FormData): 
     brandId,
     briefId: String(formData.get("briefId") ?? ""),
   });
-  if (!parsed.success) finish(brandId, "INVALID_INPUT");
+  if (!parsed.success) finish(formData, brandId, "INVALID_INPUT");
   const result = await createContentBriefFromResearch(getConnection(), session.user.id, parsed.data);
-  if ("error" in result) finish(brandId, result.error);
-  finish(brandId);
+  if ("error" in result) finish(formData, brandId, result.error);
+  finish(formData, brandId);
 }
 
 export async function createOptimizationTaskFromResearchAction(formData: FormData): Promise<void> {
@@ -140,8 +143,8 @@ export async function createOptimizationTaskFromResearchAction(formData: FormDat
     brandId,
     briefId: String(formData.get("briefId") ?? ""),
   });
-  if (!parsed.success) finish(brandId, "INVALID_INPUT");
+  if (!parsed.success) finish(formData, brandId, "INVALID_INPUT");
   const result = await createOptimizationTaskFromResearch(getConnection(), session.user.id, parsed.data);
-  if ("error" in result) finish(brandId, result.error);
-  finish(brandId);
+  if ("error" in result) finish(formData, brandId, result.error);
+  finish(formData, brandId);
 }

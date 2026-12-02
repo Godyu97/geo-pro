@@ -33,3 +33,15 @@
 - 沿用开发环境持久化账号（`./tmp/dev/`）与真实开发服务（PostgreSQL、Redis、私有 S3）进行端到端业务验收；禁止伪造监测记录、线索、费用或外部回执。
 - 所有改动均须保持 SQLite3 / PostgreSQL 双库兼容、`zh-CN` / `en` 双语兼容与 `authorizeBrandActor` / `authorizeBrandViewer` 品牌权限边界。
 - 6 项外部条件受阻工单（#190、#181、#185、#197、#199、#219）在获得对应真实公开 URL、获准脱敏线索、可用消费者入口或外部通知接收端后随时解阻结单。
+
+## #256 证据下钻验收记录
+
+2026-12-02，开发库持久 `member` 在品牌 `674a4755` 的证据概览与竞品来源页，用键盘打开按问题簇、通道和轨道筛选的回答列表。官方通道 v2 和问题簇 `2aba93f5` 各返回 6 条回答，打开原文 `26e0063d` 并刷新后，返回保留原筛选和该条回答的位置。一键清除重置列表筛选并保留品牌、地区、联网和时间范围。中英文在 375、768、1440 像素实测通过，持久 `outsider` 直达带该品牌 ID 的回答列表返回 HTTP 404。
+
+竞品份额与第三方来源统计按所选轨道读取。该品牌的消费者轨为 0 条，含消费者样本的分轨行为由 SQLite 和 PostgreSQL 隔离回归覆盖。官方通道沿用冻结版本，只有 `channelId` 且有多个版本时，先选择具体版本。memory 与 Redis 的隔离回归覆盖通道缓存命中、范围隔离和修订失效。
+
+开发 PostgreSQL 查询计划实测覆盖 14 条引用、8 条提及和 6 条按通道读取的观察。引用与提及分别为计数加读取两条 SQL，通道观察为一条 SQL。实际小表使用顺序扫描，最新分析版本使用 `answer_analysis_version_uidx`。隔离回归验证双方言的通道筛选查询计划。
+
+环境检查 15 项通过。lint 为 0 错误、9 条既有告警。typecheck、build、双语检查、功能地图和产品文档检查通过。竞品隔离回归 23 项、相关 Chrome 回归 7 项分批通过。
+
+此前 `pnpm test:evidence` 在 `tests/evidence/sampling-conditions.test.mjs:195` 的 SQL 次数断言（原期望 8 条，实测 9 条）因 `#182`（`55748bc`）在 `authorizeBrandViewer` 中新增非直属成员的委托授权回退查询 `delegatedBrandAccess`（owner 6 条 + outsider 3 条 = 9 条）而失败。已核定并更新该测试查询预算为 9 条，复跑 `pnpm test:evidence` 全部 50 项通过（SQLite / PostgreSQL 均通过），`pnpm test:competitors` 23 项通过，`pnpm lint`、`pnpm typecheck`、`pnpm build`、`pnpm check:i18n`、`pnpm check:feature-map` 与 `python3 docs/tools/validate_docs.py` 全部通过。

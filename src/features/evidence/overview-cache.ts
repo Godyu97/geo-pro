@@ -7,7 +7,7 @@ import { networkModes } from "../capabilities/contracts.ts";
 import { priorityBuckets, taskStatuses } from "../optimization/contracts.ts";
 import { sourceModes, triStateSchema } from "./contracts.ts";
 import { analysisRuleVersion } from "./rules.ts";
-import { officialChannelScopeSchema, type OverviewScope } from "./overview-contracts.ts";
+import { officialChannelScopeSchema, overviewScopeSchema, type OverviewScope } from "./overview-contracts.ts";
 
 export const overviewRuleVersion = "s-m0-07-v5";
 export const overviewCacheTtlSeconds = 60;
@@ -48,6 +48,7 @@ export const overviewPayloadSchema = z.object({
     brandName: z.string(),
     sourceMode: z.enum(sourceModes),
     channel: officialChannelScopeSchema.nullable(),
+    channelId: overviewScopeSchema.shape.channelId.unwrap().nullable().optional(),
     region: z.string().nullable(),
     requestedNetworkMode: z.enum(networkModes).nullable(),
     from: z.string().nullable(),
@@ -163,6 +164,7 @@ export function overviewCacheIdentity(input: {
     input.brandId,
     input.scope.sourceMode,
     input.scope.channel ?? "",
+    ...(input.scope.channelId ? [`channelId=${input.scope.channelId}`] : []),
     input.scope.region ?? "",
     input.scope.requestedNetworkMode ?? "",
     input.scope.from ?? "",
@@ -206,7 +208,7 @@ async function deleteStored(cache: CacheStore, key: string) {
 export async function readOverviewCache(
   cache: CacheStore,
   identity: string,
-  expected: Pick<OverviewScope, "brandId" | "sourceMode" | "channel"> & { hasOfficialWebsite: boolean },
+  expected: Pick<OverviewScope, "brandId" | "sourceMode" | "channel" | "channelId"> & { hasOfficialWebsite: boolean },
 ): Promise<OverviewPayload | null> {
   const key = metaKey(identity);
   let logged = false;
@@ -250,6 +252,7 @@ export async function readOverviewCache(
     if (payload.scope.brandId !== expected.brandId
       || payload.scope.sourceMode !== expected.sourceMode
       || payload.scope.channel !== (expected.channel ?? null)
+      || (payload.scope.channelId ?? null) !== (expected.channelId ?? null)
       || payload.scope.hasOfficialWebsite !== expected.hasOfficialWebsite) {
       return null;
     }

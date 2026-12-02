@@ -167,6 +167,7 @@ test("answer list filters and evidence detail recovery work in both locales", as
       to,
     });
     await page.goto(`/dashboard/monitoring/answers?${scope.toString()}`);
+    const answerRows = page.locator("li[id^='answer-']");
     await expect(page.getByRole("heading", { name: "AI 回答列表", exact: true })).toBeVisible();
     await expect(page.getByText("当前范围 5 条回答", { exact: true })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "题目或原文", exact: true })).toBeVisible();
@@ -179,19 +180,21 @@ test("answer list filters and evidence detail recovery work in both locales", as
     await expect(page).toHaveURL(/requestedNetworkMode=off/);
     await expect(page).toHaveURL(/from=/);
     await expect(page.getByText("当前结果 1 条回答", { exact: true })).toBeVisible();
-    await expect(page.getByText("如何安装这个设备", { exact: true })).toBeVisible();
+    await expect(answerRows.getByText("如何安装这个设备", { exact: true })).toBeVisible();
     for (const hidden of ["日常维护怎么做", "预算大概多少", "配件是否通用", "是否支持户外使用"]) {
-      await expect(page.getByText(hidden, { exact: true })).toHaveCount(0);
+      await expect(answerRows.getByText(hidden, { exact: true })).toHaveCount(0);
     }
     const overviewHref = await page.getByRole("link", { name: "返回概览", exact: true }).getAttribute("href");
     expect(overviewHref).toContain("region=CN");
     expect(overviewHref).not.toContain("q=");
     await page.getByRole("link", { name: "返回概览", exact: true }).click();
-    await expect(page.getByText("如何安装这个设备", { exact: true })).toBeVisible();
-    await expect(page.getByText("日常维护怎么做", { exact: true })).toBeVisible();
-    await expect(page.getByText("预算大概多少", { exact: true })).toBeVisible();
-
     const overviewURL = `${baseURL}/dashboard/monitoring/overview?${scope}`;
+    await expect(page).toHaveURL(overviewURL);
+    const overviewQuestions = page.locator("#overview-question-table");
+    await expect(overviewQuestions.getByText("如何安装这个设备", { exact: true })).toBeVisible();
+    await expect(overviewQuestions.getByText("日常维护怎么做", { exact: true })).toBeVisible();
+    await expect(overviewQuestions.getByText("预算大概多少", { exact: true })).toBeVisible();
+
     for (const view of [
       { locale: "zh-CN", title: "按问题簇", missing: "缺少问题簇", open: "查看「安装用户 · 完成安装」的回答",
         covered: "已覆盖 1/2 题", recommendation: "推荐率", clear: "清除列表筛选", back: "返回概览", count: "当前结果 2 条回答" },
@@ -240,14 +243,18 @@ test("answer list filters and evidence detail recovery work in both locales", as
       await expect(openCluster).toBeFocused();
       expect(await openCluster.evaluate((link) => link.matches(":focus-visible"))).toBe(true);
       await page.keyboard.press("Enter");
-      await expect(page).toHaveURL(`${baseURL}/dashboard/monitoring/answers?${scope}&cluster=${installCluster}`);
+      await expect(page).toHaveURL((url) => url.pathname === "/dashboard/monitoring/answers"
+        && url.searchParams.get("brandId") === brandId
+        && url.searchParams.get("track") === "model_api"
+        && url.searchParams.get("clusterId") === installCluster
+        && url.searchParams.get("requestedNetworkMode") === "off");
       await expect(page.getByText(view.count, { exact: true })).toBeVisible();
       for (const hidden of ["预算大概多少", "配件是否通用", "是否支持户外使用"]) {
-        await expect(page.getByText(hidden, { exact: true })).toHaveCount(0);
+        await expect(answerRows.getByText(hidden, { exact: true })).toHaveCount(0);
       }
       await page.getByRole("link", { name: view.clear, exact: true }).click();
       await expect(page).toHaveURL(`${baseURL}/dashboard/monitoring/answers?${scope}`);
-      await expect(page.getByText("是否支持户外使用", { exact: true })).toBeVisible();
+      await expect(answerRows.getByText("是否支持户外使用", { exact: true })).toBeVisible();
       await page.getByRole("link", { name: view.back, exact: true }).click();
       await expect(table).toBeVisible();
     }
@@ -399,7 +406,7 @@ test("answer list filters and evidence detail recovery work in both locales", as
     await expect(page).toHaveURL(/from=/);
     await expect(page).toHaveURL(new RegExp(`#answer-${ids.install}`));
     await expect(page.getByText("当前结果 1 条回答", { exact: true })).toBeVisible();
-    await expect(page.getByText("如何安装这个设备", { exact: true })).toBeVisible();
+    await expect(answerRows.getByText("如何安装这个设备", { exact: true })).toBeVisible();
 
     await page.getByRole("link", { name: "清除列表筛选", exact: true }).click();
     await expect(page.getByText("当前范围 5 条回答", { exact: true })).toBeVisible();
@@ -408,20 +415,20 @@ test("answer list filters and evidence detail recovery work in both locales", as
     await page.getByRole("combobox", { name: "问题簇", exact: true }).selectOption(installCluster);
     await page.getByRole("button", { name: "应用筛选", exact: true }).click();
     await expect(page.getByText("当前结果 2 条回答", { exact: true })).toBeVisible();
-    await expect(page.getByText("如何安装这个设备", { exact: true })).toBeVisible();
-    await expect(page.getByText("日常维护怎么做", { exact: true })).toBeVisible();
-    await expect(page.getByText("预算大概多少", { exact: true })).toHaveCount(0);
+    await expect(answerRows.getByText("如何安装这个设备", { exact: true })).toBeVisible();
+    await expect(answerRows.getByText("日常维护怎么做", { exact: true })).toBeVisible();
+    await expect(answerRows.getByText("预算大概多少", { exact: true })).toHaveCount(0);
 
     await page.getByRole("link", { name: "清除列表筛选", exact: true }).click();
     await page.getByRole("combobox", { name: "推荐", exact: true }).selectOption("unknown");
     await page.getByRole("button", { name: "应用筛选", exact: true }).click();
     await expect(page.getByText("当前结果 1 条回答", { exact: true })).toBeVisible();
-    await expect(page.getByText("预算大概多少", { exact: true })).toBeVisible();
-    await expect(page.getByText("日常维护怎么做", { exact: true })).toHaveCount(0);
+    await expect(answerRows.getByText("预算大概多少", { exact: true })).toBeVisible();
+    await expect(answerRows.getByText("日常维护怎么做", { exact: true })).toHaveCount(0);
     await page.getByRole("combobox", { name: "推荐", exact: true }).selectOption("false");
     await page.getByRole("button", { name: "应用筛选", exact: true }).click();
-    await expect(page.getByText("日常维护怎么做", { exact: true })).toBeVisible();
-    await expect(page.getByText("预算大概多少", { exact: true })).toHaveCount(0);
+    await expect(answerRows.getByText("日常维护怎么做", { exact: true })).toBeVisible();
+    await expect(answerRows.getByText("预算大概多少", { exact: true })).toHaveCount(0);
 
     await page.getByRole("combobox", { name: "推荐", exact: true }).selectOption("unknown");
     await page.getByRole("button", { name: "应用筛选", exact: true }).click();
@@ -434,7 +441,7 @@ test("answer list filters and evidence detail recovery work in both locales", as
     await expect(page.getByRole("textbox", { name: "Question or answer text", exact: true })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Question cluster", exact: true })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Recommended", exact: true })).toHaveValue("unknown");
-    await expect(page.getByText("预算大概多少", { exact: true })).toBeVisible();
+    await expect(answerRows.getByText("预算大概多少", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "View evidence", exact: true })).toHaveAttribute("href", new RegExp(ids.budget));
     await expect(page.getByRole("link", { name: "Clear list filters", exact: true })).toBeVisible();
     for (const width of [375, 768, 1440]) {

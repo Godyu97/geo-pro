@@ -3,6 +3,7 @@ import "server-only";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import { clusterForAnswer, type AnswerCluster } from "./answer-list.ts";
+import { canReadOriginalAnswer } from "./commands.ts";
 import { EvidenceDao } from "./dao.ts";
 import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 
@@ -35,11 +36,13 @@ export async function readAnswerListContext(
   ownerId: string,
   brandId: string,
   observationIds: readonly string[],
+  matchOriginal = true,
 ) {
   const adopted = await authorizeBrandViewer(db, ownerId, brandId);
   if (!adopted) return { rows: new Map(), linked: new Map(), latest: null };
   ownerId = adopted.ownerId;
-  const rows = await new EvidenceDao(db).listAnswerContexts(ownerId, brandId, observationIds);
+  const includeOriginal = matchOriginal && canReadOriginalAnswer(adopted.role, adopted.isPlatformAdmin);
+  const rows = await new EvidenceDao(db).listAnswerContexts(ownerId, brandId, observationIds, includeOriginal);
   const sources = await readAnswerClusterSources(db, brandId, Array.from(rows.values(), (row) => row.promptSetId));
   return { rows, ...sources };
 }
