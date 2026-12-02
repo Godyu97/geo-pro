@@ -5,6 +5,7 @@ import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
+  appendReferenceLink,
   completeManualEvidence,
   readObservation,
   submitManualEvidence,
@@ -119,7 +120,17 @@ for (const kind of ["sqlite", "postgresql"]) {
     const duplicateUrl = "https://shop.example.com/a?gclid=zzz&id=1";
     const distinctUrl = "https://shop.example.com/a?id=2";
     const operationId = randomUUID();
-    const completed = await completeManualEvidence(db, owner, {
+    const reference = await appendReferenceLink(db, owner, {
+      action: "append-reference",
+      brandId: brand,
+      observationId: draft.observation.id,
+      operationId: randomUUID(),
+      rawUrl: duplicateUrl,
+      citationOrigin: "search_candidate",
+    }, clock, cache);
+    assert.equal(reference.error, undefined);
+    assert.equal(reference.citations.length, 1);
+    const completion = {
       ...manual(brand, {
         action: "complete-manual",
         observationId: draft.observation.id,
@@ -131,16 +142,20 @@ for (const kind of ["sqlite", "postgresql"]) {
         { rawUrl: duplicateUrl, citationOrigin: "consumer_visible", positionLabel: "bottom" },
         { rawUrl: distinctUrl, citationOrigin: "consumer_visible", positionLabel: "side" },
       ],
-    }, clock, cache);
+    };
+    const completed = await completeManualEvidence(db, owner, completion, clock, cache);
     assert.equal(completed.error, undefined);
     assert.equal(completed.observation.id, draft.observation.id);
+    assert.equal(completed.observation.brandId, brand);
     assert.equal(completed.observation.evidenceState, "complete");
     assert.equal(completed.observation.sourceMode, "consumer_ui");
-    assert.equal(completed.citations.length, 2);
-    assert.equal(completed.citations[0].rawUrl, firstUrl);
-    assert.equal(completed.citations[0].positionLabel, "top");
-    assert.equal(completed.citations[0].normalizedUrl, "https://shop.example.com/a?id=1");
-    assert.equal(completed.citations[1].rawUrl, distinctUrl);
+    assert.equal(completed.citations.length, 3);
+    const native = completed.citations.filter((item) => item.citationOrigin === "consumer_visible");
+    assert.deepEqual(native.map((item) => item.rawUrl), [firstUrl, distinctUrl]);
+    assert.equal(native[0].positionLabel, "top");
+    assert.equal(native[0].normalizedUrl, "https://shop.example.com/a?id=1");
+    assert.equal(reference.citations[0].normalizedUrl, native[0].normalizedUrl);
+    assert.deepEqual(completed.citations.filter((item) => item.citationOrigin === "search_candidate"), reference.citations);
     assert.equal(completed.latestAnalysis.version, 1);
     assert.equal(completed.analyses.length, 1);
 
@@ -150,12 +165,13 @@ for (const kind of ["sqlite", "postgresql"]) {
     const apiView = await readEvidenceOverview(db, owner, { brandId: brand, sourceMode: "model_api" }, cache);
     assert.equal(apiView.sampleIds.includes(draft.observation.id), false);
 
-    const replay = await completeManualEvidence(db, owner, {
-      ...manual(brand, { action: "complete-manual", observationId: draft.observation.id, operationId }),
-    }, clock, cache);
-    assert.equal(replay.observation.id, draft.observation.id);
-    assert.equal(replay.latestAnalysis.version, 1);
-    assert.equal((await readObservation(db, owner, draft.observation.id)).analyses.length, 1);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const replay = await completeManualEvidence(db, owner, completion, clock, cache);
+      assert.equal(replay.replayed, true);
+      assert.equal(replay.observation.id, draft.observation.id);
+      assert.equal(replay.latestAnalysis.version, 1);
+      assert.deepEqual(replay.citations, completed.citations);
+    }
 
     const locked = await completeManualEvidence(db, owner, {
       ...manual(brand, {
@@ -168,6 +184,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const unchanged = await readObservation(db, owner, draft.observation.id);
     assert.equal(unchanged.observation.answerText, "甲可考虑；乙不适合本需求。");
     assert.equal(unchanged.analyses.length, 1);
+    assert.deepEqual(unchanged.citations.map((item) => item.id).sort(), completed.citations.map((item) => item.id).sort());
     assert.equal(unchanged.source, null);
     assert.equal(await readObservation(db, outsider, draft.observation.id), null);
 

@@ -333,7 +333,10 @@ export default async function EvidenceDetailPage({
             productMode: observation.productMode,
             requestedNetworkMode: observation.requestedNetworkMode,
             citationSetState: observation.citationSetState,
-            citationUrls: citations.map((item) => item.rawUrl).join("\n"),
+            citationUrls: citations
+              .filter((item) => item.citationOrigin === "consumer_visible")
+              .map((item) => item.rawUrl)
+              .join("\n"),
             collectorId: observation.collectorId ?? "",
             locatorRef: observation.locatorRef ?? "",
             missingReason: observation.missingReason,

@@ -10,6 +10,7 @@ const answer = "甲可考虑；乙不适合本需求。";
 const firstUrl = "https://manual-evidence.example.com/guide?utm_source=one";
 const duplicateUrl = "https://manual-evidence.example.com/guide?gclid=two";
 const normalizedUrl = "https://manual-evidence.example.com/guide";
+const analystUrl = "https://manual-evidence.example.com/review";
 
 async function register(context: BrowserContext, email: string) {
   const response = await registerTestAccount(context, {
@@ -38,6 +39,7 @@ test("consumer manual evidence can be drafted, completed, and kept immutable", a
   const outsider = await browser.newContext({ baseURL: origin, viewport: { width: 375, height: 800 } });
   const accounts: Array<{ userId: string; email: string }> = [];
   try {
+    const retentionVersion = publishedRetentionVersion();
     accounts.push({ userId: await register(context, ownerEmail), email: ownerEmail });
     accounts.push({ userId: await register(outsider, outsiderEmail), email: outsiderEmail });
     await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
@@ -49,7 +51,7 @@ test("consumer manual evidence can be drafted, completed, and kept immutable", a
     await page.getByRole("button", { name: "下一步", exact: true }).click();
     await page.getByLabel("竞品", { exact: true }).fill("对照名");
     await page.getByRole("button", { name: "下一步", exact: true }).click();
-    await page.getByRole("checkbox", { name: `我接受保留策略版本 ${publishedRetentionVersion()}`, exact: true }).check();
+    await page.getByRole("checkbox", { name: `我接受保留策略版本 ${retentionVersion}`, exact: true }).check();
     await page.getByRole("button", { name: "保存品牌", exact: true }).click();
     await expect(page.getByRole("heading", { name: "合成人工存证", exact: true })).toBeVisible();
     const brandId = new URL(page.url()).pathname.split("/").at(-1);
@@ -86,15 +88,33 @@ test("consumer manual evidence can be drafted, completed, and kept immutable", a
     await page.goto(draftHref!);
     const detail = page.getByRole("main");
     await expect(detail.getByRole("heading", { name: "补全这条草稿", exact: true })).toBeVisible();
+    for (const [category, url, label] of [
+      ["search_candidate", firstUrl, "搜索候选"],
+      ["analyst_found", analystUrl, "分析师找到的页面"],
+    ]) {
+      await detail.getByLabel("来源类别", { exact: true }).selectOption(category);
+      await detail.getByLabel("链接", { exact: true }).fill(url);
+      await detail.getByRole("button", { name: "保存这条链接", exact: true }).click();
+      const reference = detail.getByRole("listitem").filter({ hasText: `原 URL: ${url}` });
+      await expect(reference.getByText(label, { exact: true })).toBeVisible();
+    }
+    await page.reload();
+    const citationField = detail.getByLabel("引用 URL", { exact: true });
+    await citationField.focus();
+    await expect(citationField).toBeFocused();
+    await expect(citationField).toHaveValue("");
     await detail.getByLabel("引用集合状态", { exact: true }).selectOption("complete");
-    await detail.getByLabel("引用 URL", { exact: true }).fill(`${firstUrl}\n${duplicateUrl}`);
     await detail.getByLabel("存证定位符", { exact: true }).fill("fixture://manual/browser");
     await detail.getByRole("button", { name: "补全这条草稿", exact: true }).click();
     await expect(detail.getByText("完整", { exact: true })).toBeVisible();
+    await page.reload();
     await expect(detail.getByText(/版本 1/)).toBeVisible();
     await expect(detail.getByText(`规范化 URL: ${normalizedUrl}`, { exact: true })).toHaveCount(1);
-    await expect(detail.getByText(`原 URL: ${firstUrl}`, { exact: true })).toBeVisible();
-    await expect(detail.getByText(duplicateUrl)).toHaveCount(0);
+    await expect(detail.getByRole("listitem").filter({ hasText: `原 URL: ${firstUrl}` }).getByText("搜索候选", { exact: true })).toBeVisible();
+    await expect(detail.getByRole("listitem").filter({ hasText: `原 URL: ${analystUrl}` }).getByText("分析师找到的页面", { exact: true })).toBeVisible();
+    await expect(detail.getByText("没有原生引用", { exact: true })).toBeVisible();
+    await expect(detail.getByText("完整空引用（未引用）", { exact: true })).toBeVisible();
+    await expect(detail.getByText("官网引用: 否", { exact: true })).toBeVisible();
     await expect(detail.getByRole("heading", { name: "补全这条草稿" })).toHaveCount(0);
 
     const rejected = await page.request.post("/api/monitoring/answers", {
@@ -131,6 +151,8 @@ test("consumer manual evidence can be drafted, completed, and kept immutable", a
 
     await page.goto(`/dashboard/monitoring/overview?brandId=${brandId}&sourceMode=consumer_ui`);
     await expect(page.getByRole("main").getByText(question, { exact: true })).toBeVisible();
+    const citationMetric = page.locator("section").filter({ has: page.getByRole("heading", { name: "官网引用率", exact: true }) }).last();
+    await expect(citationMetric.getByText(/0\/1/)).toBeVisible();
     await page.getByRole("main").getByRole("link", { name: "查看回答列表" }).first().click();
     await expect(page).toHaveURL(new RegExp(`sourceMode=consumer_ui`));
     await expect(page.getByRole("main").getByText(question, { exact: true })).toBeVisible();
@@ -169,6 +191,53 @@ test("consumer manual evidence can be drafted, completed, and kept immutable", a
     }
 
     await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto(`/dashboard/monitoring/answers?brandId=${brandId}&sourceMode=consumer_ui`);
+    const english = page.getByRole("main");
+    await english.getByLabel("Question", { exact: true }).fill("Same URL from two sources");
+    await english.getByLabel("Answer text", { exact: true }).fill("The answer includes one visible citation.");
+    await english.getByLabel("Collector", { exact: true }).fill("collector-1");
+    await english.getByLabel("Citation set", { exact: true }).selectOption("complete");
+    await english.getByLabel("Citation URLs", { exact: true }).fill(`${firstUrl}\n${duplicateUrl}`);
+    await english.getByRole("button", { name: "Save manual evidence", exact: true }).click();
+    await english.getByRole("link", { name: "Continue this draft", exact: true }).click();
+    await expect(page).toHaveURL(/\/dashboard\/monitoring\/evidence\/[0-9a-f-]{36}$/);
+    const pairedHref = new URL(page.url()).pathname;
+    const pairedId = pairedHref.split("/").at(-1);
+    await english.getByLabel("Link", { exact: true }).fill(duplicateUrl);
+    await english.getByRole("button", { name: "Save this link", exact: true }).click();
+    await expect(english.getByRole("listitem").filter({ hasText: `Original URL: ${duplicateUrl}` }).getByText("Search candidate", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(english.getByLabel("Citation URLs", { exact: true })).toHaveValue(firstUrl);
+    await expectNoOverflow(page);
+    await english.getByLabel("Evidence locator", { exact: true }).fill("fixture://manual/paired");
+    const completedResponse = page.waitForResponse((response) =>
+      response.url().endsWith("/api/monitoring/answers") && response.request().method() === "POST",
+    );
+    await english.getByRole("button", { name: "Complete this draft", exact: true }).click();
+    const completed = await completedResponse;
+    expect(completed.status()).toBe(200);
+    const completion = completed.request().postDataJSON();
+    expect(completion).toMatchObject({ action: "complete-manual", brandId, observationId: pairedId });
+    const saved = await completed.json();
+    expect(saved.observation.id).toBe(pairedId);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const replay = await page.request.post("/api/monitoring/answers", {
+        headers: { Origin: origin }, data: completion,
+      });
+      expect(replay.status()).toBe(200);
+      const body = await replay.json();
+      expect(body.replayed).toBe(true);
+      expect(body.observation.id).toBe(pairedId);
+      expect(body.citations).toEqual(saved.citations);
+      expect(body.analyses).toHaveLength(1);
+    }
+    await page.goto(pairedHref);
+    await expect(english.getByText(`Normalized URL: ${normalizedUrl}`, { exact: true })).toHaveCount(2);
+    await expect(english.getByRole("listitem").filter({ hasText: `Original URL: ${firstUrl}` }).getByText("Citation visible to the collector", { exact: true })).toBeVisible();
+    await expect(english.getByRole("listitem").filter({ hasText: `Original URL: ${duplicateUrl}` }).getByText("Search candidate", { exact: true })).toBeVisible();
+    await expect(english.getByRole("heading", { name: "Complete this draft", exact: true })).toHaveCount(0);
+    await expectNoOverflow(page);
+
     await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
     await page.goto(draftHref!);
     await expect(page.getByRole("main").getByText(answer, { exact: true })).toBeVisible();

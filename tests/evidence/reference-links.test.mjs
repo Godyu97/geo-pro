@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { inspectCitationSource, readCitationSources } from "../../src/features/competitors/commands.ts";
+import { CompetitorDao } from "../../src/features/competitors/dao.ts";
 import {
   appendReferenceLink,
   completeManualEvidence,
@@ -198,19 +199,46 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(draftLink.observation.evidenceState, "draft_evidence");
     assert.equal(draftLink.observation.citationSetState, "missing");
     assert.equal(draftLink.citations.length, 1);
+    const draftSearch = await appendReferenceLink(db, owner, {
+      action: "append-reference",
+      brandId: brand,
+      observationId: draft.observation.id,
+      operationId: randomUUID(),
+      rawUrl: "https://yi.example.com/about?utm_source=search",
+      citationOrigin: "search_candidate",
+    }, clock);
+    const analystId = draftLink.citations[0].id;
+    const inspectedDraft = await inspectCitationSource(db, owner, {
+      brandId: brand,
+      citationId: analystId,
+      pageLive: true,
+      readable: true,
+      authorKnown: true,
+      supportsBrand: false,
+    }, clock);
+    assert.equal(inspectedDraft.error, undefined);
     const completed = await completeManualEvidence(db, owner, {
       ...manual(brand, {
         action: "complete-manual",
         observationId: draft.observation.id,
-        answerText: "补全后正文仍有 https://draft.example/text",
-        citations: [],
+        answerText: draft.observation.answerText,
+        citations: [{ rawUrl: "https://yi.example.com/about?gclid=duplicate", citationOrigin: "search_candidate" }],
       }),
     }, clock);
     assert.equal(completed.error, undefined, completed.error);
+    assert.equal(completed.observation.id, draft.observation.id);
     assert.equal(completed.observation.evidenceState, "complete");
-    assert.equal(completed.citations.length, 1);
-    assert.equal(completed.citations[0].citationOrigin, "analyst_found");
-    assert.equal(completed.latestAnalysis.officialSiteCited, "false");
+    const persisted = await readObservation(db, owner, draft.observation.id);
+    assert.deepEqual(
+      persisted.citations.map((item) => [item.citationOrigin, item.id, item.rawUrl]).sort(),
+      draftSearch.citations.map((item) => [item.citationOrigin, item.id, item.rawUrl]).sort(),
+    );
+    assert.deepEqual(persisted.citations.map((item) => item.citationOrigin).sort(), ["analyst_found", "search_candidate"]);
+    assert.equal(persisted.observation.citationSetState, "complete");
+    assert.equal(persisted.citationPool.inC, true);
+    assert.equal(persisted.citationPool.cited, false);
+    assert.equal(persisted.latestAnalysis.officialSiteCited, "false");
+    assert.deepEqual(await new CompetitorDao(db).findInspection(analystId), inspectedDraft.inspection);
 
     const built = citationOwnershipQuery(brand, [ownedOnly.observation.id]);
     const explainPrefix = kind === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN (COSTS OFF) ";

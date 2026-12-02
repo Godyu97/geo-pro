@@ -454,8 +454,14 @@ export async function completeManualEvidence(
     if ("error" in access) return access;
 
     const dao = new EvidenceDao(tx);
+    const current = await dao.lockObservation(access.ownerId, input.observationId);
+    if (!current || current.brandId !== input.brandId) return denied("NOT_FOUND");
+
     const existing = await dao.operation(actorId, input.operationId);
-    if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
+    if (existing) {
+      const stored = JSON.parse(existing) as ReturnType<typeof detailPayload>;
+      return { ...stored, replayed: true as const };
+    }
 
     const brand = await owned(dao, access.ownerId, input.brandId);
     if ("error" in brand) return brand;
@@ -463,8 +469,6 @@ export async function completeManualEvidence(
     const resolved = resolveManualWrite(input);
     if ("error" in resolved) return resolved;
 
-    const current = await dao.observationForOwner(access.ownerId, input.observationId);
-    if (!current || current.brandId !== input.brandId) return denied("NOT_FOUND");
     if (
       current.evidenceState !== "draft_evidence"
       || current.sourceMode !== "consumer_ui"
@@ -477,13 +481,12 @@ export async function completeManualEvidence(
     const built = evidenceState === "draft_evidence" && input.citationSetState === "missing"
       ? []
       : buildCitations(current.id, input.brandId, now, input.citations);
-    const existingCitations = await dao.citationsFor(current.id);
-    const citations = [
-      ...built,
-      ...existingCitations.filter((item) => isReferenceLinkOrigin(item.citationOrigin) && !built.some(
-        (next) => next.citationOrigin === item.citationOrigin && next.normalizedUrl === item.normalizedUrl,
-      )),
-    ];
+    const references = (await dao.citationsFor(current.id))
+      .filter((item) => isReferenceLinkOrigin(item.citationOrigin));
+    const newCitations = built.filter((item) => !references.some(
+      (reference) => reference.citationOrigin === item.citationOrigin && reference.normalizedUrl === item.normalizedUrl,
+    ));
+    const citations = [...newCitations, ...references];
     const labels = classifyLabels({
       answerText: input.answerText,
       brandName: input.brandName,
@@ -515,7 +518,7 @@ export async function completeManualEvidence(
     };
     const updated = await dao.updateDraftObservation(observation);
     if (!updated) return denied("EVIDENCE_LOCKED");
-    await dao.replaceCitations(current.id, input.brandId, citations);
+    await dao.replaceDraftCitations(current.id, input.brandId, newCitations);
 
     const analyses: AnalysisRow[] = [];
     if (evidenceState === "complete" || evidenceState === "contested") {

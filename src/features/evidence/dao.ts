@@ -8,7 +8,7 @@ import { functionalMockMarker } from "../functional-mock/mode.ts";
 import {
   analysisDraftStatuses, analysisStatuses, captureMethods, citationOrigins, citationSetStates, citationUpdateResultSchema, evidenceStates,
   nativeCitationOrigins,
-  networkTriggers, ownershipStates, pageStatuses, sourceModes, triStateSchema,
+  networkTriggers, ownershipStates, pageStatuses, referenceLinkOrigins, sourceModes, triStateSchema,
 } from "./contracts.ts";
 import { officialChannelKey, unknownOfficialChannel, type OverviewUrlScope } from "./overview-contracts.ts";
 
@@ -525,10 +525,12 @@ export class EvidenceDao {
     return rows.length === 1;
   }
 
-  async replaceCitations(observationId: string, brandId: string, rows: CitationRow[]) {
+  async replaceDraftCitations(observationId: string, brandId: string, rows: CitationRow[]) {
+    const placeholders = referenceLinkOrigins.map(() => "?").join(", ");
     await this.query(
-      `DELETE FROM answer_citation WHERE observation_id = ? AND brand_id = ?`,
-      [observationId, brandId],
+      `DELETE FROM answer_citation
+       WHERE observation_id = ? AND brand_id = ? AND citation_origin NOT IN (${placeholders})`,
+      [observationId, brandId, ...referenceLinkOrigins],
     );
     await this.insertCitations(rows);
   }
