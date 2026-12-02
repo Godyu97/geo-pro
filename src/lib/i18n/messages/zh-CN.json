@@ -2165,6 +2165,8 @@
     "INVALID_INPUT": "输入无效，请检查后重试。",
     "WINDOW_NOT_DUE": "观察窗口尚未到期，当前仅显示进度。",
     "WINDOWS_NOT_ORDERED": "前窗结束日期须早于或等于后窗开始日期。结束日期当天不纳入统计。",
+    "BEFORE_WINDOW_AFTER_EFFECTIVE": "所选前窗结束晚于发布核验生效点。请按表单时区将前窗结束日期调至生效点或之前。",
+    "AFTER_WINDOW_BEFORE_EFFECTIVE": "所选后窗开始早于发布核验生效点。请按表单时区将后窗开始日期调至生效点或之后。",
     "WINDOWS_MISSING_ANSWERS": "前窗和后窗都需要有当前品牌、所选轨道的已保存回答。调整日期或保存缺少的回答后再试。",
     "LOOP_NOT_READY": "缺少核验生效点，无法创建经营闭环 D+7 待办。",
     "CONFLICT": "操作冲突，请刷新后重试。",

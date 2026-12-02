@@ -394,6 +394,7 @@ export default async function ReportsListPage({
     || params.error === "NOT_FOUND" || params.error === "SERVICE_UNAVAILABLE" || params.error === "WINDOW_NOT_DUE"
     || params.error === "FORBIDDEN" || params.error === "NO_COMPARISON"
     || params.error === "WINDOWS_NOT_ORDERED" || params.error === "WINDOWS_MISSING_ANSWERS"
+    || params.error === "BEFORE_WINDOW_AFTER_EFFECTIVE" || params.error === "AFTER_WINDOW_BEFORE_EFFECTIVE"
     ? params.error
     : null;
   const connection = getConnection();

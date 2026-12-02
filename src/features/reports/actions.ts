@@ -24,6 +24,8 @@ import { saveReportDecisionSchema } from "./contracts.ts";
 const pageErrors = new Set<ReportError>([
   "INVALID_INPUT",
   "WINDOWS_NOT_ORDERED",
+  "BEFORE_WINDOW_AFTER_EFFECTIVE",
+  "AFTER_WINDOW_BEFORE_EFFECTIVE",
   "WINDOWS_MISSING_ANSWERS",
   "LOOP_NOT_READY",
   "CONFLICT",
@@ -34,10 +36,11 @@ const pageErrors = new Set<ReportError>([
   "NO_COMPARISON",
 ]);
 
-function finish(brandId: string, error?: string, notice?: string): never {
+function finish(brandId: string, error?: string, notice?: string, publicationId?: string): never {
   revalidatePath("/dashboard/reports");
   const params = new URLSearchParams();
   if (brandIdSchema.safeParse(brandId).success) params.set("brandId", brandId);
+  if (publicationId && brandIdSchema.safeParse(publicationId).success) params.set("publicationId", publicationId);
   if (error && pageErrors.has(error as ReportError)) params.set("error", error);
   if (notice === "diagnostic-downgrade") params.set("notice", notice);
   const query = params.toString();
@@ -62,9 +65,9 @@ export async function requestSavedComparisonAction(formData: FormData) {
     ...(publicationId ? { publicationId } : {}),
     locale,
   });
-  if (!parsed.success) finish(brandId, "INVALID_INPUT");
+  if (!parsed.success) finish(brandId, "INVALID_INPUT", undefined, publicationId);
   const result = await requestSavedComparison(getConnection(), session.user.id, parsed.data);
-  if ("error" in result) finish(brandId, result.error);
+  if ("error" in result) finish(brandId, result.error, undefined, publicationId);
   finish(brandId, undefined, result.downgraded ? "diagnostic-downgrade" : undefined);
 }
 

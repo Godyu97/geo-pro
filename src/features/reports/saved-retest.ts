@@ -5,7 +5,6 @@ import { z } from "zod";
 import { queryWithParameters, type DatabaseConnection, type QueryConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { ContentDao } from "../content/dao.ts";
 import { isTimeZone } from "../sampling-plans/due-window.ts";
 import type { ReportError, WindowSample } from "./contracts.ts";
 import { reportIntentSchema, reportTrackSchema } from "./contracts.ts";
@@ -13,6 +12,7 @@ import { ReportDao } from "./dao.ts";
 import {
   authorizeReportWrite,
   generateReport,
+  publicationEffect,
   readSnapshot,
   requestRetest,
   reviseReport,
@@ -96,18 +96,6 @@ async function ownedBrand(db: QueryConnection, ownerId: string, brandId: string)
   return new BrandDao(db).owned(ownerId, brandId);
 }
 
-async function publicationEffect(
-  db: QueryConnection,
-  ownerId: string,
-  brandId: string,
-  publicationId: string | undefined,
-) {
-  if (!publicationId) return { publicationId: null, effectiveAt: null as string | null };
-  const row = await new ContentDao(db).getPublication(ownerId, publicationId);
-  if (!row || row.brandId !== brandId) return { error: "NOT_FOUND" as const };
-  return { publicationId: row.id, effectiveAt: row.effectiveAt };
-}
-
 async function idsInWindow(
   db: QueryConnection,
   ownerId: string,
@@ -128,8 +116,9 @@ async function windowIds(
   track: string,
   timezone: string,
   windows: SavedWindows,
+  effectiveAt?: string | null,
 ) {
-  const bounds = orderedWindowBounds(windows, timezone);
+  const bounds = orderedWindowBounds(windows, timezone, effectiveAt);
   if (bounds.error) return { error: bounds.error };
   const [beforeIds, afterIds] = await Promise.all([
     idsInWindow(db, ownerId, brandId, track, bounds.before),
@@ -174,13 +163,16 @@ export async function requestSavedComparison(
     before: { start: input.beforeStart, endExclusive: input.beforeEnd },
     after: { start: input.afterStart, endExclusive: input.afterEnd },
   };
-  const ids = await windowIds(db, ownerId, input.brandId, input.track, input.timezone, windows);
-  if ("error" in ids) return { error: ids.error };
-
   const gate = resolveLoopGate({
     requestedIntent: input.intent,
     effectiveAt: publication.effectiveAt,
   });
+  const ids = await windowIds(
+    db, ownerId, input.brandId, input.track, input.timezone, windows,
+    gate.allowedIntent === "business_loop" ? publication.effectiveAt : undefined,
+  );
+  if ("error" in ids) return { error: ids.error };
+
   const scope = { track: input.track, entityVersion: brand.entityVersion, timezone: input.timezone };
   let metrics: Awaited<ReturnType<typeof loadSnapshotComparisons>>;
   try {

@@ -21,7 +21,7 @@ export function windowInstant(value: string, timezone: string) {
   return timestamp.safeParse(value).success ? Date.parse(value) : NaN;
 }
 
-export function orderedWindowBounds(windows: SavedWindows, timezone: string) {
+export function orderedWindowBounds(windows: SavedWindows, timezone: string, effectiveAt?: string | null) {
   if (!isTimeZone(timezone)) return { error: "INVALID_INPUT" as const };
   const before = {
     start: windowInstant(windows.before.start, timezone),
@@ -35,6 +35,11 @@ export function orderedWindowBounds(windows: SavedWindows, timezone: string) {
     return { error: "INVALID_INPUT" as const };
   }
   if (before.endExclusive > after.start) return { error: "WINDOWS_NOT_ORDERED" as const };
+  if (effectiveAt) {
+    const effective = Date.parse(effectiveAt);
+    if (before.endExclusive > effective) return { error: "BEFORE_WINDOW_AFTER_EFFECTIVE" as const };
+    if (after.start < effective) return { error: "AFTER_WINDOW_BEFORE_EFFECTIVE" as const };
+  }
   return { before, after };
 }
 

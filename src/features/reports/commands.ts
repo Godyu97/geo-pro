@@ -7,6 +7,7 @@ import { createObjectStorage } from "../../lib/storage/index.ts";
 import { LeadFeedbackDao } from "../business-feedback/feedback-dao.ts";
 import { LeadQualityDao } from "../business-feedback/quality-dao.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { ContentDao } from "../content/dao.ts";
 import { CrawlerObservationDao } from "../data-connections/crawler-dao.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
@@ -42,6 +43,18 @@ import { orderedWindowBounds } from "./window-observations.ts";
 type Clock = () => string;
 const defaultClock: Clock = () => new Date().toISOString().replace(/\.\d{3}Z$/, ".000Z");
 const decisionClock: Clock = () => new Date().toISOString();
+
+export async function publicationEffect(
+  db: QueryConnection,
+  ownerId: string,
+  brandId: string,
+  publicationId: string | undefined,
+) {
+  if (!publicationId) return { publicationId: null, effectiveAt: null };
+  const row = await new ContentDao(db).getPublication(ownerId, publicationId);
+  if (!row || row.brandId !== brandId) return { error: "NOT_FOUND" as const };
+  return { publicationId: row.id, effectiveAt: row.effectiveAt };
+}
 
 async function requireOwnedBrand(db: QueryConnection, ownerId: string, brandId: string) {
   const brand = await new BrandDao(db).owned(ownerId, brandId);
@@ -254,10 +267,15 @@ export async function requestRetest(
   const existing = await dao.findRetestByOperation(input.brandId, input.operationId);
   if (existing) return { retest: existing, todo: null as null, reused: true };
 
+  const publication = input.kind !== "d7_reminder" && input.intent === "business_loop"
+    ? await publicationEffect(db, ownerId, input.brandId, input.publicationId)
+    : { publicationId: input.publicationId ?? null, effectiveAt: input.effectiveAt ?? null };
+  if ("error" in publication) return { error: publication.error };
+
   const now = clock();
   const gate = resolveLoopGate({
     requestedIntent: input.intent,
-    effectiveAt: input.effectiveAt,
+    effectiveAt: publication.effectiveAt,
   });
 
   if (input.kind === "d7_reminder") {
@@ -315,7 +333,11 @@ export async function requestRetest(
   }
 
   if (!input.after) return { error: "INVALID_INPUT" as ReportError };
-  const bounds = orderedWindowBounds({ before: input.before, after: input.after }, input.timezone);
+  const bounds = orderedWindowBounds(
+    { before: input.before, after: input.after },
+    input.timezone,
+    gate.allowedIntent === "business_loop" ? publication.effectiveAt : undefined,
+  );
   if (bounds.error) return { error: bounds.error };
 
   const comparison = compareWindows(input.before.samples, input.after.samples);
@@ -333,8 +355,8 @@ export async function requestRetest(
     entityVersion: input.entityVersion,
     beforeRunId: null,
     afterRunId: null,
-    publicationId: input.publicationId ?? null,
-    effectiveAt: input.effectiveAt ?? null,
+    publicationId: publication.publicationId,
+    effectiveAt: publication.effectiveAt,
     operationId: input.operationId,
     comparisonJson: JSON.stringify(comparison),
     blockReason: gate.reason,

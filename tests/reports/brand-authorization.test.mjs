@@ -245,6 +245,62 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(memberPubs.some((item) => item.id === publicationId), true);
     assert.equal(memberPubs.some((item) => item.id === otherPublicationId), false);
 
+    const loopInput = {
+      brandId,
+      intent: "business_loop",
+      track: "model_api",
+      timezone: "Asia/Shanghai",
+      beforeStart: "2026-11-01",
+      beforeEnd: "2026-11-08",
+      afterStart: "2026-11-09",
+      afterEnd: "2026-11-16",
+      publicationId,
+      locale: "zh-CN",
+    };
+    for (const [windows, error] of [
+      // Nov 8 at 00:00 in Shanghai is before the Nov 8 12:00 UTC verification.
+      [{ afterStart: "2026-11-08" }, "AFTER_WINDOW_BEFORE_EFFECTIVE"],
+      [{ beforeEnd: "2026-11-09" }, "BEFORE_WINDOW_AFTER_EFFECTIVE"],
+    ]) {
+      const operationId = randomUUID();
+      const rejected = await requestSavedComparison(db, member, { ...loopInput, ...windows, operationId }, clock);
+      assert.equal(rejected.error, error);
+      assert.ok(!(await listReports(db, member, brandId)).retests.some((item) => item.operationId === operationId));
+    }
+
+    const effectiveAt = memberPubs.find((item) => item.id === publicationId).effectiveAt;
+    const directInput = {
+      action: "request-retest",
+      brandId,
+      kind: "exploratory",
+      intent: "business_loop",
+      track: "model_api",
+      timezone: loopInput.timezone,
+      entityVersion: 1,
+      before: { ...fixtureData.before, endExclusive: effectiveAt },
+      after: { ...fixtureData.after, start: effectiveAt },
+      publicationId,
+      effectiveAt: "2026-11-07T12:00:00.000Z",
+      locale: "zh-CN",
+      metric: "recommendation_rate",
+    };
+    const directOperation = randomUUID();
+    const directRejected = await requestRetest(db, member, {
+      ...directInput,
+      operationId: directOperation,
+      before: { ...directInput.before, endExclusive: directInput.effectiveAt },
+      after: { ...directInput.after, start: directInput.effectiveAt },
+    }, clock);
+    assert.deepEqual(directRejected, { error: "AFTER_WINDOW_BEFORE_EFFECTIVE" });
+    assert.ok(!(await listReports(db, member, brandId)).retests.some((item) => item.operationId === directOperation));
+
+    const directAccepted = await requestRetest(db, member, {
+      ...directInput,
+      operationId: randomUUID(),
+    }, clock);
+    assert.equal(directAccepted.retest.intent, "business_loop");
+    assert.equal(directAccepted.retest.effectiveAt, effectiveAt);
+
     // 2. Missing after-window samples are rejected cleanly without fabricating a comparison
     const missingAfter = await requestSavedComparison(db, member, {
       brandId,
@@ -279,17 +335,11 @@ for (const kind of ["sqlite", "postgresql"]) {
 
     // 3. Member requests same-scope comparison + D+7 reminder + generates snapshot
     const saved = await requestSavedComparison(db, member, {
-      brandId,
+      ...loopInput,
       operationId: randomUUID(),
-      intent: "business_loop",
-      track: "model_api",
-      timezone: "Asia/Shanghai",
-      beforeStart: "2026-11-01",
-      beforeEnd: "2026-11-08",
-      afterStart: "2026-11-09",
-      afterEnd: "2026-11-16",
-      publicationId,
-      locale: "zh-CN",
+      // Both boundaries now equal 12:00 UTC on Nov 8.
+      timezone: "Etc/GMT+12",
+      afterStart: "2026-11-08",
     }, clock);
     assert.equal(saved.error, undefined);
     assert.equal(saved.loopCompleted, true);
@@ -351,7 +401,10 @@ for (const kind of ["sqlite", "postgresql"]) {
     const roList = await listReports(db, readOnly, brandId, 20, options);
     assert.equal(roList.error, undefined);
     assert.equal(roList.snapshots.length, 2);
-    assert.equal(roList.retests.length, 2);
+    assert.deepEqual(
+      new Set(roList.retests.map((item) => item.id)),
+      new Set([directAccepted.retest.id, saved.retest.id, reminder.retest.id]),
+    );
     assert.equal(roList.todos.length, 1);
     const roViews = await snapshotViews(db, owner, roList.snapshots, options);
     assert.ok(roViews.get(snapshotId)?.comparisons);
