@@ -1,10 +1,47 @@
 # 三期开发计划：生产化运营与自动化深化
 
-2026-12-02 规划。二期 13 个模块的首版路径与组内/跨组品牌授权基线均已完成软件交付（详见 [二期计划](phase-2.md) 与 [交付进度](delivery-progress.md)）；其余 6 项 `status:blocked` 工单（#190、#181、#185、#197、#199、#219）仅等待真实外部条件或获准样本数据完成正式验收。
+2026-12-02 首批规划时，二期 13 个模块的首版路径与组内/跨组品牌授权基线均已完成软件交付。当时有 6 项工单（#190、#181、#185、#197、#199、#219）等待真实外部条件或获准样本完成正式验收。[二期计划](phase-2.md) · [交付进度](delivery-progress.md)
 
-三期在不修改既有 [PRD](../02-产品需求文档-PRD.md) 与 [指标与证据合同](../07-指标与证据合同.md) 口径的前提下，聚焦**生产化运营与跨模块自动化深化**：先收尾二期剩余两项可执行工单（#250、#251）及原后置的 4 项扩展工单（#178、#184、#186、#187），再推进三期首批 6 项运营与效率深化需求（#252–#257）。
+三期首批按既有产品和指标口径规划生产化运营与跨模块自动化，先收尾二期的 #250、#251 及原后置的 #178、#184、#186、#187，再推进 #252–#257。下方保留立项时的队列。[PRD](../02-产品需求文档-PRD.md) · [指标与证据合同](../07-指标与证据合同.md)
 
-## 执行队列
+<a id="geo-evidence-round-1"></a>
+## 2026-12-02 GEO 引用与回答核验规划
+
+本轮以 `main@d52776e` 为基线。开发环境已留存从真实官方回答生成任务与稿件的记录，分轨下钻、快照导出和复测生效点校验也已交付。OpenSpec 有 21 份现行规格，变更目录仅有归档。建单前核对 GitHub 全部 256 个 Issue，其中 248 个关闭、8 个开放。三期首批 #252–#257 和 #258 已关闭。#259 承接正式包签收，原队列中另有 7 项受阻，包括等待真实 CMS 回执的 #184。正式品牌闭环继续由 #190 跟踪，后窗、消费者样本、脱敏线索和外部授权按各自工单核验。[首版走查](phase-2-190-walkthrough.md) · [#184](https://github.com/Godyu97/geo-pro/issues/184) · [#258](https://github.com/Godyu97/geo-pro/issues/258) · [#259](https://github.com/Godyu97/geo-pro/issues/259)
+
+| 行业一手资料 | 对本轮排期的影响 |
+| --- | --- |
+| Bing Webmaster Tools 按具体 URL 展示被引活动，Peec 的 URLs 报告可按问题或模型拆解。 [Bing](https://blogs.bing.com/webmaster/2026/2/Introducing-AI-Performance-in-Bing-Webmaster-Tools-Public-Preview/) · [Peec](https://help.peec.ai/article/where-can-i-export-my-data-and-can-i-get-full-urls) | 在运营刚核验的那一页提供反查入口，只计本站已采回答中明确出现的原生引用。页面命中可以回到原文，无法据此推断引擎全量曝光。 |
+| 阿里云百炼的 DashScope 文档分别定义返回搜索来源与在回答中标注引用的参数。 [百炼联网搜索](https://help.aliyun.com/zh/model-studio/web-search) | 复用已有原生、候选、人工补链分类。公开文档说明接口语义，实际能力以各通道的冻结版本与回执为准。 |
+| Ahrefs 允许为同一组自定义问题选择助手、地区和采样频率。 [Brand Radar 自定义问题](https://help.ahrefs.com/en/articles/13192745-how-to-set-up-custom-prompts-to-track-brand-visibility-in-ai-assistants) | 复盘可以先比较已采原文，核对模型与条件差异。等品牌确实要解释一对真实回答时，再排同题对照。 |
+| Google 对 AI Overviews 与 AI Mode 沿用常规搜索要求，建议结构化数据与可见正文一致。 [Google Search Central](https://developers.google.com/search/docs/appearance/ai-features) | RAG 内容沿用事实绑定、首段直答和来源可查的编辑建议。本轮暂缓专用 Schema 打分、采集新引擎和推算收录概率。 |
+
+| 工单与排期 | 用户可完成的动作 | 与已交付工单的分界 |
+| --- | --- | --- |
+| P0 · `status:ready` · [#260](https://github.com/Godyu97/geo-pro/issues/260) | 在竞品与来源页核对到底有多少条合格回答获得第三方支持 | #149 保存逐链接复核，现有统计函数对链接行求比率。本单从合格回答出发，补完整空集、Js/E 与题等权。 |
+| P1 · `status:ready` · [#261](https://github.com/Godyu97/geo-pro/issues/261) | 在已核验发布详情查到该 URL 生效窗口内的原生引用回答 | #173 盘点问题簇的内容页，#256 由簇或通道下钻，#258 校验复测窗口。本单由单个已核验 URL 精确反查原文。 |
+| P2 · `status:backlog` · [#262](https://github.com/Godyu97/geo-pro/issues/262) | 并排核对同一冻结题在两个官方通道的原文 | #142、#170、#256 提供列表和单通道筛选。本单需要两条可溯源的回答，以及品牌实际提出的跨通道复盘需求。 |
+
+用现有 P0 统计函数核算了一个隔离样例。同一题三条合格回答分别有三条支持链接、一条非支持链接和完整空引用，函数输出 3/4，逐回答应为 1/3。P1 开发验收将记录从发布详情到命中原文的实际操作数（目标 ≤2），并验证无命中时能区分是否有可观察样本。P2 用一组真实配对回读两条原文和采样条件。三单创建后已回读正文、标签和开放状态。真实用户的使用频率及效果仍待观察。[PRD §5.1 与逐项算例](../02-产品需求文档-PRD.md#geo-evidence-round-1)
+
+<a id="geo-evidence-auto-25"></a>
+## GEO 证据与复测的 25 个可自动验收工单
+
+2026-12-02 对照 `main@d52776e`、上轮 PRD 和 GitHub 全部 259 个既有工单，按用户从读取回答到核对报告的路径新增 25 单。4 个 P0 优先纠正会影响分母、引用归类、复测到期日或历史可比性的问题。19 个 P1 补齐日常核对路径，2 个 P2 分别处理引文片段定位和同通道重复采样分歧。25 单的直接前置均已交付，各单可从该基线独立实现。[PRD §5.1](../02-产品需求文档-PRD.md#geo-evidence-round-1)
+
+| 用户动作 | 验收算例 | 对应工单 |
+| --- | --- | --- |
+| 确认官方回答提供了哪些引用，再核对针对本品牌的推荐判定 | 两段正文中仅一段提供引用字段时保留可见链接并披露缺项。一条回答分别推荐甲、否定乙时两品牌得到各自的判定。 | [#263 分段完整性 · P0](https://github.com/Godyu97/geo-pro/issues/263) · [#264 原始 URL 片段](https://github.com/Godyu97/geo-pro/issues/264) · [#265 引文定位 · P2](https://github.com/Godyu97/geo-pro/issues/265) · [#266 草稿引用类别 · P0](https://github.com/Godyu97/geo-pro/issues/266) · [#267 推荐归属](https://github.com/Godyu97/geo-pro/issues/267) · [#268 历史品牌别名](https://github.com/Godyu97/geo-pro/issues/268) |
+| 从指标找到指定回答，核对模型、地区和重复采样的差异 | 两版同文题只返回选定版本。目标地区相同而实际地区不同的三条回答中，指定实际地区仅命中一条。 | [#269 模型实报](https://github.com/Godyu97/geo-pro/issues/269) · [#270 逐题下钻](https://github.com/Godyu97/geo-pro/issues/270) · [#271 引用状态筛选](https://github.com/Godyu97/geo-pro/issues/271) · [#272 实际地区](https://github.com/Godyu97/geo-pro/issues/272) · [#273 同通道分歧 · P2](https://github.com/Godyu97/geo-pro/issues/273) |
+| 在竞品页辨认覆盖缺口，沿引用回到原回答或研究 Brief | 同域两页覆盖两答，搜索候选不增加被引页数。在 201 条来源中能翻到最后一条并按 ID 回读。 | [#274 域名覆盖单位](https://github.com/Godyu97/geo-pro/issues/274) · [#275 来源分页](https://github.com/Godyu97/geo-pro/issues/275) · [#276 来源直达原文](https://github.com/Godyu97/geo-pro/issues/276) · [#277 只提竞品的回答](https://github.com/Godyu97/geo-pro/issues/277) · [#278 Brief 的原始来源](https://github.com/Godyu97/geo-pro/issues/278) |
+| 复用发布核验记录，识别页面替代版本、干预生效日与遗漏主张 | 两个指定页面分别在 09:00 和 11:00 生效，批次在两者均核验后取 11:00。一版发布的两条批准主张只命中一条时能定位另一条。 | [#279 页面替代版本](https://github.com/Godyu97/geo-pro/issues/279) · [#280 复测日期预填](https://github.com/Godyu97/geo-pro/issues/280) · [#281 干预页生效依据](https://github.com/Godyu97/geo-pro/issues/281) · [#282 核验遗漏主张](https://github.com/Godyu97/geo-pro/issues/282) |
+| 提交前核对复测窗口，在历史报告中追溯逐题分母和修订依据 | 推进测试时钟验证 D+7、D+14、D+28 边界。给旧窗口补入一条回答后修订标签，子版只使用父版成员，父版哈希保持一致。 | [#283 检查点到期 · P0](https://github.com/Godyu97/geo-pro/issues/283) · [#284 窗口预检](https://github.com/Godyu97/geo-pro/issues/284) · [#285 快照逐题证据](https://github.com/Godyu97/geo-pro/issues/285) · [#286 历史深链接](https://github.com/Godyu97/geo-pro/issues/286) · [#287 冻结修订样本 · P0](https://github.com/Godyu97/geo-pro/issues/287) |
+
+**自动验收约定**。Agent 使用现有授权开发账号从正常入口操作、刷新并回读结果。边界案例写入隔离回归，按需使用 SQLite3/PostgreSQL、固定时钟、本机模型或网页回环响应。每单列出具体测试入口和预期值，涉及页面的 21 单同时指定 Playwright 用例。脚本完成断言后即可按该单标准结单，无需人工签收、付费采样、外部发布或等候真实观察窗。隔离记录仅用于验证软件行为。
+
+**建单时的自动核对**。已逐单从 GitHub 回读标题、正文、标签及开放状态，25 单均为 `status:ready`。干净的 `main` 检出中，开发环境 15 项预检通过。调度器预演显示开放 36 单、可执行 28 单，本批 25 单全部命中可执行集合，首选 #263。7 个历史受阻项与 1 个待排期项由调度器排除。已有官方采样和回答列表回归 14/14 通过，新增功能的验收结果由各自实现工单记录。
+
+## 首批立项队列（历史快照）
 
 ### 一、二期收尾与转正的扩展项（均已 `status:ready` / `status:in-progress`）
 
@@ -32,7 +69,7 @@
 
 - 沿用开发环境持久化账号（`./tmp/dev/`）与真实开发服务（PostgreSQL、Redis、私有 S3）进行端到端业务验收；禁止伪造监测记录、线索、费用或外部回执。
 - 所有改动均须保持 SQLite3 / PostgreSQL 双库兼容、`zh-CN` / `en` 双语兼容与 `authorizeBrandActor` / `authorizeBrandViewer` 品牌权限边界。
-- 6 项外部条件受阻工单（#190、#181、#185、#197、#199、#219）在获得对应真实公开 URL、获准脱敏线索、可用消费者入口或外部通知接收端后随时解阻结单。
+- 首批受阻工单（#190、#181、#185、#197、#199、#219）在获得对应真实公开 URL、获准脱敏线索、可用消费者入口或外部通知接收端后续验。#184 的真实 CMS 回执按该工单单独续验。
 
 ## #256 证据下钻验收记录
 
