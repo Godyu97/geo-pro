@@ -141,6 +141,7 @@ async function setup(kind) {
     profileVersionNumber: null,
     profileMaxCharacters: null,
     profileChannelKey: null,
+    authorId: owner,
     createdAt: time,
     updatedAt: time,
   });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MediaKind } from "../local-presence/media-contracts.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 
 export const templateKinds = ["fact_faq", "scenario_solution", "verifiable_comparison"] as const;
@@ -49,8 +50,16 @@ export type ExportMode = z.infer<typeof exportModeSchema>;
 export const exportJobStatuses = ["queued", "ready", "failed"] as const;
 export const exportJobStatusSchema = z.enum(exportJobStatuses);
 
-export const preflightBlockerCodes = ["PRIMARY_PAGE_MISSING", "APPROVAL_REQUIRED", "FACT_INVALID", "LABELING_UNVERIFIED", "IMAGE_RIGHTS_INVALID"] as const;
+export const preflightBlockerCodes = ["PRIMARY_PAGE_MISSING", "APPROVAL_REQUIRED", "FACT_INVALID", "LABELING_UNVERIFIED", "IMAGE_RIGHTS_INVALID", "MEDIA_REVIEW_BLOCKED"] as const;
 export type PreflightBlockerCode = (typeof preflightBlockerCodes)[number];
+
+export type MediaDeliveryBlocker = {
+  reviewId: string;
+  factId: string;
+  factVersionId: string;
+  kind: MediaKind;
+  reason: "fact_mismatch" | "not_proof" | "missing" | "fact_invalid" | "media_changed";
+};
 
 export type InvalidImageAsset = {
   id: string;
@@ -146,6 +155,8 @@ export const contentErrors = {
   ASSET_TOO_LARGE: 413,
   ASSET_UNREVIEWED: 422,
   IMAGE_RIGHTS_INVALID: 422,
+  MEDIA_REVIEW_BLOCKED: 422,
+  MEDIA_REVIEW_STALE: 409,
   EVIDENCE_TYPE_REJECTED: 415,
   EVIDENCE_TOO_LARGE: 413,
   SCREENSHOT_REQUIRED: 422,
@@ -168,6 +179,7 @@ const exportActionErrorCodes = [
   "APPROVAL_REQUIRED",
   "LABELING_UNVERIFIED",
   "IMAGE_RIGHTS_INVALID",
+  "MEDIA_REVIEW_BLOCKED",
   "OPERATION_CONFLICT",
   "SERVICE_UNAVAILABLE",
   "APPROVAL_INVALID",
@@ -303,6 +315,16 @@ export const registerAssetSchema = z.strictObject({
 });
 export type RegisterAssetInput = z.infer<typeof registerAssetSchema>;
 
+export const linkMediaReviewSchema = z.strictObject({
+  action: z.literal("link-media-review"),
+  brandId: brandIdSchema,
+  versionId: brandIdSchema,
+  reviewId: brandIdSchema,
+  imageFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  scriptFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type LinkMediaReviewInput = z.infer<typeof linkMediaReviewSchema>;
+
 export const exportPreflightSchema = z.strictObject({
   action: z.literal("export-preflight"),
   brandId: brandIdSchema,
@@ -409,6 +431,7 @@ export const contentWriteSchema = z.discriminatedUnion("action", [
   rejectContentSchema,
   updateVariantSchema,
   registerAssetSchema,
+  linkMediaReviewSchema,
   exportPreflightSchema,
   exportConfirmSchema,
   saveChannelVariantSchema,

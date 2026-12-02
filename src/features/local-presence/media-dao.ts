@@ -147,14 +147,14 @@ export class MediaReviewDao {
     });
   }
 
-  async reviewsByIds(ownerId: string, reviewIds: readonly string[]) {
+  async reviewsByIds(ownerId: string, brandId: string, reviewIds: readonly string[]) {
     if (reviewIds.length === 0) return [];
     const rows = await queryWithParameters(
       this.db,
       `SELECT ${reviewColumns} FROM media_review
-        WHERE owner_id = ? AND id IN (${reviewIds.map(() => "?").join(", ")})
+        WHERE owner_id = ? AND brand_id = ? AND id IN (${reviewIds.map(() => "?").join(", ")})
         LIMIT ?`,
-      [ownerId, ...reviewIds, reviewIds.length],
+      [ownerId, brandId, ...reviewIds, reviewIds.length],
     );
     const parsed = z.array(reviewRow).parse(rows);
     const byId = new Map(parsed.map((row) => [row.id, row]));

@@ -29,10 +29,14 @@ export default async function MediaReviewsPage({
   const requestedBrandId = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
   if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
 
+  const versionId = brandIdSchema.safeParse(params.versionId);
   const locale = await getLocale();
   const t = await getTranslator("mediaReviews");
   const messages = getMessages(locale).mediaReviews;
-  const retryHref = requestedBrandId ? `${entry}?brandId=${encodeURIComponent(requestedBrandId)}` : entry;
+  const context = new URLSearchParams();
+  if (requestedBrandId) context.set("brandId", requestedBrandId);
+  if (requestedBrandId && versionId.success) context.set("versionId", versionId.data);
+  const retryHref = context.size ? `${entry}?${context}` : entry;
   const contentHref = requestedBrandId ? `/dashboard/content?brandId=${encodeURIComponent(requestedBrandId)}` : "/dashboard/content";
   const back = (
     <Button asChild variant="outline" className={actionClass}>
@@ -106,7 +110,11 @@ export default async function MediaReviewsPage({
               {hasFacts ? fillCheck : viewChecks}
             </Button>
           )}
-          {back}
+          {requestedBrandId && versionId.success ? (
+            <Button asChild variant="outline" className={actionClass}>
+              <Link href={`/dashboard/content/versions/${versionId.data}#version-media-reviews`} prefetch={false}>{messages.backVersion}</Link>
+            </Button>
+          ) : back}
         </div>
       </header>
       <MediaReviewsPanel

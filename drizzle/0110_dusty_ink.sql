@@ -1,0 +1,1 @@
+ALTER TABLE "content_version" ADD COLUMN "media_review_links_json" text DEFAULT '[]' NOT NULL;

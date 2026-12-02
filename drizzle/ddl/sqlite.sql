@@ -1424,6 +1424,7 @@ CREATE TABLE `content_version` (
 	`updated_at` text NOT NULL,
 	`author_id` text,
 	`submitted_by` text,
+	`media_review_links_json` text DEFAULT '[]' NOT NULL,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`brief_id`) REFERENCES `content_brief`(`id`) ON UPDATE no action ON DELETE restrict,
 	FOREIGN KEY (`brief_version_id`) REFERENCES `content_brief_version`(`id`) ON UPDATE no action ON DELETE restrict,

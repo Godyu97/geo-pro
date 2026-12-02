@@ -137,6 +137,7 @@ export const contentVersion = sqliteTable("content_version", {
   updatedAt: text("updated_at").notNull(),
   authorId: text("author_id"),
   submittedBy: text("submitted_by"),
+  mediaReviewLinksJson: text("media_review_links_json").notNull().default("[]"),
 }, (table) => [
   foreignKey({
     name: "content_version_brief_fk",

@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { importSourceOriginals } from "../../src/features/asset-reuse/commands.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { expireImageAsset, readImageAsset, registerImageAsset, registerImageAssetUse, revokeImageAsset } from "../../src/features/asset-reuse/image-asset-commands.ts";
+import { recordMediaReview } from "../../src/features/local-presence/media-commands.ts";
+import { mediaMaterial } from "../../src/features/content/media-delivery.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
 import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
@@ -15,6 +17,8 @@ import {
   approveContent,
   confirmBrief,
   exportConfirm,
+  exportChannelVariant,
+  linkMediaReview,
   exportPreflight,
   generateBatch,
   readContentVersion,
@@ -419,6 +423,100 @@ for (const kind of ["sqlite", "postgresql"]) {
       finalState.packages.map((pkg) => pkg.doNotReuse).sort(),
       [false, true],
     );
+  });
+
+  run("AC-M2-06-2 failed media blocks formal delivery until a newly checked correction is linked", async (t, ctx) => {
+    const { db, owner, outsider, brand, newBrand, act, count } = ctx;
+    const claim = "Synthetic 100 CNY";
+    const { versionIds: [versionId], factIds: [factVersionId] } = await ctx.drafts([claim]);
+    const { asset: incorrect } = await act.asset({ contentRef: "ref://incorrect-price-image" });
+    const { asset: corrected } = await act.asset({ contentRef: "ref://corrected-price-image" });
+    await act.update(versionId, { imageAssetIds: [incorrect.id] });
+    await act.approved(versionId);
+
+    const readyPreflight = await act.preflight([versionId], randomUUID(), "formal");
+    const firstPackage = await act.confirm(readyPreflight.operationId, [versionId]);
+    assert.equal(firstPackage.packages.length, 1);
+    const queued = await act.preflight([versionId], randomUUID(), "formal");
+    const channel = "zhihu";
+    const variant = { brandId: brand, versionId, channel, operationId: randomUUID() };
+    const { version: profile } = await publishChannelProfile(db, owner, {
+      brandId: brand, channelKey: channel, maxCharacters: null, note: "Media check fixture",
+    }, clock);
+    const { version } = await readContentVersion(db, owner, versionId);
+    assert.equal((await saveChannelVariant(db, owner, {
+      action: "save-channel-variant", ...variant, bodyMarkdown: version.bodyMarkdown, profileVersionId: profile.id,
+    }, clock)).error, undefined);
+    assert.ok((await approveChannelVariant(db, owner, {
+      action: "approve-channel-variant", ...variant,
+    }, clock)).approvalId);
+    const record = async (shownValue, seconds, brandId = brand, factId = factVersionId, actorId = owner) => {
+      const saved = await recordMediaReview(db, actorId, {
+        brandId, factVersionId: factId, shownValue, kind: "image", presentedAsCustomerProof: false,
+      }, () => new Date(Date.parse(time) + seconds * 1000).toISOString());
+      assert.ok(saved.review);
+      return saved.review;
+    };
+    const older = await record(claim, 0);
+    const failed = await record("Synthetic 99 CNY", 1);
+    const foreignBrand = await newBrand(outsider);
+    const foreignFact = await approveFact(db, outsider, foreignBrand, claim);
+    const foreignReview = await record(claim, 2, foreignBrand, foreignFact, outsider);
+
+    const linkInput = async (reviewId) => {
+      const detail = await readContentVersion(db, owner, versionId);
+      const material = mediaMaterial(detail.version, detail.imageUses);
+      return {
+        action: "link-media-review", brandId: brand, versionId, reviewId,
+        imageFingerprint: material.image, scriptFingerprint: material.script,
+      };
+    };
+    const link = async (reviewId, actorId = owner) => linkMediaReview(db, actorId, await linkInput(reviewId));
+    assert.equal((await link(failed.id, outsider)).error, "NOT_FOUND");
+    assert.equal((await link(foreignReview.id)).error, "NOT_FOUND");
+    assert.deepEqual(await link(failed.id), { versionId, reviewId: failed.id });
+    assert.deepEqual(await link(failed.id), { versionId, reviewId: failed.id });
+    assert.equal((await link(older.id)).error, "MEDIA_REVIEW_STALE");
+
+    const blocked = await act.preflight([versionId], randomUUID(), "formal");
+    const [problem] = blocked.items[0].invalidMediaReviews;
+    assert.deepEqual(blocked.eligibleVersionIds, []);
+    assert.equal(problem.reviewId, failed.id);
+    assert.equal(problem.factVersionId, factVersionId);
+    assert.equal(problem.reason, "fact_mismatch");
+    assert.deepEqual((await act.confirm(blocked.operationId, [versionId])).blockers[0].invalidMediaReviews, [problem]);
+    assert.equal((await act.confirm(queued.operationId, [versionId])).error, "MEDIA_REVIEW_BLOCKED");
+    assert.equal((await act.confirm(readyPreflight.operationId, [versionId])).error, "MEDIA_REVIEW_BLOCKED");
+    const direct = await exportChannelVariant(db, owner, {
+      action: "export-channel-variant", ...variant,
+    }, clock, ctx.packageOptions);
+    assert.equal(direct.error, "MEDIA_REVIEW_BLOCKED");
+    assert.deepEqual(direct.blockers[0].invalidMediaReviews, [problem]);
+    assert.equal(await count("content_delivery_package"), 1);
+    assert.equal((await act.readPackage(firstPackage.packages[0].id)).package.doNotReuse, true);
+
+    const review = await act.preflight([versionId], randomUUID(), "review");
+    assert.equal((await act.confirm(review.operationId, [versionId])).packages[0].nonPublishable, true);
+
+    const passed = await record(claim, 3);
+    const staleInput = await linkInput(passed.id);
+    await act.update(versionId, { imageAssetIds: [corrected.id] });
+    assert.equal((await linkMediaReview(db, owner, staleInput)).error, "MEDIA_REVIEW_STALE");
+    await act.approved(versionId);
+    assert.deepEqual((await act.preflight([versionId], randomUUID(), "formal")).eligibleVersionIds, []);
+    assert.deepEqual(await link(passed.id), { versionId, reviewId: passed.id });
+
+    const ready = await act.preflight([versionId], randomUUID(), "formal");
+    assert.deepEqual(ready.eligibleVersionIds, [versionId]);
+    const shipped = await act.confirm(ready.operationId, [versionId]);
+    const delivered = await act.readPackage(shipped.packages[0].id);
+    assert.deepEqual(JSON.parse(delivered.files["manifest.json"]).mediaReviewIds, [passed.id]);
+    assert.deepEqual(JSON.parse(delivered.files["public-images.json"]).images.map((image) => image.id), [corrected.id]);
+
+    await act.update(versionId, { imageAssetIds: [incorrect.id] });
+    await act.approved(versionId);
+    const changed = await act.preflight([versionId], randomUUID(), "formal");
+    assert.equal(changed.items[0].invalidMediaReviews[0].reason, "media_changed");
   });
 
   run("rejection is recorded and a rejected version cannot be approved", async (t, ctx) => {
@@ -830,6 +928,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(detail.version.labelingProfileStatus, "unverified");
     assert.equal(detail.version.labelingProfileVersion, "unverified");
     assert.equal(detail.version.imageAssetIdsJson, "[]");
+    assert.equal(detail.version.mediaReviewLinksJson, "[]");
     assert.equal(detail.version.factVersionIdsJson, JSON.stringify([factId]));
     assert.equal(detail.version.updatedAt, detail.version.createdAt);
     // The relaxed CHECK now accepts review states; unknown states are still rejected.

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { exportConfirmAction, exportPreflightAction, generateBatchAction, saveBriefAction } from "./actions";
 import { BatchBriefPicker } from "./batch-brief-picker";
 import { ImageExportBlockers } from "./image-export-blockers";
+import { MediaExportBlockers } from "./version-media-reviews";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
 import { listApprovedBriefFacts, listBriefs, listContentVersions, readExportJob, type ContentVersionFilter } from "./commands";
 import { batchUiError, exportUiError, type ContentGapCode, type ExportUiError } from "./contracts";
@@ -701,6 +702,7 @@ export default async function ContentListPage({
                     ))}
                   </ul>
                 ) : null}
+                <MediaExportBlockers items={item.invalidMediaReviews} brandId={brandId} versionId={item.versionId} t={t} />
                 <ImageExportBlockers
                   images={item.invalidImageAssets}
                   editHref={`/dashboard/content/versions/${item.versionId}#version-images`}

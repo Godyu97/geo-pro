@@ -21,6 +21,15 @@ import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-
 import { TeamAccessDao } from "../team-access/dao.ts";
 import type { BrandAccessAction } from "../team-access/rules.ts";
 import { FactDao } from "../brand-facts/dao.ts";
+import { MediaReviewDao } from "../local-presence/media-dao.ts";
+import {
+  loadLinkedMediaReviews,
+  loadMediaDeliveryBlockers,
+  maxMediaReviewLinks,
+  mediaDeliveryBlockers,
+  mediaLinks,
+  mediaMaterial,
+} from "./media-delivery.ts";
 import { usableFactVersions, withEligibleFacts } from "../brand-facts/service.ts";
 import {
   activeImageUses,
@@ -50,6 +59,8 @@ import {
   type ExportMode,
   type ExportPreflightInput,
   type InvalidImageAsset,
+  type LinkMediaReviewInput,
+  type MediaDeliveryBlocker,
   type SaveChannelVariantInput,
   type GenerateBatchInput,
   type MarkPublicationRemovedInput,
@@ -125,6 +136,7 @@ export type ExportBlocker = {
   codes: PreflightBlockerCode[];
   sourceBriefId?: string;
   invalidImageAssets?: InvalidImageAsset[];
+  invalidMediaReviews?: MediaDeliveryBlocker[];
 };
 type Failure = {
   error: ContentError;
@@ -1311,7 +1323,7 @@ export async function readContentVersion(
     version.submittedBy,
   ]);
   return {
-    version: restricted ? { ...version, imageAssetIdsJson: "[]" } : version,
+    version: restricted ? { ...version, imageAssetIdsJson: "[]", mediaReviewLinksJson: "[]" } : version,
     approvals,
     actors,
     packages: packageRows.map(summarizePackage),
@@ -1502,6 +1514,51 @@ function catchMaintenance<T>(work: Promise<T>): Promise<T | Failure> {
   return work.catch((error: unknown) => {
     if (error instanceof ContentMaintenanceAbort) return denied(error.code);
     throw error;
+  });
+}
+
+export async function linkMediaReview(db: DatabaseConnection, actorId: string, input: LinkMediaReviewInput) {
+  const { brandId, versionId, reviewId } = input;
+  const access = await resolveContentAccess(db, actorId, brandId, "write");
+  if (!access.ok) return denied(access.error);
+  const { ownerId } = access;
+  return locked(db, ownerId, async (transaction) => {
+    const current = await resolveContentAccess(transaction, actorId, brandId, "write");
+    if (!current.ok) return denied(current.error);
+    if (current.ownerId !== ownerId || !await activeBrand(transaction, ownerId, brandId)) return denied("NOT_FOUND");
+    const dao = new ContentDao(transaction);
+    const version = await ownedVersion(dao, ownerId, brandId, versionId);
+    if (!version) return denied("NOT_FOUND");
+
+    const [review] = await new MediaReviewDao(transaction).reviewsByIds(ownerId, brandId, [reviewId]);
+    if (!review) return denied("NOT_FOUND");
+    const scope = { ownerId, brandId };
+    const [[fact], images] = await Promise.all([
+      new FactDao(transaction, scope).versionsById([review.factVersionId]),
+      activeImageUses(transaction, ownerId, brandId, [versionId]),
+    ]);
+    if (!fact) return denied("NOT_FOUND");
+    const material = mediaMaterial(version, images);
+    const expected = review.kind === "image" ? input.imageFingerprint : input.scriptFingerprint;
+    const fingerprint = material[review.kind];
+    if (fingerprint !== expected) return denied("MEDIA_REVIEW_STALE");
+
+    const links = mediaLinks(version);
+    const index = links.findIndex((link) => link.kind === review.kind && link.factId === fact.factId);
+    const previous = links[index];
+    if (previous?.reviewId === reviewId && previous.fingerprint === fingerprint) return { versionId, reviewId };
+    if (previous && review.recordedAt <= previous.recordedAt) return denied("MEDIA_REVIEW_STALE");
+    if (!previous && links.length >= maxMediaReviewLinks) return denied("INVALID_INPUT");
+
+    const link = {
+      kind: review.kind, factId: fact.factId, factVersionId: fact.id, reviewId,
+      recordedAt: review.recordedAt, fingerprint,
+    };
+    if (previous) links[index] = link;
+    else links.push(link);
+    await dao.updateMediaReviewLinks(ownerId, brandId, versionId, JSON.stringify(links));
+    await dao.markPackagesDoNotReuse(ownerId, versionId, null);
+    return { versionId, reviewId };
   });
 }
 
@@ -1864,6 +1921,7 @@ type PreflightItem = {
   sourceBriefId?: string;
   invalidFactVersionIds: string[];
   invalidImageAssets?: InvalidImageAsset[];
+  invalidMediaReviews?: MediaDeliveryBlocker[];
   deliveryFingerprint?: string;
   eligible: boolean;
 };
@@ -1917,12 +1975,34 @@ function withCurrentImageBlockers(items: PreflightItem[], images: ReadonlyMap<st
   });
 }
 
+async function withCurrentMediaBlockers(
+  db: QueryConnection, ownerId: string, brandId: string, items: PreflightItem[], now: string,
+) {
+  const formalIds = items.filter((item) => item.kind === "formal").map((item) => item.versionId);
+  if (!formalIds.length) return items;
+  const versions = await new ContentDao(db).getContentVersionsByIds(ownerId, brandId, formalIds);
+  const blocked = await loadMediaDeliveryBlockers(db, { ownerId, brandId }, versions, now);
+  return items.map((item): PreflightItem => {
+    const invalidMediaReviews = blocked.get(item.versionId);
+    if (!invalidMediaReviews) return item;
+    return {
+      ...item,
+      blockers: item.blockers.includes("MEDIA_REVIEW_BLOCKED")
+        ? item.blockers
+        : [...item.blockers, "MEDIA_REVIEW_BLOCKED"],
+      invalidMediaReviews,
+      eligible: false,
+    };
+  });
+}
+
 function exportBlocker(item: PreflightItem): ExportBlocker {
   return {
     versionId: item.versionId,
     codes: item.blockers,
     ...(item.sourceBriefId ? { sourceBriefId: item.sourceBriefId } : {}),
     ...(item.invalidImageAssets ? { invalidImageAssets: item.invalidImageAssets } : {}),
+    ...(item.invalidMediaReviews ? { invalidMediaReviews: item.invalidMediaReviews } : {}),
   };
 }
 
@@ -1943,19 +2023,20 @@ async function computePreflight(
 ): Promise<PreflightItem[]> {
   const dao = new ContentDao(db);
   const versionIds = versions.map((version) => version.id);
-  const factIds = [...new Set(versions.flatMap((version) => parseIds(version.factVersionIdsJson)))];
-  const [approvals, facts, imageUses] = await Promise.all([
+  const formal = versions.filter((version) => resolveExportKind(mode, version.labelingProfileStatus) === "formal");
+  const linksByVersion = new Map(formal.map((version) => [version.id, mediaLinks(version)]));
+  const links = [...linksByVersion.values()].flat();
+  const factIds = [...new Set([
+    ...versions.flatMap((version) => parseIds(version.factVersionIdsJson)),
+    ...links.map((link) => link.factVersionId),
+  ])];
+  const [approvals, facts, imageUses, reviews] = await Promise.all([
     dao.listApprovalsForVersions(ownerId, versionIds),
     factIds.length ? new FactDao(db, { ownerId, brandId }).versionsById(factIds) : [],
     activeImageUses(db, ownerId, brandId, versionIds),
+    loadLinkedMediaReviews(db, { ownerId, brandId }, links),
   ]);
-  const imagePins = new Map<string, [string, number][]>();
-  for (const use of imageUses) {
-    const pin: [string, number] = [use.id, use.assetVersion];
-    const current = imagePins.get(use.contentVersionId);
-    if (current) current.push(pin);
-    else imagePins.set(use.contentVersionId, [pin]);
-  }
+  const imagesByVersion = Map.groupBy(imageUses, (use) => use.contentVersionId);
   const today = now.slice(0, 10);
   const usable = new Set((await usableFactVersions(db, { ownerId, brandId }, facts, today)).map((fact) => fact.id));
 
@@ -1964,6 +2045,11 @@ async function computePreflight(
     const invalid = ids.length ? ids.filter((id) => !usable.has(id)) : ["unbound"];
     const kind = resolveExportKind(mode, version.labelingProfileStatus);
     const currentFingerprint = versionFingerprint(version);
+    const versionLinks = linksByVersion.get(version.id) ?? [];
+    const images = imagesByVersion.get(version.id) ?? [];
+    const invalidMediaReviews = kind === "formal" && versionLinks.length
+      ? mediaDeliveryBlockers(versionLinks, reviews, usable, mediaMaterial(version, images))
+      : [];
     const blockers = preflightBlockers({
       kind,
       status: version.status,
@@ -1974,6 +2060,11 @@ async function computePreflight(
         .map((approval) => approval.contentFingerprint),
       invalidFactVersionIds: invalid,
     });
+    if (invalidMediaReviews.length) blockers.push("MEDIA_REVIEW_BLOCKED");
+    const baseFingerprint = [currentFingerprint, images.map((image) => [image.id, image.assetVersion])];
+    const fingerprintMaterial = kind === "formal" && versionLinks.length
+      ? [...baseFingerprint, versionLinks.map((link) => link.reviewId)]
+      : baseFingerprint;
     return {
       versionId: version.id,
       title: version.title,
@@ -1983,8 +2074,9 @@ async function computePreflight(
       kind,
       blockers,
       invalidFactVersionIds: invalid,
+      ...(invalidMediaReviews.length ? { invalidMediaReviews } : {}),
       deliveryFingerprint: createHash("sha256")
-        .update(JSON.stringify([currentFingerprint, imagePins.get(version.id) ?? []]))
+        .update(JSON.stringify(fingerprintMaterial))
         .digest("hex"),
       eligible: blockers.length === 0,
     };
@@ -2024,13 +2116,18 @@ export async function exportPreflight(
       }
       if (existing.status === "ready") {
         const stored = JSON.parse(existing.preflightJson) as { items: PreflightItem[]; eligibleVersionIds: string[] };
-        const images = await invalidImagesByVersion(transaction, ownerId, input.brandId, input.versionIds);
+        const [images, checked] = await Promise.all([
+          invalidImagesByVersion(transaction, ownerId, input.brandId, input.versionIds),
+          withCurrentMediaBlockers(transaction, ownerId, input.brandId, stored.items, checkedAt),
+        ]);
+        const items = withCurrentImageBlockers(checked, images);
+        const eligible = new Set(items.filter((item) => item.eligible).map((item) => item.versionId));
         return {
           jobId: existing.id,
           operationId: existing.operationId,
           status: existing.status,
-          items: withCurrentImageBlockers(stored.items, images),
-          eligibleVersionIds: stored.eligibleVersionIds.filter((id) => !images.has(id)),
+          items,
+          eligibleVersionIds: stored.eligibleVersionIds.filter((id) => eligible.has(id)),
           replayed: true,
         };
       }
@@ -2266,6 +2363,7 @@ async function assemblePackage(
     },
     facts,
     assets,
+    mediaReviewIds: kind === "formal" ? mediaLinks(version).map((link) => link.reviewId) : [],
   });
   const storedOptions = { ...options, now: options.now ?? new Date(now) };
   const descriptors: PackageFileDescriptor[] = [];
@@ -2325,6 +2423,13 @@ export async function exportConfirm(
       const previous = parseIds(job.chosenSubsetJson);
       if ([...previous].sort().join() !== [...chosen].sort().join()) return denied("OPERATION_CONFLICT");
       const rows = await dao.getPackagesByIds(ownerId, input.brandId, parseIds(job.resultPackageIdsJson));
+      const formalIds = new Set(rows.filter((row) => row.kind === "formal").map((row) => row.contentVersionId));
+      const stored = JSON.parse(job.preflightJson) as { items: PreflightItem[] };
+      const checked = await withCurrentMediaBlockers(
+        transaction, ownerId, input.brandId, stored.items.filter((item) => formalIds.has(item.versionId)), checkedAt,
+      );
+      const blocked = checked.filter((item) => item.invalidMediaReviews);
+      if (blocked.length) return denied("MEDIA_REVIEW_BLOCKED", undefined, blocked.map(exportBlocker));
       return {
         jobId: job.id,
         operationId: job.operationId,
@@ -2340,7 +2445,7 @@ export async function exportConfirm(
     if (!subset.ok) {
       return denied("SUBSET_INVALID", undefined, subset.invalid.map((versionId) => {
         const item = stored.items.find((item) => item.versionId === versionId);
-        return item && (item.invalidImageAssets || item.blockers.includes("PRIMARY_PAGE_MISSING"))
+        return item && (item.invalidImageAssets || item.invalidMediaReviews || item.blockers.includes("PRIMARY_PAGE_MISSING"))
           ? exportBlocker(item)
           : { versionId, codes: [] };
       }));
@@ -2357,7 +2462,8 @@ export async function exportConfirm(
     const blocked = items.filter((item) => !item.eligible);
     if (blocked.length) {
       return denied(
-        blocked.some((item) => item.invalidImageAssets) ? "IMAGE_RIGHTS_INVALID" : blocked[0].blockers[0],
+        blocked.some((item) => item.invalidMediaReviews) ? "MEDIA_REVIEW_BLOCKED"
+          : blocked.some((item) => item.invalidImageAssets) ? "IMAGE_RIGHTS_INVALID" : blocked[0].blockers[0],
         undefined,
         blocked.map(exportBlocker),
       );
@@ -2486,7 +2592,9 @@ export async function readExportJob(
     invalidImagesByVersion(db, ownerId, brandId, stored.items.map((item) => item.versionId)),
     job.status === "ready" ? stored.items : withPrimaryPageBlockers(dao, ownerId, brandId, stored.items),
   ]);
-  const items = withCurrentImageBlockers(checked, images);
+  const items = await withCurrentMediaBlockers(
+    db, ownerId, brandId, withCurrentImageBlockers(checked, images), new Date().toISOString(),
+  );
   const eligible = new Set(items.filter((item) => item.eligible).map((item) => item.versionId));
   return {
     job: { id: job.id, operationId: job.operationId, status: job.status, error: job.error },
@@ -3505,6 +3613,15 @@ export async function exportChannelVariant(
     if (!variant) return denied("NOT_FOUND");
     const imageFailure = await imageDeliveryFailure(transaction, ownerId, input.brandId, version.id);
     if (imageFailure) return imageFailure;
+    const mediaBlockers = await loadMediaDeliveryBlockers(
+      transaction, { ownerId, brandId: input.brandId }, [{ ...version, bodyMarkdown: variant.bodyMarkdown }], now,
+    );
+    const invalidMediaReviews = mediaBlockers.get(version.id);
+    if (invalidMediaReviews) {
+      return denied("MEDIA_REVIEW_BLOCKED", undefined, [{
+        versionId: version.id, codes: ["MEDIA_REVIEW_BLOCKED"], invalidMediaReviews,
+      }]);
+    }
     const limited = profileLimitExceeded(variant);
     if (limited) return limited;
     if (variant.blocked === 1) return denied("VARIANT_CHANNEL_BLOCKED");

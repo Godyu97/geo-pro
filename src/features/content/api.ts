@@ -10,6 +10,7 @@ import {
   confirmBrief,
   exportConfirm,
   exportPreflight,
+  linkMediaReview,
   generateBatch,
   listBriefs,
   markPublicationRemoved,
@@ -275,6 +276,7 @@ export async function contentWriteResponse(request: Request) {
   if (input.action === "block-channel-variant") return respond(await blockChannelVariant(db, session.user.id, input));
   if (input.action === "export-channel-variant") return respond(await exportChannelVariant(db, session.user.id, input));
   if (input.action === "register-asset") return respond(await registerAsset(db, session.user.id, input));
+  if (input.action === "link-media-review") return respond(await linkMediaReview(db, session.user.id, input));
   if (input.action === "export-preflight") return respond(await exportPreflight(db, session.user.id, input));
   if (input.action === "export-confirm") return respond(await exportConfirm(db, session.user.id, input));
   if (input.action === "submit-publication") return respond(await submitPublication(db, session.user.id, input));

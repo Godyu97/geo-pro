@@ -20,6 +20,7 @@ import { readContentVersion, readExportJob, readRegisteredAsset } from "./comman
 import { exportUiError, MAX_VERSION_IMAGES, type ContentVersionImageOption, type VersionStatus } from "./contracts";
 import { ExternalActionPreview } from "./external-action-preview";
 import { ImageExportBlockers } from "./image-export-blockers";
+import { MediaExportBlockers, VersionMediaReviews } from "./version-media-reviews";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
 import { formatContentActor } from "./rules";
 import { VersionImagePicker, type VersionImagePickerItem } from "./version-image-picker";
@@ -250,6 +251,7 @@ export default async function ContentVersionPage({
     { href: `/dashboard/content?brandId=${encodeURIComponent(version.brandId)}`, label: t("backToVersions") },
     { href: `/dashboard/content/versions/${version.id}/variants`, label: t("openChannelVariants") },
     { href: `/dashboard/brands/${version.brandId}/facts`, label: t("brandFactsLink") },
+    ...(canEdit ? [{ href: "#version-media-reviews", label: t("manageMediaReviews") }] : []),
     ...(canAccessDelivery ? [{ href: `/dashboard/content/assets?brandId=${version.brandId}`, label: t("assetsLink") }] : []),
     ...(canAccessDelivery ? [{ href: `/dashboard/content/sources?brandId=${encodeURIComponent(version.brandId)}`, label: t("sourcesLink") }] : []),
     ...(external && !previewOpen ? [{ href: `${href}?preview=external#external-action-preview`, label: external("previewTitle") }] : []),
@@ -431,6 +433,8 @@ export default async function ContentVersionPage({
         ) : null}
       </section>
 
+      {canEdit ? <VersionMediaReviews db={db} version={version} imageUses={imageUses} result={query.mediaReview} t={t} /> : null}
+
       <section className="min-w-0 space-y-3">
         <h2 className="text-lg font-semibold">{t("approvalHistory")}</h2>
         {approvals.length === 0 ? (
@@ -484,6 +488,7 @@ export default async function ContentVersionPage({
                       ))}
                     </ul>
                   ) : null}
+                  <MediaExportBlockers items={item.invalidMediaReviews} brandId={version.brandId} versionId={item.versionId} t={t} />
                   <ImageExportBlockers
                     images={item.invalidImageAssets}
                     editHref={item.versionId === version.id ? "#version-images" : `/dashboard/content/versions/${item.versionId}#version-images`}

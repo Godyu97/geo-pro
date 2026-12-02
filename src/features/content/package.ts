@@ -236,6 +236,7 @@ export type PackageInput = {
   };
   facts: PackageFact[];
   assets: PackageAsset[];
+  mediaReviewIds?: readonly string[];
 };
 
 const reviewBanner = "NON-PUBLISHABLE REVIEW DRAFT — not for publication / 非发布用审阅稿";
@@ -334,6 +335,7 @@ export function buildPackageFiles(input: PackageInput) {
     approvalId: input.approvalId,
     contentFingerprint: input.contentFingerprint,
     factVersionIds: [...input.version.factVersionIds].sort(),
+    ...(input.mediaReviewIds?.length ? { mediaReviewIds: [...input.mediaReviewIds].sort() } : {}),
     targetChannel: input.version.targetChannel,
     labelingProfile: {
       version: input.version.labelingProfileVersion,

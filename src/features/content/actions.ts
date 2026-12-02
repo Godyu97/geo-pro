@@ -17,6 +17,7 @@ import {
   exportConfirm,
   exportPreflight,
   generateBatch,
+  linkMediaReview,
   pauseBatch,
   registerAsset,
   rejectContent,
@@ -41,6 +42,7 @@ import {
   exportConfirmSchema,
   exportPreflightSchema,
   generateBatchSchema,
+  linkMediaReviewSchema,
   registerAssetSchema,
   scanExpiredMaintenanceSchema,
   settleMaintenanceSchema,
@@ -304,6 +306,31 @@ export async function registerAssetAction(formData: FormData): Promise<void> {
     revalidatePath(versionPath(versionId));
     redirect(`${versionPath(versionId)}?registeredAsset=${result.asset.id}#version-images`);
   }
+}
+
+export async function linkMediaReviewAction(formData: FormData): Promise<void> {
+  const session = await requireSession();
+  const parsed = linkMediaReviewSchema.safeParse({
+    action: "link-media-review",
+    brandId: formData.get("brandId"),
+    versionId: formData.get("versionId"),
+    reviewId: formData.get("reviewId"),
+    imageFingerprint: formData.get("imageFingerprint"),
+    scriptFingerprint: formData.get("scriptFingerprint"),
+  });
+  if (!parsed.success) return;
+  const path = versionPath(parsed.data.versionId);
+  let notice: string;
+  try {
+    const result = await linkMediaReview(getConnection(), session.user.id, parsed.data);
+    notice = "error" in result ? result.error : "linked";
+  } catch {
+    console.error("content-media-link-write-failed", { versionId: parsed.data.versionId });
+    notice = "SERVICE_UNAVAILABLE";
+  }
+  revalidatePath(path);
+  revalidatePath("/dashboard/content");
+  redirect(`${path}?mediaReview=${notice}#version-media-reviews`);
 }
 
 export async function exportPreflightAction(formData: FormData): Promise<void> {

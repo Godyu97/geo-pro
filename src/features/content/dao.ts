@@ -112,6 +112,7 @@ const versionRow = z.object({
   labelingProfileVersion: z.string().min(1),
   labelingProfileStatus: labelingStatusSchema,
   imageAssetIdsJson: z.string().min(2),
+  mediaReviewLinksJson: z.string().min(2),
   factVersionIdsJson: z.string().min(2),
   createdAt: z.iso.datetime({ precision: 3 }),
   updatedAt: z.iso.datetime({ precision: 3 }),
@@ -364,6 +365,7 @@ const versionColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", brief_
   claims_json AS "claimsJson", status, fingerprint, target_channel AS "targetChannel",
   labeling_profile_version AS "labelingProfileVersion", labeling_profile_status AS "labelingProfileStatus",
   image_asset_ids_json AS "imageAssetIdsJson", fact_version_ids_json AS "factVersionIdsJson",
+  media_review_links_json AS "mediaReviewLinksJson",
   created_at AS "createdAt", updated_at AS "updatedAt",
   author_id AS "authorId", submitted_by AS "submittedBy"`;
 
@@ -824,7 +826,7 @@ export class ContentDao {
     );
   }
 
-  async insertContentVersion(row: ContentVersionRow) {
+  async insertContentVersion(row: Omit<ContentVersionRow, "mediaReviewLinksJson">) {
     await this.query(
       `INSERT INTO content_version (
         id, brand_id, owner_id, brief_id, brief_version_id, batch_unit_id,
@@ -840,6 +842,14 @@ export class ContentDao {
         row.imageAssetIdsJson, row.factVersionIdsJson, row.createdAt, row.updatedAt,
         row.authorId ?? null, row.submittedBy ?? null,
       ],
+    );
+  }
+
+  async updateMediaReviewLinks(ownerId: string, brandId: string, versionId: string, linksJson: string) {
+    await this.query(
+      `UPDATE content_version SET media_review_links_json = ?
+        WHERE owner_id = ? AND brand_id = ? AND id = ?`,
+      [linksJson, ownerId, brandId, versionId],
     );
   }
 

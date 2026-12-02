@@ -121,7 +121,7 @@ export async function recordMediaReview(
       deliver: decision.deliver ? 1 : 0,
       recordedAt,
     });
-    const [stored] = await dao.reviewsByIds(access.ownerId, [id]);
+    const [stored] = await dao.reviewsByIds(access.ownerId, access.brandId, [id]);
     if (
       !stored
       || stored.factVersionId !== fact.id
