@@ -11,9 +11,11 @@ import {
   type CanonicalDelegationActions,
   type DelegationActionScope,
   type DelegationActionView,
+  type DelegationPortfolioStatus,
   type DelegationWorkspace,
   type ManagedDelegationView,
   type PortfolioRowView,
+  type PortfolioWorkspaceRow,
   type RegisterDelegationInput,
   type RegisterMembershipInput,
 } from "./contracts.ts";
@@ -55,6 +57,14 @@ function portfolioEntry(delegation: DelegationAccess["delegations"][number], now
   return { delegationId: delegation.id, brandId: row.brandId, summary: row.summary, evidenceIds: row.evidenceIds };
 }
 
+function portfolioStatus(
+  delegation: DelegationAccess["delegations"][number], now: string, expiringBy: number,
+): DelegationPortfolioStatus {
+  if (!delegation.grantActive) return "revoked";
+  if (delegation.expiresAt <= now) return "expired";
+  return Date.parse(delegation.expiresAt) <= expiringBy ? "expiring" : "active";
+}
+
 function actionsFrom(access: DelegationAccess): DelegationActionView[] {
   return access.delegations.flatMap((delegation) => delegation.actions.map((action) => ({
     id: action.id,
@@ -68,19 +78,25 @@ export async function listDelegationWorkspace(
   db: QueryConnection, userId: string, now = clock(), requestedBrandId?: string,
 ): Promise<DelegationWorkspace> {
   const dao = new DelegationDao(db);
-  const access = await dao.accessForUser(userId, now);
+  const { access, activity } = await dao.portfolioForUser(userId, now);
   const managed = await dao.managedForOwner(userId, now);
   const brands = await dao.manageableBrands(userId, now, requestedBrandId);
+  const expiringBy = Date.parse(now) + 7 * 24 * 60 * 60 * 1000;
   const portfolioActions: Record<string, DelegationActionScope[]> = {};
   for (const delegation of access.delegations) {
     portfolioActions[delegation.id] = parseDelegationActions(delegation.allowedActions);
   }
   return {
     memberships: access.memberships,
-    portfolio: access.delegations.map((delegation) => {
+    portfolio: access.delegations.map((delegation): PortfolioWorkspaceRow => {
       const row = portfolioEntry(delegation, now);
-      if (row.summary === "visible" && delegation.brandName) return { ...row, brandName: delegation.brandName };
-      return row;
+      const status = portfolioStatus(delegation, now, expiringBy);
+      if (row.summary === "blocked") return { ...row, summary: "blocked", status };
+      const summary = activity.get(row.brandId);
+      return {
+        ...row, summary: "visible", status, brandName: delegation.brandName, expiresAt: delegation.expiresAt,
+        latestRunStatus: summary?.latestRunStatus ?? null, latestSnapshotAt: summary?.latestSnapshotAt ?? null,
+      };
     }),
     portfolioActions,
     actions: actionsFrom(access),

@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { runStatuses } from "../monitoring/contracts.ts";
 import { validGrantQuery } from "../team-access/dao.ts";
 import {
   canonicalDelegationActions,
@@ -20,11 +21,17 @@ const accessRow = z.object({
   brandId: brandIdSchema.nullable(),
   brandName: z.string().min(1).nullable(),
   delegationActive: flag.nullable(),
+  grantActive: flag.nullable(),
   expiresAt: z.string().nullable(),
   scope: z.string().nullable(),
   allowedActions: z.enum(canonicalDelegationActions).nullable(),
   actionId: brandIdSchema.nullable(),
   actionStatus: z.enum(delegationActionStatuses).nullable(),
+});
+
+const portfolioAccessRow = accessRow.extend({
+  latestRunStatus: z.enum(runStatuses).nullable(),
+  latestSnapshotAt: z.string().nullable(),
 });
 
 const managedRow = z.object({
@@ -65,6 +72,7 @@ export type DelegationAccess = {
     brandId: string;
     brandName: string | null;
     active: boolean;
+    grantActive: boolean;
     expiresAt: string;
     scope: string;
     allowedActions: CanonicalDelegationActions;
@@ -72,12 +80,15 @@ export type DelegationAccess = {
   }[];
 };
 
+type PortfolioActivity = Pick<z.infer<typeof portfolioAccessRow>, "latestRunStatus" | "latestSnapshotAt">;
+
 // One statement for every organization or group the user belongs to. Brand id is not a parameter.
 export function delegationAccessQuery(userId: string, now: string) {
   return {
     sql: `SELECT m.organization_id AS "organizationId", m.active AS "membershipActive",
-        d.id AS "delegationId", d.brand_id AS "brandId", v.name AS "brandName",
+        d.id AS "delegationId", d.brand_id AS "brandId", b.owner_id AS "brandOwnerId", v.name AS "brandName",
         CASE WHEN b.id IS NOT NULL THEN d.active ELSE 0 END AS "delegationActive",
+        d.active AS "grantActive",
         d.expires_at AS "expiresAt", d.scope AS "scope", d.allowed_actions AS "allowedActions",
         a.id AS "actionId", a.status AS "actionStatus"
       FROM (
@@ -87,13 +98,37 @@ export function delegationAccessQuery(userId: string, now: string) {
       ) m
       LEFT JOIN brand_delegation d ON d.organization_id = m.organization_id
       LEFT JOIN brand b ON b.id = d.brand_id AND b.status = 'active' AND b.frozen_at IS NULL
-      LEFT JOIN brand_version v ON v.brand_id = b.id AND v.version = b.entity_version
         AND d.active = 1 AND d.expires_at > ?
+      LEFT JOIN brand_version v ON v.brand_id = b.id AND v.version = b.entity_version
       LEFT JOIN delegation_action a ON a.delegation_id = d.id
       WHERE m.user_id = ? AND m.active = 1
       ORDER BY d.brand_id, d.id, a.id
       LIMIT ?`,
     values: [now, userId, delegationListLimit] as QueryValue[],
+  };
+}
+
+// Read each visible brand once in the same statement that checks membership, grant and brand state.
+export function delegationPortfolioQuery(userId: string, now: string) {
+  const access = delegationAccessQuery(userId, now);
+  return {
+    sql: `WITH portfolio AS (${access.sql}),
+      visible_brands AS (
+        SELECT DISTINCT "brandId", "brandOwnerId" FROM portfolio WHERE "delegationActive" = 1
+      ),
+      activity AS MATERIALIZED (
+        SELECT b."brandId",
+          (SELECT r.status FROM monitoring_run r WHERE r.brand_id = b."brandId"
+           ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS "latestRunStatus",
+          (SELECT s.created_at FROM report_snapshot s WHERE s.brand_id = b."brandId" AND s.owner_id = b."brandOwnerId"
+           ORDER BY s.created_at DESC, s.id DESC LIMIT 1) AS "latestSnapshotAt"
+        FROM visible_brands b
+      )
+      SELECT p.*, a."latestRunStatus", a."latestSnapshotAt"
+      FROM portfolio p
+      LEFT JOIN activity a ON a."brandId" = p."brandId" AND p."delegationActive" = 1
+      ORDER BY p."brandId", p."delegationId", p."actionId"`,
+    values: access.values,
   };
 }
 
@@ -133,7 +168,8 @@ function groupAccess(rows: z.infer<typeof accessRow>[]): DelegationAccess {
   const delegations = new Map<string, DelegationAccess["delegations"][number]>();
   for (const row of rows) {
     memberships.set(row.organizationId, { organizationId: row.organizationId });
-    if (!row.delegationId || !row.brandId || row.delegationActive === null || !row.expiresAt || !row.scope || !row.allowedActions) continue;
+    if (!row.delegationId || !row.brandId || row.delegationActive === null || row.grantActive === null
+      || !row.expiresAt || !row.scope || !row.allowedActions) continue;
     let delegation = delegations.get(row.delegationId);
     if (!delegation) {
       delegation = {
@@ -142,6 +178,7 @@ function groupAccess(rows: z.infer<typeof accessRow>[]): DelegationAccess {
         brandId: row.brandId,
         brandName: row.brandName,
         active: row.delegationActive === 1,
+        grantActive: row.grantActive === 1,
         expiresAt: row.expiresAt,
         scope: row.scope,
         allowedActions: row.allowedActions,
@@ -171,6 +208,16 @@ export class DelegationDao {
     const query = delegationAccessQuery(userId, now);
     const rows = await this.query(query.sql, query.values);
     return groupAccess(rows.map((row) => accessRow.parse(row)));
+  }
+
+  async portfolioForUser(userId: string, now: string) {
+    const query = delegationPortfolioQuery(userId, now);
+    const rows = (await this.query(query.sql, query.values)).map((row) => portfolioAccessRow.parse(row));
+    const activity = new Map<string, PortfolioActivity>();
+    for (const { brandId, delegationActive, latestRunStatus, latestSnapshotAt } of rows) {
+      if (brandId && delegationActive === 1) activity.set(brandId, { latestRunStatus, latestSnapshotAt });
+    }
+    return { access: groupAccess(rows), activity };
   }
 
   async managedForOwner(actorId: string, now: string) {

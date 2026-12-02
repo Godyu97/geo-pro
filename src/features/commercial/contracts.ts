@@ -1,11 +1,17 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
+import type { runStatuses } from "../monitoring/contracts.ts";
 
 export const delegationListLimit = 200;
 export const delegationActionStatuses = ["queued", "stopped"] as const;
 export const delegationActionScopes = ["read", "write", "download"] as const;
+export const delegationPortfolioStatuses = ["active", "expiring", "expired", "revoked"] as const;
+export const delegationPortfolioStatusSchema = z.enum(delegationPortfolioStatuses);
+export const delegationActionScopeSchema = z.enum(delegationActionScopes);
 export const canonicalDelegationActions = ["read", "read,download", "read,write", "read,write,download"] as const;
 export type DelegationActionScope = (typeof delegationActionScopes)[number];
+export type DelegationPortfolioStatus = (typeof delegationPortfolioStatuses)[number];
+export type PortfolioRunStatus = (typeof runStatuses)[number];
 export type CanonicalDelegationActions = (typeof canonicalDelegationActions)[number];
 
 export function normalizeDelegationActions(actions?: readonly DelegationActionScope[]): CanonicalDelegationActions {
@@ -45,7 +51,7 @@ export const registerDelegationSchema = z.strictObject({
   organizationId: brandIdSchema,
   expiresAt: expiresAtSchema,
   scope: delegationScopeSchema,
-  actions: z.array(z.enum(delegationActionScopes)).min(1).max(3).optional(),
+  actions: z.array(delegationActionScopeSchema).min(1).max(3).optional(),
 });
 
 export const expireDelegationSchema = z.strictObject({});
@@ -71,6 +77,19 @@ export type PortfolioRowView = {
   evidenceIds: string[];
 };
 
+export type PortfolioWorkspaceRow = Omit<PortfolioRowView, "summary"> & {
+  status: DelegationPortfolioStatus;
+} & (
+  | { summary: "blocked" }
+  | {
+    summary: "visible";
+    brandName: string | null;
+    expiresAt: string;
+    latestRunStatus: PortfolioRunStatus | null;
+    latestSnapshotAt: string | null;
+  }
+);
+
 export type DelegationActionView = {
   id: string;
   delegationId: string;
@@ -89,7 +108,7 @@ export type ManagedDelegationView = {
 
 export type DelegationWorkspace = {
   memberships: { organizationId: string }[];
-  portfolio: (PortfolioRowView & { brandName?: string })[];
+  portfolio: PortfolioWorkspaceRow[];
   portfolioActions: Record<string, DelegationActionScope[]>;
   actions: DelegationActionView[];
   managed: ManagedDelegationView[];

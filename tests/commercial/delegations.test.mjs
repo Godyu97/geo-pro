@@ -11,7 +11,7 @@ import {
   registerAgencyMember,
   registerBrandDelegation,
 } from "../../src/features/commercial/commands.ts";
-import { delegationAccessQuery, manageableBrandsQuery, managedDelegationQuery } from "../../src/features/commercial/dao.ts";
+import { delegationAccessQuery, delegationPortfolioQuery, manageableBrandsQuery, managedDelegationQuery } from "../../src/features/commercial/dao.ts";
 import {
   authorizeBrandActor,
   authorizeBrandOwner,
@@ -77,6 +77,25 @@ async function addBrand(db, ownerId, id, name) {
     VALUES (?, ?, 'active', 1, 1, ?)`, [id, ownerId, time]);
   await queryWithParameters(db, `INSERT INTO brand_version (brand_id, version, name, content, created_at)
     VALUES (?, 1, ?, ?, ?)`, [id, name, JSON.stringify({ fact: factA, name }), time]);
+}
+
+async function addPortfolioActivity(db, brandId, owner, date, status) {
+  const id = randomUUID();
+  await queryWithParameters(db, `INSERT INTO monitoring_run
+    (id, brand_id, owner_id, operation_id, fingerprint, track, prompt_set_id, prompt_set_version, repeat_count,
+     question_count, natural_count, channel_count, slot_count, region, language, requested_network_mode,
+     customer_payable_minor, status, sampling_complete, created_at)
+    VALUES (?, ?, ?, ?, ?, 'consumer_ui', ?, 1, 1, 1, 1, 1, 1, 'CN', 'zh-CN', 'off', 0, ?, 0, ?)`,
+  [id, brandId, owner, id, "a".repeat(64), randomUUID(), status, date]);
+  await queryWithParameters(db, `INSERT INTO report_retest
+    (id, brand_id, owner_id, kind, status, intent, track, timezone, entity_version, operation_id, created_at, updated_at)
+    VALUES (?, ?, ?, 'diagnostic', 'completed', 'diagnostic', 'consumer_ui', 'UTC', 1, ?, ?, ?)`,
+  [id, brandId, owner, id, date, date]);
+  await queryWithParameters(db, `INSERT INTO report_snapshot
+    (id, brand_id, owner_id, retest_id, status, grade, intent, loop_completed, entity_version, timezone, locale,
+     source_missing, json_bytes, html_bytes, json_sha256, html_sha256, operation_id, created_at)
+    VALUES (?, ?, ?, ?, 'created', 'exploratory', 'diagnostic', 0, 1, 'UTC', 'zh-CN', 0, '{}', '<p>Fixture</p>', ?, ?, ?, ?)`,
+  [id, brandId, owner, id, "a".repeat(64), "b".repeat(64), id, date]);
 }
 
 async function countOf(db, table) {
@@ -182,12 +201,22 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(otherPortfolio.rows.some((row) => row.brandId === brandA), false);
       hidden(otherPortfolio, [evidenceA, nameA, nameB, factA]);
 
+      const latestSnapshotAt = "2026-11-22T12:00:00.000Z";
+      await addPortfolioActivity(db, brandA, ownerA, latestSnapshotAt, "running");
+      await addPortfolioActivity(db, brandA, ownerA, past, "failed");
+      await addPortfolioActivity(db, brandB, ownerB, time, "paused");
+      await addPortfolioActivity(db, brandC, ownerC, time, "succeeded");
       const watched = watch(db);
       const workspace = await listDelegationWorkspace(watched.connection, member, time);
       assert.equal(watched.sqls.length, 3);
-      assert.equal(workspace.portfolio[0].brandName, nameA);
-      assert.deepEqual(workspace.portfolio[0].evidenceIds, [evidenceA]);
-      hidden(workspace, [evidenceB, nameB, factA]);
+      assert.deepEqual(workspace.portfolio[0], {
+        delegationId: created.delegation.id, brandId: brandA, summary: "visible", evidenceIds: [evidenceA],
+        status: "active", brandName: nameA, expiresAt: later, latestRunStatus: "running", latestSnapshotAt,
+      });
+      assert.equal((await listDelegationWorkspace(db, member, "2026-12-24T00:00:00.000Z")).portfolio[0].status, "expiring");
+      assert.equal((await listDelegationWorkspace(db, member, "2026-12-23T23:59:59.999Z")).portfolio[0].status, "active");
+      assert.equal((await listDelegationWorkspace(db, member, later)).portfolio[0].status, "expired");
+      hidden(workspace, [evidenceB, nameB, factA, "paused"]);
       const ownerWorkspace = await listDelegationWorkspace(db, ownerA, time);
       assert.equal(ownerWorkspace.managed.length, 1);
       assert.equal(ownerWorkspace.portfolio.length, 0);
@@ -233,7 +262,11 @@ for (const kind of ["sqlite", "postgresql"]) {
         delegationId: created.delegation.id, brandId: brandA, summary: "blocked", evidenceIds: [],
       }]);
       hidden(blocked, [evidenceA, evidenceB, nameA, nameB, factA]);
-      hidden(await listDelegationWorkspace(db, member, time), [nameA, updatedNameA, evidenceA]);
+      const revokedWorkspace = await listDelegationWorkspace(db, member, time);
+      assert.deepEqual(revokedWorkspace.portfolio[0], {
+        delegationId: created.delegation.id, brandId: brandA, status: "revoked", summary: "blocked", evidenceIds: [],
+      });
+      hidden(revokedWorkspace, [nameA, updatedNameA, evidenceA, latestSnapshotAt]);
       const stopped = await executeDelegationAction(db, member, created.action.id, time);
       assert.equal(stopped.action.status, "stopped");
       assert.equal(stopped.reason, "grant");
@@ -263,7 +296,11 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(pastRow.summary, "blocked");
       assert.deepEqual(pastRow.evidenceIds, []);
       hidden(pastPortfolio, [evidencePast, evidenceA, evidenceB, nameA, nameB]);
-      hidden(await listDelegationWorkspace(db, member, time), ["品牌丙委托名称合成", evidencePast]);
+      const expiredWorkspace = await listDelegationWorkspace(db, member, time);
+      assert.deepEqual(expiredWorkspace.portfolio.find((row) => row.brandId === brandC), {
+        delegationId: pastDelegation, brandId: brandC, status: "expired", summary: "blocked", evidenceIds: [],
+      });
+      hidden(expiredWorkspace, ["品牌丙委托名称合成", evidencePast, "succeeded"]);
 
       await assert.rejects(
         () => queryWithParameters(db, `INSERT INTO delegation_action (id, delegation_id, status, created_at)
@@ -271,12 +308,22 @@ for (const kind of ["sqlite", "postgresql"]) {
         /CHECK|check|constraint/i,
       );
 
+      await registerAgencyMember(db, member, { organizationId: orgB, userId: member }, time);
+      const renewedOrg = randomUUID();
+      await registerAgencyMember(db, member, { organizationId: renewedOrg, userId: member }, time);
+      const secondGrant = await registerBrandDelegation(db, ownerA, {
+        brandId: brandA, organizationId: renewedOrg, expiresAt: later, scope: evidenceA,
+      }, time);
       for (let index = 0; index < 24; index += 1) {
         await queryWithParameters(db, `INSERT INTO agency_membership (id, organization_id, user_id, active, created_at)
           VALUES (?, ?, ?, 1, ?)`, [randomUUID(), randomUUID(), member, time]);
       }
       const expanded = watch(db);
-      await listDelegationWorkspace(expanded.connection, member, time);
+      const expandedWorkspace = await listDelegationWorkspace(expanded.connection, member, time);
+      assert.equal(expandedWorkspace.portfolio.filter((row) => row.summary === "visible").length, 2);
+      assert.equal(expandedWorkspace.portfolio.find((row) => row.brandId === brandB).latestRunStatus, "paused");
+      assert.equal(expandedWorkspace.portfolio.find((row) => row.delegationId === secondGrant.delegation.id).latestRunStatus, "running");
+      assert.deepEqual(expandedWorkspace.portfolio.find((row) => row.delegationId === created.delegation.id), revokedWorkspace.portfolio[0]);
       assert.equal(expanded.sqls.length, watched.sqls.length);
       assert.ok(expanded.sqls.every((sql) => sql.includes("LIMIT")));
       if (db.kind === "postgresql") {
@@ -287,6 +334,9 @@ for (const kind of ["sqlite", "postgresql"]) {
       const accessPlan = await queryPlan(db, delegationAccessQuery(member, time));
       assert.match(accessPlan, /agency_membership_user_idx/);
       assert.match(accessPlan, /brand_delegation_org_idx/);
+      const activityPlan = await queryPlan(db, delegationPortfolioQuery(member, time));
+      assert.match(activityPlan, /monitoring_run_brand_recent_idx/);
+      assert.match(activityPlan, /report_snapshot_(brand|owner)_idx/);
       const defined = JSON.stringify(await structure(db));
       assert.match(defined, /agency_membership_user_idx/);
       assert.match(defined, /brand_delegation_org_idx/);
@@ -410,6 +460,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       await queryWithParameters(db, "UPDATE brand SET status = 'archived' WHERE id = ?", [brandA]);
       const archived = await listDelegationWorkspace(db, agencyUser, time);
       assert.equal(archived.portfolio[0].summary, "blocked");
+      assert.equal(archived.portfolio[0].status, "active");
       hidden(archived, [nameA, evidenceA]);
       await queryWithParameters(db, "UPDATE brand SET status = 'active' WHERE id = ?", [brandA]);
 

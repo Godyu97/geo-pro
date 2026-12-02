@@ -45,3 +45,13 @@
 环境检查 15 项通过。lint 为 0 错误、9 条既有告警。typecheck、build、双语检查、功能地图和产品文档检查通过。竞品隔离回归 23 项、相关 Chrome 回归 7 项分批通过。
 
 此前 `pnpm test:evidence` 在 `tests/evidence/sampling-conditions.test.mjs:195` 的 SQL 次数断言（原期望 8 条，实测 9 条）因 `#182`（`55748bc`）在 `authorizeBrandViewer` 中新增非直属成员的委托授权回退查询 `delegatedBrandAccess`（owner 6 条 + outsider 3 条 = 9 条）而失败。已核定并更新该测试查询预算为 9 条，复跑 `pnpm test:evidence` 全部 50 项通过（SQLite / PostgreSQL 均通过），`pnpm test:competitors` 23 项通过，`pnpm lint`、`pnpm typecheck`、`pnpm build`、`pnpm check:i18n`、`pnpm check:feature-map` 与 `python3 docs/tools/validate_docs.py` 全部通过。
+
+## #254 委托组合看板验收记录
+
+2026-12-02，开发 PostgreSQL 与本机 Chrome。持久 `owner` 从账户设置进入品牌委托，在既有品牌 `674a4755…` 登记委托 `bb36a27b…`。原 Group 的委托保留撤销历史，本轮通过正常登记入口使用受托组织 `aecc014e…`，由同一个持久 `outsider` 回读。
+
+- 看板支持生效中、7 天内到期、已到期、已撤销，可与动作范围叠加筛选。三条既有撤销历史，加上本轮两条委托后共显示 5 条。生效中与下载交集为 1 条，生效中与写入交集为 0 条。品牌 `16234aa9…` 的负责人 `member` 登记短时委托 `ea5e02a3…`，受托账号在 7 天内到期与写入交集中看到 1 条，实际到期后在已到期与写入交集中回读 1 条。该品牌仍无运行和快照，页面显示相应空态。
+- 品牌 `674a4755…` 显示真实运行 `7f74ee06…` 的已完成状态和快照 `9359028f…` 的 UTC 时间 `2026-11-27T07:22:59.000Z`。用键盘打开监测概览、内容和报告，均带该品牌的 `brandId`。中英文各在 375、768、1440 像素通过检查，切换、刷新和从快捷入口返回保留筛选。
+- `owner` 在管理区用键盘确认撤销，刷新后确认委托已结束。`outsider` 随即回读，已撤销和自然到期卡片均隐藏私密名称、证据、业务摘要和快捷入口。撤销后的排队动作为 `stopped`，品牌 API 返回 404，两条委托的品牌读取均返回 403。隔离 Chrome 另验证直接向既有 Group 委托的摘要、筛选与撤销。
+- 看板读状态与摘要使用同一条 SQL，工作区 DAO 仍为三条查询，受托查询沿用 200 行上限。单品牌到双品牌的隔离回归验证查询数相同，SQLite3 与 PostgreSQL 计划验证运行和快照的既有索引路径。开发 PostgreSQL 实测受托查询返回 4 行，耗时 0.388 ms，运行和快照各对一个可见品牌执行一次小表顺序扫描。
+- `pnpm env:check` 15 项通过，lint 为 0 错误、9 条既有告警。typecheck、build、双语、DDL 一致性、功能地图和文档检查通过。委托及相关权限回归 39 项、报告 42 项、监测 46 项、查询计划 4 项、隔离 Chrome 2 项通过。

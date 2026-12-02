@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,20 +11,26 @@ import {
 import { Input } from "@/components/ui/input";
 import { loginPath } from "@/lib/auth/return-to";
 import { useLocale } from "@/lib/i18n/client";
-import { formatDateTime } from "@/lib/i18n/format";
+import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import type { Messages } from "@/lib/i18n/server";
-import { createTranslator } from "@/lib/i18n/translate";
+import { createTranslator, type MessageParams } from "@/lib/i18n/translate";
 import {
+  delegationActionScopes,
+  delegationActionScopeSchema,
   delegationErrors,
+  delegationPortfolioStatuses,
+  delegationPortfolioStatusSchema,
   parseDelegationActions,
   type DelegationActionScope,
   type DelegationError,
+  type DelegationPortfolioStatus,
   type DelegationWorkspace,
   type ManagedDelegationView,
+  type PortfolioRunStatus,
 } from "./contracts.ts";
 
 type Copy = Messages["delegations"];
-type Translator = (key: keyof Copy) => string;
+type Translator = (key: keyof Copy, params?: MessageParams) => string;
 type Notice = DelegationError | "saved" | "reasonGrant" | "statusQueued" | "statusStopped";
 
 const actionClass = "h-auto min-h-10 max-w-full py-2 whitespace-normal aria-disabled:opacity-50";
@@ -32,6 +38,14 @@ const fieldClass = "h-10 w-full min-w-0 scroll-mt-20 rounded-lg border border-in
 const surfaceClass = "min-w-0 space-y-4 rounded-xl border bg-card p-4";
 const emptyClass = "rounded-xl border border-dashed bg-card p-4 text-sm text-muted-foreground";
 const sectionHeadingClass = "scroll-mt-20 rounded-sm text-lg font-semibold focus-visible:ring-2 focus-visible:ring-ring";
+const portfolioStatusLabels = {
+  active: "portfolioActive", expiring: "portfolioExpiring", expired: "statusExpired", revoked: "portfolioRevoked",
+} as const satisfies Record<DelegationPortfolioStatus, keyof Copy>;
+const portfolioLinks = [
+  ["/dashboard/monitoring/overview", "openMonitoring"],
+  ["/dashboard/content", "openContent"],
+  ["/dashboard/reports", "openReports"],
+] as const;
 
 function errorFrom(payload: unknown): DelegationError {
   if (!payload || typeof payload !== "object" || !("error" in payload)) return "SERVICE_UNAVAILABLE";
@@ -63,12 +77,18 @@ function actionLabel(scope: DelegationActionScope, t: Translator) {
   return t("actionRead");
 }
 
-export function DelegationsPanel({ workspace, groups = [], now, initialBrandId, messages }: {
+function formatUtc(locale: ReturnType<typeof useLocale>["locale"], value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : formatDateTime(locale, date, "UTC");
+}
+
+export function DelegationsPanel({ workspace, groups = [], now, initialBrandId, messages, runStatusLabels }: {
   workspace: DelegationWorkspace;
   groups?: { id: string; name: string; kind: "personal" | "team" }[];
   now: string;
   initialBrandId?: string;
   messages: Copy;
+  runStatusLabels: Record<PortfolioRunStatus, string>;
 }) {
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
@@ -91,58 +111,124 @@ export function DelegationsPanel({ workspace, groups = [], now, initialBrandId, 
         <DelegationForm key={initialBrandId} brands={workspace.brands} initialBrandId={initialBrandId} t={t} />
       )}
       <MembershipForm t={t} />
-      <section className="space-y-3" aria-labelledby="delegation-portfolio-heading">
-        <h2 id="delegation-portfolio-heading" tabIndex={-1} className={sectionHeadingClass}>{t("summary")}</h2>
-        {workspace.portfolio.length === 0 ? <p className={emptyClass}>{t("emptyPortfolio")}</p> : workspace.portfolio.map((row) => {
-          const scopes = workspace.portfolioActions[row.delegationId] ?? ["read"];
-          return (
-            <article key={row.delegationId} aria-labelledby={`delegation-portfolio-${row.delegationId}`} className={surfaceClass}>
-              <h3 id={`delegation-portfolio-${row.delegationId}`} className="text-sm font-medium [overflow-wrap:anywhere]">
-                {row.summary === "visible" ? row.brandName ?? row.brandId : row.brandId}
-              </h3>
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant={row.summary === "visible" ? "secondary" : "outline"}>{t(row.summary === "visible" ? "summaryVisible" : "summaryBlocked")}</Badge>
-                {row.summary === "visible" && scopes.map((scope) => (
-                  <Badge key={scope} variant="outline">{actionLabel(scope, t)}</Badge>
-                ))}
-              </div>
-              {row.summary === "visible" && (
-                <div>
-                  <Button asChild variant="outline" className={actionClass}>
-                    <Link href={`/dashboard/brands/${row.brandId}`} prefetch={false}>{t("openBrand")}</Link>
-                  </Button>
-                </div>
-              )}
-              {row.summary === "visible" && row.evidenceIds.length > 0 ? (
-                <div className="space-y-1">
-                  <h4 className="text-sm font-medium">{t("evidence")}</h4>
-                  <ul className="list-disc space-y-1 pl-5 text-sm">
-                    {row.evidenceIds.map((id) => <li key={id} className="break-all">{id}</li>)}
-                  </ul>
-                </div>
-              ) : <p className="text-sm text-muted-foreground">{t("noEvidence")}</p>}
-              <div className="space-y-2">
-                <h4 className="text-sm font-medium">{t("actions")}</h4>
-                {workspace.actions.filter((action) => action.delegationId === row.delegationId).map((action) => (
-                  <ActionButton key={action.id} actionId={action.id} status={action.status} t={t} />
-                ))}
-              </div>
-            </article>
-          );
-        })}
-      </section>
+      <DelegationPortfolio workspace={workspace} runStatusLabels={runStatusLabels} t={t} />
       <section className="space-y-3" aria-labelledby="delegation-managed-heading">
         <h2 id="delegation-managed-heading" tabIndex={-1} className={sectionHeadingClass}>{t("managedTitle")}</h2>
-        {workspace.managed.length === 0 ? <p className={emptyClass}>{t("emptyManaged")}</p> : workspace.managed.map((row) => {
-          const date = new Date(row.expiresAt);
-          const expiry = Number.isNaN(date.getTime()) ? row.expiresAt : formatDateTime(locale, date, "UTC");
-          return (
+        {workspace.managed.length === 0 ? <p className={emptyClass}>{t("emptyManaged")}</p> : workspace.managed.map((row) => (
             <ManagedRow key={row.id} row={row} brandName={workspace.brands.find(({ id }) => id === row.brandId)?.name ?? row.brandId}
-              expiry={expiry} expired={row.expiresAt <= now} t={t} />
-          );
-        })}
+              expiry={formatUtc(locale, row.expiresAt)} expired={row.expiresAt <= now} t={t} />
+        ))}
       </section>
     </div>
+  );
+}
+
+function DelegationPortfolio({ workspace, runStatusLabels, t }: {
+  workspace: DelegationWorkspace;
+  runStatusLabels: Record<PortfolioRunStatus, string>;
+  t: Translator;
+}) {
+  const { locale } = useLocale();
+  const query = useSearchParams();
+  const selectedStatus = delegationPortfolioStatusSchema.safeParse(query.get("status")).data;
+  const selectedAction = delegationActionScopeSchema.safeParse(query.get("action")).data;
+  const rows = workspace.portfolio.filter(({ status, delegationId }) =>
+    (!selectedStatus || status === selectedStatus)
+    && (!selectedAction || workspace.portfolioActions[delegationId]?.includes(selectedAction)));
+
+  function setFilter(name: "status" | "action", value: string) {
+    const url = new URL(window.location.href);
+    if (value) url.searchParams.set(name, value);
+    else url.searchParams.delete(name);
+    window.history.replaceState(null, "", url);
+  }
+
+  return (
+    <section className="space-y-3" aria-labelledby="delegation-portfolio-heading">
+      <h2 id="delegation-portfolio-heading" tabIndex={-1} className={sectionHeadingClass}>{t("summary")}</h2>
+      {workspace.portfolio.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block min-w-0 space-y-1 text-sm">
+            <span>{t("filterStatus")}</span>
+            <select className={fieldClass} value={selectedStatus ?? ""} onChange={(event) => setFilter("status", event.target.value)}>
+              <option value="">{t("allStatuses")}</option>
+              {delegationPortfolioStatuses.map((status) => (
+                <option key={status} value={status}>{t(portfolioStatusLabels[status])}</option>
+              ))}
+            </select>
+          </label>
+          <label className="block min-w-0 space-y-1 text-sm">
+            <span>{t("allowedActions")}</span>
+            <select className={fieldClass} value={selectedAction ?? ""} onChange={(event) => setFilter("action", event.target.value)}>
+              <option value="">{t("allActions")}</option>
+              {delegationActionScopes.map((scope) => <option key={scope} value={scope}>{actionLabel(scope, t)}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
+      <p role="status" className="text-sm text-muted-foreground">
+        {t("portfolioCount", { count: formatNumber(locale, rows.length), total: formatNumber(locale, workspace.portfolio.length) })}
+      </p>
+      {rows.length === 0 && <p className={emptyClass}>{t(workspace.portfolio.length ? "emptyFilteredPortfolio" : "emptyPortfolio")}</p>}
+      {rows.map((row) => (
+        <article key={row.delegationId} aria-labelledby={`delegation-portfolio-${row.delegationId}`} className={surfaceClass}>
+          <h3 id={`delegation-portfolio-${row.delegationId}`} className="text-sm font-medium [overflow-wrap:anywhere]">
+            {row.summary === "visible" ? row.brandName ?? row.brandId : row.brandId}
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={row.status === "expiring" ? "secondary" : "outline"}>{t(portfolioStatusLabels[row.status])}</Badge>
+            <Badge variant={row.summary === "visible" ? "secondary" : "outline"}>{t(row.summary === "visible" ? "summaryVisible" : "summaryBlocked")}</Badge>
+            {row.summary === "visible" && workspace.portfolioActions[row.delegationId]?.map((scope) => (
+              <Badge key={scope} variant="outline">{actionLabel(scope, t)}</Badge>
+            ))}
+          </div>
+          {row.summary === "visible" && (
+            <>
+              <dl className="grid gap-3 text-sm sm:grid-cols-3">
+                <div>
+                  <dt className="text-muted-foreground">{t("expiresAtUtc")}</dt>
+                  <dd><time dateTime={row.expiresAt}>{formatUtc(locale, row.expiresAt)}</time></dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t("latestRunStatus")}</dt>
+                  <dd>{row.latestRunStatus ? runStatusLabels[row.latestRunStatus] : t("noRun")}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t("latestSnapshotAt")}</dt>
+                  <dd>{row.latestSnapshotAt ? (
+                    <time dateTime={row.latestSnapshotAt}>{formatUtc(locale, row.latestSnapshotAt)}</time>
+                  ) : t("noSnapshot")}</dd>
+                </div>
+              </dl>
+              <div className="flex flex-wrap gap-2">
+                <Button asChild variant="outline" className={actionClass}>
+                  <Link href={`/dashboard/brands/${row.brandId}`} prefetch={false}>{t("openBrand")}</Link>
+                </Button>
+                {portfolioLinks.map(([path, label]) => (
+                  <Button key={path} asChild variant="outline" className={actionClass}>
+                    <Link href={`${path}?brandId=${encodeURIComponent(row.brandId)}`} prefetch={false}>{t(label)}</Link>
+                  </Button>
+                ))}
+              </div>
+            </>
+          )}
+          {row.summary === "visible" && row.evidenceIds.length > 0 ? (
+            <div className="space-y-1">
+              <h4 className="text-sm font-medium">{t("evidence")}</h4>
+              <ul className="list-disc space-y-1 pl-5 text-sm">
+                {row.evidenceIds.map((id) => <li key={id} className="break-all">{id}</li>)}
+              </ul>
+            </div>
+          ) : <p className="text-sm text-muted-foreground">{t("noEvidence")}</p>}
+          <div className="space-y-2">
+            <h4 className="text-sm font-medium">{t("actions")}</h4>
+            {workspace.actions.filter((action) => action.delegationId === row.delegationId).map((action) => (
+              <ActionButton key={action.id} actionId={action.id} status={action.status} t={t} />
+            ))}
+          </div>
+        </article>
+      ))}
+    </section>
   );
 }
 

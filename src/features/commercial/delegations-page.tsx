@@ -24,6 +24,13 @@ export default async function DelegationsPage({
   const { user } = await requireSession();
   const locale = await getLocale();
   const t = await getTranslator("delegations");
+  const messages = getMessages(locale);
+  const monitoring = messages.monitoring;
+  const runStatusLabels = {
+    queued: monitoring.statusQueued, running: monitoring.statusRunning, paused: monitoring.statusPaused,
+    succeeded: monitoring.statusSucceeded, partial: monitoring.statusPartial, failed: monitoring.statusFailed,
+    cancelled: monitoring.statusCancelled,
+  };
   const now = new Date().toISOString();
   const rawBrandId = (await searchParams).brandId;
   const parsedBrandId = brandIdSchema.safeParse(typeof rawBrandId === "string" ? rawBrandId.trim() : rawBrandId);
@@ -87,7 +94,7 @@ export default async function DelegationsPage({
         </div>
       </header>
       {workspace && <DelegationsPanel workspace={workspace} groups={groups} now={now}
-        initialBrandId={initialBrandId} messages={getMessages(locale).delegations} />}
+        initialBrandId={initialBrandId} messages={messages.delegations} runStatusLabels={runStatusLabels} />}
     </div>
   );
 }

@@ -410,6 +410,23 @@ test("delegated group member opens client brand with scoped actions and loses ac
     const agencyPage = await agency.newPage();
     await visit(agencyPage, "zh-CN", 1440);
     const portfolio = agencyPage.getByRole("article", { name: clientBrandName, exact: true });
+    const portfolioSection = agencyPage.getByRole("region", { name: zh.summary, exact: true });
+    const statusFilter = portfolioSection.getByRole("combobox", { name: zh.filterStatus, exact: true });
+    const actionFilter = portfolioSection.getByRole("combobox", { name: zh.allowedActions, exact: true });
+    await statusFilter.selectOption("expiring");
+    await actionFilter.selectOption("write");
+    await expect(portfolioSection.getByText(zh.portfolioCount.replace("{count}", "0").replace("{total}", "1"))).toBeVisible();
+    await expect(portfolioSection.getByText(zh.emptyFilteredPortfolio)).toBeVisible();
+    await actionFilter.selectOption("download");
+    await agencyPage.reload();
+    await expect(statusFilter).toHaveValue("expiring");
+    await expect(actionFilter).toHaveValue("download");
+    await expect(portfolioSection.getByText(zh.portfolioCount.replace("{count}", "1").replace("{total}", "1"))).toBeVisible();
+    await expect(portfolio.getByText(zh.noRun, { exact: true })).toBeVisible();
+    await expect(portfolio.locator("time").nth(1)).toHaveAttribute("datetime", nowIso);
+    await expect(portfolio.getByRole("link", { name: zh.openMonitoring, exact: true })).toHaveAttribute("href", `/dashboard/monitoring/overview?brandId=${brandA}`);
+    await expect(portfolio.getByRole("link", { name: zh.openContent, exact: true })).toHaveAttribute("href", `/dashboard/content?brandId=${brandA}`);
+    await expect(portfolio.getByRole("link", { name: zh.openReports, exact: true })).toHaveAttribute("href", `/dashboard/reports?brandId=${brandA}`);
     await expect(portfolio.getByText(zh.actionDownload, { exact: true })).toBeVisible();
     await portfolio.getByRole("link", { name: zh.openBrand, exact: true }).click();
     await expect(agencyPage).toHaveURL(`${origin}/dashboard/brands/${brandA}`);
@@ -439,6 +456,12 @@ test("delegated group member opens client brand with scoped actions and loses ac
     await expect(ownerCard.getByText(zh.statusEnded, { exact: true })).toBeVisible();
 
     // After revocation, re-visiting brandA, downloading snapshot, and executing queued action are all denied.
+    await agencyPage.goto(path + "?status=revoked");
+    const blocked = portfolioSection.getByRole("article", { name: brandA, exact: true });
+    await expect(blocked.getByText(zh.portfolioRevoked, { exact: true })).toBeVisible();
+    await expect(blocked.getByText(zh.summaryBlocked, { exact: true })).toBeVisible();
+    await expect(blocked.locator("time, a")).toHaveCount(0);
+    await expect(portfolioSection).not.toContainText(clientBrandName);
     await agencyPage.goto(`/dashboard/brands/${brandA}`);
     await expect(agencyPage.getByRole("heading", { name: zhCN.common.notFoundTitle, exact: true })).toBeVisible();
     await expect(agencyPage.getByRole("main")).not.toContainText(clientBrandName);
