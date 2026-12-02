@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { validGrantQuery } from "../team-access/dao.ts";
 import {
   canonicalDelegationActions,
   delegationActionStatuses,
@@ -17,6 +18,7 @@ const accessRow = z.object({
   membershipActive: flag,
   delegationId: brandIdSchema.nullable(),
   brandId: brandIdSchema.nullable(),
+  brandName: z.string().min(1).nullable(),
   delegationActive: flag.nullable(),
   expiresAt: z.string().nullable(),
   scope: z.string().nullable(),
@@ -42,7 +44,6 @@ const brandOptionRow = z.object({
 });
 
 const brandGateRow = z.object({
-  ownerId: z.string().min(1).max(128),
   groupId: brandIdSchema.nullable(),
   status: z.enum(["active", "archived"]),
   frozenAt: z.string().nullable(),
@@ -62,6 +63,7 @@ export type DelegationAccess = {
     id: string;
     organizationId: string;
     brandId: string;
+    brandName: string | null;
     active: boolean;
     expiresAt: string;
     scope: string;
@@ -71,10 +73,11 @@ export type DelegationAccess = {
 };
 
 // One statement for every organization or group the user belongs to. Brand id is not a parameter.
-export function delegationAccessQuery(userId: string) {
+export function delegationAccessQuery(userId: string, now: string) {
   return {
     sql: `SELECT m.organization_id AS "organizationId", m.active AS "membershipActive",
-        d.id AS "delegationId", d.brand_id AS "brandId", d.active AS "delegationActive",
+        d.id AS "delegationId", d.brand_id AS "brandId", v.name AS "brandName",
+        CASE WHEN b.id IS NOT NULL THEN d.active ELSE 0 END AS "delegationActive",
         d.expires_at AS "expiresAt", d.scope AS "scope", d.allowed_actions AS "allowedActions",
         a.id AS "actionId", a.status AS "actionStatus"
       FROM (
@@ -83,26 +86,45 @@ export function delegationAccessQuery(userId: string) {
         SELECT group_id AS organization_id, user_id, active FROM team_group_member
       ) m
       LEFT JOIN brand_delegation d ON d.organization_id = m.organization_id
+      LEFT JOIN brand b ON b.id = d.brand_id AND b.status = 'active' AND b.frozen_at IS NULL
+      LEFT JOIN brand_version v ON v.brand_id = b.id AND v.version = b.entity_version
+        AND d.active = 1 AND d.expires_at > ?
       LEFT JOIN delegation_action a ON a.delegation_id = d.id
       WHERE m.user_id = ? AND m.active = 1
       ORDER BY d.brand_id, d.id, a.id
       LIMIT ?`,
-    values: [userId, delegationListLimit] as QueryValue[],
+    values: [now, userId, delegationListLimit] as QueryValue[],
   };
 }
 
-export function managedDelegationQuery(ownerId: string) {
+export function managedDelegationQuery(actorId: string, now: string) {
+  const grants = validGrantQuery(actorId, now);
   return {
     sql: `SELECT d.id AS "delegationId", d.brand_id AS "brandId", d.organization_id AS "organizationId",
         d.active AS "delegationActive", d.expires_at AS "expiresAt", d.allowed_actions AS "allowedActions",
         a.id AS "actionId", a.status AS "actionStatus"
       FROM brand_delegation d
       JOIN brand b ON b.id = d.brand_id
+      JOIN (${grants.sql}) g ON g."brandId" = b.id AND g.role = 'owner'
       LEFT JOIN delegation_action a ON a.delegation_id = d.id
-      WHERE b.owner_id = ? AND b.status = 'active' AND b.frozen_at IS NULL
+      WHERE b.status = 'active' AND b.frozen_at IS NULL
       ORDER BY d.brand_id, d.id, a.id
       LIMIT ?`,
-    values: [ownerId, delegationListLimit] as QueryValue[],
+    values: [...grants.values, delegationListLimit] as QueryValue[],
+  };
+}
+
+export function manageableBrandsQuery(actorId: string, now: string, requestedBrandId?: string) {
+  const grants = validGrantQuery(actorId, now);
+  return {
+    sql: `SELECT b.id AS "brandId", v.name AS "name"
+      FROM brand b
+      JOIN (${grants.sql}) g ON g."brandId" = b.id AND g.role = 'owner'
+      LEFT JOIN brand_version v ON v.brand_id = b.id AND v.version = b.entity_version
+      WHERE b.status = 'active' AND b.frozen_at IS NULL
+      ORDER BY CASE WHEN b.id = ? THEN 0 ELSE 1 END, b.id
+      LIMIT ?`,
+    values: [...grants.values, requestedBrandId ?? "", delegationListLimit] as QueryValue[],
   };
 }
 
@@ -118,6 +140,7 @@ function groupAccess(rows: z.infer<typeof accessRow>[]): DelegationAccess {
         id: row.delegationId,
         organizationId: row.organizationId,
         brandId: row.brandId,
+        brandName: row.brandName,
         active: row.delegationActive === 1,
         expiresAt: row.expiresAt,
         scope: row.scope,
@@ -144,14 +167,14 @@ export class DelegationDao {
     return queryWithParameters(this.db, sql, values);
   }
 
-  async accessForUser(userId: string) {
-    const query = delegationAccessQuery(userId);
+  async accessForUser(userId: string, now: string) {
+    const query = delegationAccessQuery(userId, now);
     const rows = await this.query(query.sql, query.values);
     return groupAccess(rows.map((row) => accessRow.parse(row)));
   }
 
-  async managedForOwner(ownerId: string) {
-    const query = managedDelegationQuery(ownerId);
+  async managedForOwner(actorId: string, now: string) {
+    const query = managedDelegationQuery(actorId, now);
     const rows = await this.query(query.sql, query.values);
     const delegations = new Map<string, z.infer<typeof managedRow> & { actions: { id: string; status: "queued" | "stopped" }[] }>();
     for (const raw of rows) {
@@ -168,16 +191,9 @@ export class DelegationDao {
     return [...delegations.values()];
   }
 
-  async ownedBrands(ownerId: string) {
-    const rows = await this.query(
-      `SELECT b.id AS "brandId", v.name AS "name"
-       FROM brand b
-       LEFT JOIN brand_version v ON v.brand_id = b.id AND v.version = b.entity_version
-       WHERE b.owner_id = ? AND b.status = 'active' AND b.frozen_at IS NULL
-       ORDER BY b.id
-       LIMIT ?`,
-      [ownerId, delegationListLimit],
-    );
+  async manageableBrands(actorId: string, now: string, requestedBrandId?: string) {
+    const query = manageableBrandsQuery(actorId, now, requestedBrandId);
+    const rows = await this.query(query.sql, query.values);
     return rows.map((row) => brandOptionRow.parse(row));
   }
 
@@ -207,7 +223,7 @@ export class DelegationDao {
 
   async brandGate(brandId: string) {
     const [row] = await this.query(
-      `SELECT b.owner_id AS "ownerId", bg.group_id AS "groupId", b.status, b.frozen_at AS "frozenAt"
+      `SELECT bg.group_id AS "groupId", b.status, b.frozen_at AS "frozenAt"
        FROM brand b
        LEFT JOIN brand_group bg ON bg.brand_id = b.id
        WHERE b.id = ?`,
@@ -247,19 +263,14 @@ export class DelegationDao {
     );
   }
 
-  async delegationForOwner(id: string) {
+  async delegationById(id: string) {
     const [row] = await this.query(
-      `SELECT d.id, d.brand_id AS "brandId", d.organization_id AS "organizationId", d.active, d.expires_at AS "expiresAt",
-          b.owner_id AS "ownerId"
+      `SELECT d.id, d.brand_id AS "brandId", d.organization_id AS "organizationId", d.active, d.expires_at AS "expiresAt"
        FROM brand_delegation d
-       JOIN brand b ON b.id = d.brand_id
        WHERE d.id = ?`,
       [id],
     );
-    if (!row) return null;
-    const ownerId = z.string().min(1).max(128).parse(row.ownerId);
-    const delegation = delegationRow.parse(row);
-    return { ...delegation, ownerId };
+    return row ? delegationRow.parse(row) : null;
   }
 
   async expire(id: string, now: string) {

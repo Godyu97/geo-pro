@@ -98,6 +98,8 @@ GitHub 已更新 #177–#187、新建 #188–#191。回读工单正文和标签�
 
 2026-12-02，为 `brand_delegation` 增加动作范围 `allowed_actions` 与品牌活跃索引（PG `0107` / SQLite `0106`），并将有效未过期委托（含 `team_group_member` 与既有 `agency_membership`）接入统一品牌鉴权（`TeamAccessDao`、`authorizeBrandActor`、`authorizeBrandViewer`、`workspaceBrand`）及 `/dashboard/settings/delegations`、`/dashboard/brands`、`/dashboard/brands/[id]` 界面。受托 group 成员可按指定动作进入客户品牌、回读授权数据并下载获准快照/原件，外部委托绝不授予 `owner` 管理权且不暴露未委托品牌；撤销、自然到期或移出受托 group 后，页面重访、下载及排队动作立即被拒绝。开发环境已在 `http://fedora.local:3000` 用持久 `owner` 与 `outsider` 完成委托登记、跨组进入、下载、写拒绝、未委托品牌隔离及撤销后全面停权实测。见 [#182 受托团队进入客户品牌，撤销委托后停止访问](M2-182-delegation-brand-access.md)。
 
+2026-12-02，品牌委托页接续账户设置的 `brandId` 并预选有效负责人可管理的品牌。开发环境在品牌 `16234aa9…` 实测组内提升负责人登记与撤销，受托人可在有效期内按品牌名称进入，撤销后名称、入口和访问权限一并消失。见 [#251 品牌委托工作台](M2-251-delegation-workspace.md)。
+
 ## 已有软件与剩余验证
 
 | 需求 | 已有软件 | 待核验或继续开发 |

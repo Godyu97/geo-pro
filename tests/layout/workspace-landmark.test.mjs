@@ -727,7 +727,7 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/entitlements", scopedBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/reports\/shares", scopedBrandId\)/);
   assert.match(settings, /href="\/dashboard\/settings\/connections"/);
-  assert.match(settings, /href="\/dashboard\/settings\/delegations"/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/delegations", scopedBrandId\)/);
   assert.match(capabilitiesPanel, /brandId \? `\/dashboard\/monitoring\/new\?brandId=\$\{encodeURIComponent\(brandId\)\}` : "\/dashboard\/monitoring\/new"/);
 
   for (const page of [deliveries, orders, entitlements, dataConnections, syncAuthorizations, shares]) {

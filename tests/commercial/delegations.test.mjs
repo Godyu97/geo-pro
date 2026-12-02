@@ -11,7 +11,7 @@ import {
   registerAgencyMember,
   registerBrandDelegation,
 } from "../../src/features/commercial/commands.ts";
-import { delegationAccessQuery } from "../../src/features/commercial/dao.ts";
+import { delegationAccessQuery, manageableBrandsQuery, managedDelegationQuery } from "../../src/features/commercial/dao.ts";
 import {
   authorizeBrandActor,
   authorizeBrandOwner,
@@ -19,6 +19,7 @@ import {
   workspaceBrand,
 } from "../../src/features/team-access/brand-scope.ts";
 import { delegatedBrandQuery, TeamAccessDao } from "../../src/features/team-access/dao.ts";
+import { grantBrandMember, promoteBrandMember, revokeBrandGrant } from "../../src/features/team-access/commands.ts";
 import { ensureGroupMembership, ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
@@ -31,6 +32,7 @@ const evidenceA = "evidence-alpha01";
 const evidenceB = "evidence-beta0002";
 const evidencePast = "evidence-past0001";
 const nameA = "品牌甲委托名称合成";
+const updatedNameA = "品牌甲委托最新名称合成";
 const nameB = "品牌乙委托名称合成";
 const factA = "品牌甲事实合成不可泄露";
 
@@ -52,8 +54,8 @@ test("delegation input rejects private names and keeps the return path", () => {
   assert.equal(registerDelegationSchema.safeParse({
     brandId, organizationId, expiresAt: later, scope: evidenceA,
   }).success, true);
-  const query = delegationAccessQuery(userId);
-  assert.deepEqual(query.values, [userId, 200]);
+  const query = delegationAccessQuery(userId, time);
+  assert.deepEqual(query.values, [time, userId, 200]);
   assert.equal(query.sql.includes("brand_member_grant"), false);
   assert.equal(query.sql.includes("brand_id = ?"), false);
   assert.equal(query.sql.includes("agency_membership"), true);
@@ -94,6 +96,16 @@ function watch(db) {
       },
     },
   };
+}
+
+async function queryPlan(db, { sql, values }) {
+  if (db.kind === "postgresql") {
+    return JSON.stringify(await db.transaction(async (tx) => {
+      await tx.query("SET LOCAL enable_seqscan = off");
+      return queryWithParameters(tx, `EXPLAIN (COSTS OFF) ${sql}`, values);
+    }));
+  }
+  return JSON.stringify(await queryWithParameters(db, `EXPLAIN QUERY PLAN ${sql}`, values));
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
@@ -173,14 +185,19 @@ for (const kind of ["sqlite", "postgresql"]) {
       const watched = watch(db);
       const workspace = await listDelegationWorkspace(watched.connection, member, time);
       assert.equal(watched.sqls.length, 3);
-      assert.equal(watched.sqls.some((sql) => sql.includes("brand_member_grant") || sql.includes("brand_id = ?")), false);
+      assert.equal(workspace.portfolio[0].brandName, nameA);
       assert.deepEqual(workspace.portfolio[0].evidenceIds, [evidenceA]);
-      hidden(workspace, [evidenceB, nameA, nameB, factA]);
+      hidden(workspace, [evidenceB, nameB, factA]);
       const ownerWorkspace = await listDelegationWorkspace(db, ownerA, time);
       assert.equal(ownerWorkspace.managed.length, 1);
       assert.equal(ownerWorkspace.portfolio.length, 0);
       assert.equal(ownerWorkspace.brands[0].name, nameA);
       hidden(ownerWorkspace, [evidenceA, evidenceB]);
+
+      await queryWithParameters(db, `INSERT INTO brand_version (brand_id, version, name, content, created_at)
+        VALUES (?, 2, ?, '{}', ?)`, [brandA, updatedNameA, time]);
+      await queryWithParameters(db, "UPDATE brand SET entity_version = 2, revision = 2 WHERE id = ?", [brandA]);
+      assert.equal((await listDelegationWorkspace(db, member, time)).portfolio[0].brandName, updatedNameA);
 
       const ran = await executeDelegationAction(db, member, created.action.id, time);
       assert.equal(ran.action.status, "queued");
@@ -216,6 +233,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         delegationId: created.delegation.id, brandId: brandA, summary: "blocked", evidenceIds: [],
       }]);
       hidden(blocked, [evidenceA, evidenceB, nameA, nameB, factA]);
+      hidden(await listDelegationWorkspace(db, member, time), [nameA, updatedNameA, evidenceA]);
       const stopped = await executeDelegationAction(db, member, created.action.id, time);
       assert.equal(stopped.action.status, "stopped");
       assert.equal(stopped.reason, "grant");
@@ -245,6 +263,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(pastRow.summary, "blocked");
       assert.deepEqual(pastRow.evidenceIds, []);
       hidden(pastPortfolio, [evidencePast, evidenceA, evidenceB, nameA, nameB]);
+      hidden(await listDelegationWorkspace(db, member, time), ["品牌丙委托名称合成", evidencePast]);
 
       await assert.rejects(
         () => queryWithParameters(db, `INSERT INTO delegation_action (id, delegation_id, status, created_at)
@@ -256,19 +275,16 @@ for (const kind of ["sqlite", "postgresql"]) {
         await queryWithParameters(db, `INSERT INTO agency_membership (id, organization_id, user_id, active, created_at)
           VALUES (?, ?, ?, 1, ?)`, [randomUUID(), randomUUID(), member, time]);
       }
+      const expanded = watch(db);
+      await listDelegationWorkspace(expanded.connection, member, time);
+      assert.equal(expanded.sqls.length, watched.sqls.length);
+      assert.ok(expanded.sqls.every((sql) => sql.includes("LIMIT")));
       if (db.kind === "postgresql") {
         await db.query("ANALYZE agency_membership");
         await db.query("ANALYZE brand_delegation");
         await db.query("ANALYZE delegation_action");
       }
-      const accessQuery = delegationAccessQuery(member);
-      const planFor = async (sql, values) => db.kind === "postgresql"
-        ? db.transaction(async (tx) => {
-          await tx.query("SET LOCAL enable_seqscan = off");
-          return JSON.stringify(await queryWithParameters(tx, `EXPLAIN (COSTS OFF) ${sql}`, values));
-        })
-        : JSON.stringify(await queryWithParameters(db, `EXPLAIN QUERY PLAN ${sql}`, values));
-      const accessPlan = await planFor(accessQuery.sql, accessQuery.values);
+      const accessPlan = await queryPlan(db, delegationAccessQuery(member, time));
       assert.match(accessPlan, /agency_membership_user_idx/);
       assert.match(accessPlan, /brand_delegation_org_idx/);
       const defined = JSON.stringify(await structure(db));
@@ -312,6 +328,9 @@ for (const kind of ["sqlite", "postgresql"]) {
         `INSERT INTO brand_group (brand_id, group_id, created_at) VALUES (?, ?, ?)`,
         [brandB, clientGroup, time],
       );
+      await new TeamAccessDao(db).insertGrant({
+        id: randomUUID(), brandId: brandB, userId: clientOwnerB, role: "owner", expiresAt: null, createdAt: time,
+      });
 
       // Cannot externally delegate a brand to its own group.
       const ownGroupAttempt = await registerBrandDelegation(db, clientOwner, {
@@ -323,16 +342,29 @@ for (const kind of ["sqlite", "postgresql"]) {
       }, time);
       assert.equal(ownGroupAttempt.error, "INVALID_INPUT");
 
-      // Delegate brandA to agencyGroup with read + download only (no write).
-      const created = await registerBrandDelegation(db, clientOwner, {
+      const input = {
         brandId: brandA,
         organizationId: agencyGroup,
         expiresAt: later,
         scope: evidenceA,
         actions: ["read", "download"],
+      };
+      const { grant } = await grantBrandMember(db, clientOwner, {
+        brandId: brandA, userId: clientOwnerB, role: "member",
       }, time);
+      assert.equal((await registerBrandDelegation(db, clientOwnerB, input, time)).error, "NOT_FOUND");
+      assert.equal((await promoteBrandMember(db, clientOwner, grant.id, time)).grant.role, "owner");
+      const promotedWorkspace = await listDelegationWorkspace(db, clientOwnerB, time, brandA);
+      assert.deepEqual(promotedWorkspace.brands, [{ id: brandA, name: nameA }, { id: brandB, name: nameB }]);
+
+      // A promoted owner delegates brandA with read + download only (no write).
+      const created = await registerBrandDelegation(db, clientOwnerB, input, time);
       assert.equal(created.delegation.active, 1);
       assert.equal(created.delegation.allowedActions, "read,download");
+      for (const owner of [clientOwner, clientOwnerB]) {
+        const ownerWorkspace = await listDelegationWorkspace(db, owner, time);
+        assert.equal(ownerWorkspace.managed[0].id, created.delegation.id);
+      }
 
       // Delegated group member can read and download brandA, cannot write or own, and cannot see brandB.
       const viewerA = await authorizeBrandViewer(db, agencyUser, brandA, time);
@@ -366,26 +398,69 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(await authorizeBrandViewer(db, otherUser, brandA, time), null);
       assert.equal(await authorizeBrandViewer(db, otherUser, brandB, time), null);
 
-      // Workspace shows portfolio link & allowed actions for agencyUser without exposing brandName.
       const agencyWorkspace = await listDelegationWorkspace(db, agencyUser, time);
       assert.deepEqual(agencyWorkspace.portfolioActions[created.delegation.id], ["read", "download"]);
-      hidden(agencyWorkspace, [nameA, nameB, factA]);
+      assert.equal(agencyWorkspace.portfolio[0].brandName, nameA);
+      assert.deepEqual(agencyWorkspace.brands, []);
+      assert.deepEqual(agencyWorkspace.managed, []);
+      hidden(agencyWorkspace, [nameB, factA]);
+      assert.equal((await registerBrandDelegation(db, agencyUser, input, time)).error, "NOT_FOUND");
+      assert.equal((await expireBrandDelegation(db, agencyUser, created.delegation.id, time)).error, "NOT_FOUND");
+
+      await queryWithParameters(db, "UPDATE brand SET status = 'archived' WHERE id = ?", [brandA]);
+      const archived = await listDelegationWorkspace(db, agencyUser, time);
+      assert.equal(archived.portfolio[0].summary, "blocked");
+      hidden(archived, [nameA, evidenceA]);
+      await queryWithParameters(db, "UPDATE brand SET status = 'active' WHERE id = ?", [brandA]);
+
+      // Use the existing grant, brand, and delegation indexes for the batched owner lists.
+      for (const query of [manageableBrandsQuery(clientOwnerB, time, brandA), managedDelegationQuery(clientOwnerB, time)]) {
+        const plan = await queryPlan(db, query);
+        assert.match(plan, /brand_member_grant_(user_idx|pair_uidx)/);
+      }
 
       // Check delegatedBrandQuery index usage on both SQLite and PostgreSQL.
       if (db.kind === "postgresql") {
         await db.query("ANALYZE brand_delegation");
       }
       const lookupQuery = delegatedBrandQuery(agencyUser, brandA, time);
-      const lookupPlan = db.kind === "postgresql"
-        ? JSON.stringify(await db.transaction(async (tx) => {
-          await tx.query("SET LOCAL enable_seqscan = off");
-          return queryWithParameters(tx, `EXPLAIN (COSTS OFF) ${lookupQuery.sql}`, lookupQuery.values);
-        }))
-        : JSON.stringify(await queryWithParameters(db, `EXPLAIN QUERY PLAN ${lookupQuery.sql}`, lookupQuery.values));
+      const lookupPlan = await queryPlan(db, lookupQuery);
       assert.match(lookupPlan, /brand_delegation_brand_idx|brand_delegation_pair_uidx/);
 
+      if (kind === "postgresql") {
+        const grantWrite = Promise.withResolvers();
+        const releaseGrant = Promise.withResolvers();
+        const grantLock = Promise.withResolvers();
+        const demotion = db.transaction(async (tx) => {
+          await queryWithParameters(tx, "UPDATE brand_member_grant SET role = 'member' WHERE id = ?", [grant.id]);
+          grantWrite.resolve();
+          await releaseGrant.promise;
+        });
+        const observedDb = {
+          transaction: (run) => db.transaction((tx) => run({
+            kind: tx.kind,
+            query(sql, values) {
+              if (sql.includes("FROM brand_member_grant") && sql.endsWith("FOR SHARE")) grantLock.resolve();
+              return tx.query(sql, values);
+            },
+          })),
+        };
+        await Promise.race([grantWrite.promise, demotion]);
+        const concurrentExpiry = expireBrandDelegation(observedDb, clientOwnerB, created.delegation.id, time);
+        try {
+          const reachedLock = await Promise.race([grantLock.promise.then(() => true), concurrentExpiry.then(() => false)]);
+          assert.equal(reachedLock, true);
+        } finally {
+          releaseGrant.resolve();
+          await demotion;
+        }
+        assert.deepEqual(await concurrentExpiry, { error: "NOT_FOUND" });
+        assert.equal((await listDelegationWorkspace(db, agencyUser, time)).portfolio[0].summary, "visible");
+        assert.equal((await promoteBrandMember(db, clientOwner, grant.id, time)).grant.role, "owner");
+      }
+
       // Revoking delegation immediately blocks brand access, downloads, and queued actions.
-      const revoked = await expireBrandDelegation(db, clientOwner, created.delegation.id, time);
+      const revoked = await expireBrandDelegation(db, clientOwnerB, created.delegation.id, time);
       assert.equal(revoked.delegation.active, 0);
       assert.equal(await authorizeBrandViewer(db, agencyUser, brandA, time), null);
       assert.equal(await authorizeBrandActor(db, agencyUser, brandA, "read", time), null);
@@ -394,6 +469,12 @@ for (const kind of ["sqlite", "postgresql"]) {
       const stopped = await executeDelegationAction(db, agencyUser, created.action.id, time);
       assert.equal(stopped.action.status, "stopped");
       assert.equal(stopped.reason, "grant");
+      assert.equal((await revokeBrandGrant(db, clientOwner, grant.id, time)).grant.active, 0);
+      assert.equal((await registerBrandDelegation(db, clientOwnerB, input, time)).error, "NOT_FOUND");
+      assert.equal((await expireBrandDelegation(db, clientOwnerB, created.delegation.id, time)).error, "NOT_FOUND");
+      const formerOwner = await listDelegationWorkspace(db, clientOwnerB, time, brandA);
+      assert.deepEqual(formerOwner.brands, [{ id: brandB, name: nameB }]);
+      assert.deepEqual(formerOwner.managed, []);
 
       // Re-granting write-enabled delegation to a shared team group allows write, and deactivating membership blocks it.
       const sharedAgencyGroup = randomUUID();

@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
+import { brandIdSchema } from "../brands/contracts";
 import { TeamAccessDao } from "../team-access/dao";
 import { listDelegationWorkspace } from "./commands.ts";
 import { DelegationsPanel } from "./delegations-panel";
@@ -15,15 +16,22 @@ export async function generateMetadata() {
   return { title: t("title"), robots: { index: false, follow: false } };
 }
 
-export default async function DelegationsPage() {
+export default async function DelegationsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { user } = await requireSession();
   const locale = await getLocale();
   const t = await getTranslator("delegations");
   const now = new Date().toISOString();
+  const rawBrandId = (await searchParams).brandId;
+  const parsedBrandId = brandIdSchema.safeParse(typeof rawBrandId === "string" ? rawBrandId.trim() : rawBrandId);
+  const requestedBrandId = parsedBrandId.success ? parsedBrandId.data : undefined;
   let workspace = null;
   let groups: { id: string; name: string; kind: "personal" | "team" }[] = [];
   try {
-    workspace = await listDelegationWorkspace(getConnection(), user.id, now);
+    workspace = await listDelegationWorkspace(getConnection(), user.id, now, requestedBrandId);
     const rawGroups = await new TeamAccessDao(getConnection()).userGroups(user.id);
     groups = rawGroups.map((group) => ({ id: group.id, name: group.name, kind: group.kind }));
   } catch {
@@ -33,6 +41,9 @@ export default async function DelegationsPage() {
   const hasManaged = Boolean(workspace?.managed.length);
   const hasPortfolio = Boolean(workspace?.portfolio.length);
   const canExpire = workspace?.managed.some(({ active }) => active === 1);
+  const selectedBrandId = workspace?.brands.find(({ id }) => id === requestedBrandId)?.id;
+  const settingsHref = selectedBrandId ? `/dashboard/settings?brandId=${encodeURIComponent(selectedBrandId)}` : "/dashboard/settings";
+  const initialBrandId = rawBrandId === undefined ? undefined : selectedBrandId ?? "";
 
   return (
     <div className="min-w-0 space-y-6">
@@ -71,11 +82,12 @@ export default async function DelegationsPage() {
             </>
           )}
           <Button asChild variant="outline" className={actionClass}>
-            <Link href="/dashboard/settings" prefetch={false}>{t("backSettings")}</Link>
+            <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
           </Button>
         </div>
       </header>
-      {workspace && <DelegationsPanel workspace={workspace} groups={groups} now={now} messages={getMessages(locale).delegations} />}
+      {workspace && <DelegationsPanel workspace={workspace} groups={groups} now={now}
+        initialBrandId={initialBrandId} messages={getMessages(locale).delegations} />}
     </div>
   );
 }

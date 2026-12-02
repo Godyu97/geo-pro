@@ -363,7 +363,7 @@ ${externalConnectionLabels}`));
 
 const delegationsPage = path.join(fixture, "src/features/commercial/delegations-page.tsx");
 const delegationsSource = await readFile(delegationsPage, "utf8");
-const delegationsRead = "    workspace = await listDelegationWorkspace(getConnection(), user.id, now);";
+const delegationsRead = "    workspace = await listDelegationWorkspace(getConnection(), user.id, now, requestedBrandId);";
 assert.ok(delegationsSource.includes(delegationsRead));
 await writeFile(delegationsPage, delegationsSource.replace(delegationsRead, `${delegationsRead}
     const probe = (await (await import("next/headers")).cookies()).get("geo-delegations-read")?.value;

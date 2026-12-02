@@ -3930,6 +3930,7 @@
     "emptyManaged": "There is no delegation you own.",
     "managedTitle": "Delegations you manage",
     "noBrands": "There is no brand available for a delegation.",
+    "chooseBrand": "Choose a brand",
     "summary": "Portfolio",
     "summaryVisible": "Visible",
     "summaryBlocked": "Blocked",

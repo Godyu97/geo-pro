@@ -3930,6 +3930,7 @@
     "emptyManaged": "当前没有由你负责的委托。",
     "managedTitle": "你管理的委托",
     "noBrands": "当前没有可登记委托的品牌。",
+    "chooseBrand": "请选择品牌",
     "summary": "组合看板",
     "summaryVisible": "可查看",
     "summaryBlocked": "已阻塞",

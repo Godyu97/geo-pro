@@ -63,10 +63,11 @@ function actionLabel(scope: DelegationActionScope, t: Translator) {
   return t("actionRead");
 }
 
-export function DelegationsPanel({ workspace, groups = [], now, messages }: {
+export function DelegationsPanel({ workspace, groups = [], now, initialBrandId, messages }: {
   workspace: DelegationWorkspace;
   groups?: { id: string; name: string; kind: "personal" | "team" }[];
   now: string;
+  initialBrandId?: string;
   messages: Copy;
 }) {
   const { locale } = useLocale();
@@ -87,7 +88,7 @@ export function DelegationsPanel({ workspace, groups = [], now, messages }: {
         </section>
       )}
       {workspace.brands.length === 0 ? <p className={emptyClass}>{t("noBrands")}</p> : (
-        <DelegationForm brands={workspace.brands} t={t} />
+        <DelegationForm key={initialBrandId} brands={workspace.brands} initialBrandId={initialBrandId} t={t} />
       )}
       <MembershipForm t={t} />
       <section className="space-y-3" aria-labelledby="delegation-portfolio-heading">
@@ -96,7 +97,9 @@ export function DelegationsPanel({ workspace, groups = [], now, messages }: {
           const scopes = workspace.portfolioActions[row.delegationId] ?? ["read"];
           return (
             <article key={row.delegationId} aria-labelledby={`delegation-portfolio-${row.delegationId}`} className={surfaceClass}>
-              <h3 id={`delegation-portfolio-${row.delegationId}`} className="text-sm font-medium [overflow-wrap:anywhere]">{row.brandId}</h3>
+              <h3 id={`delegation-portfolio-${row.delegationId}`} className="text-sm font-medium [overflow-wrap:anywhere]">
+                {row.summary === "visible" ? row.brandName ?? row.brandId : row.brandId}
+              </h3>
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant={row.summary === "visible" ? "secondary" : "outline"}>{t(row.summary === "visible" ? "summaryVisible" : "summaryBlocked")}</Badge>
                 {row.summary === "visible" && scopes.map((scope) => (
@@ -199,7 +202,11 @@ function MembershipForm({ t }: { t: Translator }) {
   );
 }
 
-function DelegationForm({ brands, t }: { brands: { id: string; name: string }[]; t: Translator }) {
+function DelegationForm({ brands, initialBrandId, t }: {
+  brands: { id: string; name: string }[];
+  initialBrandId?: string;
+  t: Translator;
+}) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -229,7 +236,8 @@ function DelegationForm({ brands, t }: { brands: { id: string; name: string }[];
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath("/dashboard/settings/delegations", "session-required"));
+          const path = "/dashboard/settings/delegations";
+          window.location.replace(loginPath(initialBrandId ? `${path}?brandId=${encodeURIComponent(initialBrandId)}` : path, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));
@@ -250,7 +258,8 @@ function DelegationForm({ brands, t }: { brands: { id: string; name: string }[];
       <h2 id="delegation-registration-form" className="text-lg font-semibold">{t("delegationTitle")}</h2>
       <label className="block space-y-1 text-sm" htmlFor="delegation-brand">
         <span>{t("brand")}</span>
-        <select id="delegation-brand" name="brandId" required className={fieldClass}>
+        <select id="delegation-brand" name="brandId" required defaultValue={initialBrandId} className={fieldClass}>
+          {initialBrandId === "" && <option value="" disabled>{t("chooseBrand")}</option>}
           {brands.map((brand) => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
         </select>
       </label>

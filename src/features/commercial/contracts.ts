@@ -89,7 +89,7 @@ export type ManagedDelegationView = {
 
 export type DelegationWorkspace = {
   memberships: { organizationId: string }[];
-  portfolio: PortfolioRowView[];
+  portfolio: (PortfolioRowView & { brandName?: string })[];
   portfolioActions: Record<string, DelegationActionScope[]>;
   actions: DelegationActionView[];
   managed: ManagedDelegationView[];

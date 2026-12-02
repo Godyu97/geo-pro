@@ -41,14 +41,15 @@ async function activate(page: Page, control: Locator) {
   await page.keyboard.press("Enter");
 }
 
-async function visit(page: Page, locale: Locale, width: number, viaSettings = false) {
+async function visit(page: Page, locale: Locale, width: number, viaSettings = false, brandId?: string) {
+  const query = brandId ? `?brandId=${brandId}` : "";
   await page.context().addCookies([{ name: "geo-locale", value: locale, url: origin }]);
   await page.setViewportSize({ width, height: 800 });
-  await page.goto(viaSettings ? "/dashboard/settings" : path);
+  await page.goto(`${viaSettings ? "/dashboard/settings" : path}${query}`);
   if (viaSettings) {
     await activate(page, page.getByRole("link", { name: messages[locale].settings.openDelegations, exact: true }));
   }
-  await expect(page).toHaveURL(origin + path);
+  await expect(page).toHaveURL(origin + path + query);
   await expect(page.locator("html")).toHaveAttribute("lang", locale);
   await expect(page.locator('[data-workspace-section="settings"]')).toBeVisible();
   const main = page.getByRole("main");
@@ -113,7 +114,10 @@ test("brand owners register and end scoped access, and agency members can see th
     for (const locale of locales) {
       const copy = messages[locale].delegations;
       for (const width of widths) {
-        await visit(page, locale, width, width === 375);
+        await visit(page, locale, width, width === 375, brandId);
+        await expect(main.getByRole("combobox", { name: copy.brand, exact: true })).toHaveValue(brandId);
+        await expect(main.getByRole("link", { name: copy.backSettings, exact: true }))
+          .toHaveAttribute("href", `/dashboard/settings?brandId=${brandId}`);
         await expect(main.getByText(copy.emptyManaged, { exact: true })).toBeVisible();
         await checkLayout(page, copy.startRegistration, width, `empty-owner-${locale}`);
         await visit(agencyPage, locale, width);
@@ -173,7 +177,7 @@ test("brand owners register and end scoped access, and agency members can see th
     const brandPath = `${api}/portfolio?brandId=${brandId}`;
     const ownerCard = main.getByRole("article", { name: brandName, exact: true });
     const ownerHeading = ownerCard.getByRole("heading", { name: brandName, exact: true });
-    const portfolio = agencyPage.getByRole("article", { name: brandId, exact: true });
+    const portfolio = agencyPage.getByRole("article", { name: brandName, exact: true });
 
     for (const locale of locales) {
       const copy = messages[locale].delegations;
@@ -186,7 +190,7 @@ test("brand owners register and end scoped access, and agency members can see th
         await visit(agencyPage, locale, width);
         await expect(portfolio.getByText(copy.summaryVisible, { exact: true })).toBeVisible();
         await expect(portfolio.getByText(evidenceId, { exact: true })).toBeVisible();
-        await expect(portfolio).not.toContainText(brandName);
+        await expect(portfolio.getByRole("heading", { level: 3 })).toHaveText(brandName);
         await checkLayout(agencyPage, copy.viewPortfolio, width, `active-agency-${locale}`);
       }
     }
@@ -252,9 +256,12 @@ test("brand owners register and end scoped access, and agency members can see th
         await expect(ownerCard.getByText(copy.statusEnded, { exact: true })).toBeVisible();
         await checkLayout(page, copy.reviewHistory, width, `ended-owner-${locale}`);
         await visit(agencyPage, locale, width);
-        await expect(portfolio.getByText(copy.summaryBlocked, { exact: true })).toBeVisible();
-        await expect(portfolio).not.toContainText(evidenceId);
-        await expect(portfolio.getByRole("button", { name: copy.execute, exact: true })).toBeDisabled();
+        const blocked = agencyPage.getByRole("article", { name: brandId, exact: true });
+        await expect(blocked.getByText(copy.summaryBlocked, { exact: true })).toBeVisible();
+        await expect(blocked).not.toContainText(evidenceId);
+        await expect(portfolio).toHaveCount(0);
+        await expect(blocked.getByRole("link", { name: copy.openBrand, exact: true })).toHaveCount(0);
+        await expect(blocked.getByRole("button", { name: copy.execute, exact: true })).toBeDisabled();
         await checkLayout(agencyPage, copy.viewPortfolio, width, `blocked-agency-${locale}`);
       }
 
@@ -351,6 +358,10 @@ test("delegated group member opens client brand with scoped actions and loses ac
     const hiddenBrandName = `HiddenOther-${randomUUID().slice(0, 8)}`;
     const brandA = await createBrand(context, owner.userId, clientBrandName);
     const brandB = await createBrand(secondOwner, ownerB.userId, hiddenBrandName);
+    await visit(page, "zh-CN", 1440, false, brandB);
+    await expect(page.getByRole("combobox", { name: zh.brand, exact: true })).toHaveValue("");
+    await expect(page.locator("#delegation-brand option:checked")).toHaveText(zh.chooseBrand);
+    await expect(page.getByRole("main")).not.toContainText(hiddenBrandName);
 
     const [agencyGroup] = await sql`
       select g.id from team_group g
@@ -398,7 +409,7 @@ test("delegated group member opens client brand with scoped actions and loses ac
     // Agency member visits /dashboard/settings/delegations, sees openBrand link, enters /dashboard/brands/[brandA].
     const agencyPage = await agency.newPage();
     await visit(agencyPage, "zh-CN", 1440);
-    const portfolio = agencyPage.getByRole("article", { name: brandA, exact: true });
+    const portfolio = agencyPage.getByRole("article", { name: clientBrandName, exact: true });
     await expect(portfolio.getByText(zh.actionDownload, { exact: true })).toBeVisible();
     await portfolio.getByRole("link", { name: zh.openBrand, exact: true }).click();
     await expect(agencyPage).toHaveURL(`${origin}/dashboard/brands/${brandA}`);

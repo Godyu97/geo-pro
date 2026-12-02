@@ -274,12 +274,17 @@ export class TeamAccessDao {
     return queryWithParameters(this.db, sql, values);
   }
 
-  async lockBrandActor(actorId: string, brandId: string) {
+  async lockBrandGrant(actorId: string, brandId: string) {
     // SQLite write transactions already start with BEGIN IMMEDIATE.
     if (this.db.kind !== "postgresql") return;
     await this.query("SELECT id FROM brand WHERE id = ? FOR SHARE", [brandId]);
     // Team revocation closes the brand grant before deactivating group membership.
     await this.query("SELECT id FROM brand_member_grant WHERE user_id = ? AND brand_id = ? FOR SHARE", [actorId, brandId]);
+  }
+
+  async lockBrandActor(actorId: string, brandId: string) {
+    if (this.db.kind !== "postgresql") return;
+    await this.lockBrandGrant(actorId, brandId);
     await this.query("SELECT id FROM brand_delegation WHERE brand_id = ? FOR SHARE", [brandId]);
   }
 

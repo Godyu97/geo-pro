@@ -139,7 +139,7 @@ export default async function AccountSettingsPage({
           </section>
           <section id="delegations" aria-labelledby="delegations-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="delegations-heading" className="font-medium">{t("delegations")}</h2>
-            <Link href="/dashboard/settings/delegations" prefetch={false} className="text-sm underline underline-offset-4">{t("openDelegations")}</Link>
+            <Link href={withBrandQuery("/dashboard/settings/delegations", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openDelegations")}</Link>
           </section>
           <section id="service-orders" aria-labelledby="service-orders-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="service-orders-heading" className="font-medium">{t("serviceOrders")}</h2>

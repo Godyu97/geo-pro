@@ -2,6 +2,8 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
+import { authorizeBrandOwner } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import { agencyAccess, portfolioRow } from "./delegation.ts";
 import {
   normalizeDelegationActions,
@@ -48,11 +50,9 @@ function projectDelegation(delegation: DelegationAccess["delegations"][number], 
   return { decision, row };
 }
 
-function portfolioFrom(access: DelegationAccess, now: string): PortfolioRowView[] {
-  return access.delegations.map((delegation) => {
-    const { row } = projectDelegation(delegation, now, false);
-    return { delegationId: delegation.id, brandId: row.brandId, summary: row.summary, evidenceIds: row.evidenceIds };
-  });
+function portfolioEntry(delegation: DelegationAccess["delegations"][number], now: string): PortfolioRowView {
+  const { row } = projectDelegation(delegation, now, false);
+  return { delegationId: delegation.id, brandId: row.brandId, summary: row.summary, evidenceIds: row.evidenceIds };
 }
 
 function actionsFrom(access: DelegationAccess): DelegationActionView[] {
@@ -64,18 +64,24 @@ function actionsFrom(access: DelegationAccess): DelegationActionView[] {
   })));
 }
 
-export async function listDelegationWorkspace(db: QueryConnection, userId: string, now = clock()): Promise<DelegationWorkspace> {
+export async function listDelegationWorkspace(
+  db: QueryConnection, userId: string, now = clock(), requestedBrandId?: string,
+): Promise<DelegationWorkspace> {
   const dao = new DelegationDao(db);
-  const access = await dao.accessForUser(userId);
-  const managed = await dao.managedForOwner(userId);
-  const brands = await dao.ownedBrands(userId);
+  const access = await dao.accessForUser(userId, now);
+  const managed = await dao.managedForOwner(userId, now);
+  const brands = await dao.manageableBrands(userId, now, requestedBrandId);
   const portfolioActions: Record<string, DelegationActionScope[]> = {};
   for (const delegation of access.delegations) {
     portfolioActions[delegation.id] = parseDelegationActions(delegation.allowedActions);
   }
   return {
     memberships: access.memberships,
-    portfolio: portfolioFrom(access, now),
+    portfolio: access.delegations.map((delegation) => {
+      const row = portfolioEntry(delegation, now);
+      if (row.summary === "visible" && delegation.brandName) return { ...row, brandName: delegation.brandName };
+      return row;
+    }),
     portfolioActions,
     actions: actionsFrom(access),
     managed: managed.map((row): ManagedDelegationView => ({
@@ -91,8 +97,8 @@ export async function listDelegationWorkspace(db: QueryConnection, userId: strin
 }
 
 export async function portfolioForUser(db: QueryConnection, userId: string, now = clock()) {
-  const access = await new DelegationDao(db).accessForUser(userId);
-  return { rows: portfolioFrom(access, now) };
+  const access = await new DelegationDao(db).accessForUser(userId, now);
+  return { rows: access.delegations.map((delegation) => portfolioEntry(delegation, now)) };
 }
 
 export async function readDelegatedBrand(db: QueryConnection, userId: string, brandId: string, now = clock()): Promise<
@@ -100,7 +106,7 @@ export async function readDelegatedBrand(db: QueryConnection, userId: string, br
   | { error: "FORBIDDEN"; reason: "grant" | "membership" }
   | { brandId: string; summary: "blocked" | "visible"; evidenceIds: string[]; reason: "ok" }
 > {
-  const access = await new DelegationDao(db).accessForUser(userId);
+  const access = await new DelegationDao(db).accessForUser(userId, now);
   const matches = access.delegations.filter((delegation) => delegation.brandId === brandId);
   if (!matches.length) return { error: "NOT_FOUND" as const };
   const open = matches.find((delegation) => grantOpen(delegation, now));
@@ -143,7 +149,7 @@ export async function registerBrandDelegation(
   db: DatabaseConnection,
   actorId: string,
   input: RegisterDelegationInput,
-  now = clock(),
+  now?: string,
 ): Promise<
   | { error: "INVALID_INPUT" | "NOT_FOUND" | "CONFLICT" }
   | {
@@ -158,13 +164,19 @@ export async function registerBrandDelegation(
     action: { id: string; status: "queued" };
   }
 > {
-  if (input.expiresAt <= now) return { error: "INVALID_INPUT" as const };
+  if (input.expiresAt <= (now ?? clock())) return { error: "INVALID_INPUT" as const };
   const allowedActions = normalizeDelegationActions(input.actions);
   try {
     return await db.transaction(async (tx) => {
       const dao = new DelegationDao(tx);
+      await new TeamAccessDao(tx).lockBrandGrant(actorId, input.brandId);
+      const writeTime = now ?? clock();
+      if (input.expiresAt <= writeTime) return { error: "INVALID_INPUT" as const };
+      if (!await authorizeBrandOwner(tx, actorId, input.brandId, undefined, writeTime)) {
+        return { error: "NOT_FOUND" as const };
+      }
       const brand = await dao.brandGate(input.brandId);
-      if (!brand || brand.ownerId !== actorId || brand.status !== "active" || brand.frozenAt) {
+      if (!brand || brand.status !== "active" || brand.frozenAt) {
         return { error: "NOT_FOUND" as const };
       }
       if (brand.groupId && brand.groupId === input.organizationId) {
@@ -180,9 +192,9 @@ export async function registerBrandDelegation(
         expiresAt: input.expiresAt,
         scope: input.scope,
         allowedActions,
-        createdAt: now,
+        createdAt: writeTime,
       });
-      await dao.insertAction({ id: actionId, delegationId: id, createdAt: now });
+      await dao.insertAction({ id: actionId, delegationId: id, createdAt: writeTime });
       return {
         delegation: {
           id,
@@ -201,15 +213,20 @@ export async function registerBrandDelegation(
   }
 }
 
-export async function expireBrandDelegation(db: DatabaseConnection, actorId: string, delegationId: string, now = clock()): Promise<
+export async function expireBrandDelegation(db: DatabaseConnection, actorId: string, delegationId: string, now?: string): Promise<
   | { error: "NOT_FOUND" }
   | { delegation: { id: string; brandId: string; organizationId: string; active: 0; expiresAt: string } }
 > {
   return db.transaction(async (tx) => {
     const dao = new DelegationDao(tx);
-    const current = await dao.delegationForOwner(delegationId);
-    if (!current || current.ownerId !== actorId) return { error: "NOT_FOUND" as const };
-    await dao.expire(current.id, now);
+    const current = await dao.delegationById(delegationId);
+    if (!current) return { error: "NOT_FOUND" as const };
+    await new TeamAccessDao(tx).lockBrandGrant(actorId, current.brandId);
+    const writeTime = now ?? clock();
+    if (!await authorizeBrandOwner(tx, actorId, current.brandId, undefined, writeTime)) {
+      return { error: "NOT_FOUND" as const };
+    }
+    await dao.expire(current.id, writeTime);
     await dao.stopQueued(current.id);
     return {
       delegation: {
@@ -230,7 +247,7 @@ export async function executeDelegationAction(db: DatabaseConnection, actorId: s
 > {
   return db.transaction(async (tx) => {
     const dao = new DelegationDao(tx);
-    const access = await dao.accessForUser(actorId);
+    const access = await dao.accessForUser(actorId, now);
     const delegation = access.delegations.find((item) => item.actions.some((action) => action.id === actionId));
     const action = delegation?.actions.find((item) => item.id === actionId);
     if (!delegation || !action) return { error: "NOT_FOUND" as const };
