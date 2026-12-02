@@ -21,6 +21,8 @@ import { presentSnapshotCost } from "./cost-copy";
 import { listBrandDecisions, listReports, snapshotViews, type ReportDecisionView, type SnapshotCostView, type SnapshotExclusion, type SnapshotSourceView, type SnapshotView } from "./commands";
 import { reportDecisionActions, type ReportDecisionAction } from "./contracts";
 import { conclusionSentence, executionSentence, visitSentences } from "./reading";
+import { ComparisonSummaryDetail, SnapshotLimitationsBlock, SnapshotScopeMeta } from "./comparison-summary-section";
+import { PrintButton } from "./print-button";
 import { ReportEntryPanel, type ReportPublicationOption } from "./report-entry-panel";
 import { readSavedWindows, readTodoProgress } from "./window-observations";
 import { m0StageGate } from "./m0-stage-gate";
@@ -182,11 +184,16 @@ function SnapshotMetrics({ view, locale, t }: {
 }) {
   if (view?.comparisons) {
     const comparisons = view.comparisons;
+    const summaryByMetric = new Map(view.summary?.comparisons?.map((block) => [block.metric, block]) ?? []);
+    const percent = new Intl.NumberFormat(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 });
     const points = new Intl.NumberFormat(locale, { signDisplay: "exceptZero", minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const formatRate = (value: number | null) => (value === null ? "N/A" : percent.format(value));
+    const formatDelta = (value: number | null) => (value === null ? "N/A" : `${points.format(value)}pp`);
     return (
       <dl className="space-y-2 break-words">
         {snapshotMetrics.map((metric) => {
           const { common_query_count, delta_pp } = comparisons[metric];
+          const detail = summaryByMetric.get(metric);
           const label = t(snapshotMetricLabels[metric]);
           return (
             <div key={metric} role="group" aria-label={label} className="min-w-0">
@@ -198,6 +205,22 @@ function SnapshotMetrics({ view, locale, t }: {
                   })}
                 </dd>
               </div>
+              {detail ? (
+                <div className="space-y-0.5 text-xs leading-5 text-muted-foreground tabular-nums print:text-neutral-700">
+                  <p>{t("comparisonCounts", {
+                    common: detail.commonQueryCount,
+                    frozen: detail.frozenQueryCount,
+                    before: detail.beforeSampleCount,
+                    after: detail.afterSampleCount,
+                  })}</p>
+                  <p>{t("comparisonValues", {
+                    before: formatRate(detail.before),
+                    after: formatRate(detail.after),
+                    delta: formatDelta(detail.deltaPp),
+                  })}</p>
+                  <p>{t(detail.reason ? "comparisonInsufficient" : "comparisonExploratory")}</p>
+                </div>
+              ) : null}
               <p className="break-words leading-6 text-muted-foreground">
                 {conclusionSentence(locale, view.conclusions[metric] ?? "missing")}
               </p>
@@ -298,7 +321,7 @@ function SnapshotDecision({
         </ol>
       )}
       {canSave ? (
-        <form action={saveReportDecisionAction} className="space-y-2">
+        <form action={saveReportDecisionAction} className="space-y-2 print:hidden">
           <input type="hidden" name="brandId" value={brandId} />
           <input type="hidden" name="snapshotId" value={snapshotId} />
           <fieldset className="min-w-0 space-y-2">
@@ -345,7 +368,7 @@ function ReportCanvas({
         <h1 className="break-words text-2xl font-semibold tracking-tight">{title}</h1>
         {summary}
         {primary}
-        <nav aria-label={relatedLabel} className="flex min-w-0 flex-wrap gap-2">
+        <nav aria-label={relatedLabel} className="flex min-w-0 flex-wrap gap-2 print:hidden">
           {related.map((item) => (
             <Link key={item.href} href={item.href} prefetch={false} className={relatedClass}>
               {item.label}
@@ -361,7 +384,7 @@ function ReportCanvas({
 export default async function ReportsListPage({
   searchParams,
 }: {
-  searchParams: Promise<{ brandId?: string; publicationId?: string; error?: string; notice?: string }>;
+  searchParams: Promise<{ brandId?: string; publicationId?: string; snapshotId?: string; error?: string; notice?: string }>;
 }) {
   const session = await requireSession();
   const t = await getTranslator("reports");
@@ -487,14 +510,93 @@ export default async function ReportsListPage({
     : next.kind === "history"
       ? "snapshotTaskHistory"
       : "snapshotTaskEmpty";
+  const requestedSnapshot = typeof params.snapshotId === "string" && params.snapshotId.trim()
+    ? result.snapshots.find((item) => item.id === params.snapshotId?.trim())
+    : undefined;
+
+  if (requestedSnapshot) {
+    const focusedView = views.get(requestedSnapshot.id);
+    const focusedSource = focusedView?.source ?? result.sources[requestedSnapshot.id];
+    const focusedSummary = focusedView?.summary;
+    return (
+      <ReportCanvas
+        title={t("summaryTitle")}
+        summary={(
+          <div className="max-w-2xl space-y-2">
+            <p className="break-words text-sm leading-7 text-muted-foreground print:text-neutral-700">
+              {t("summaryImmutableNotice")}
+            </p>
+            <p className="break-words text-sm leading-6 text-muted-foreground">
+              {t("snapshotLine", {
+                grade: requestedSnapshot.grade,
+                intent: requestedSnapshot.intent,
+                loop: requestedSnapshot.loopCompleted ? t("loopYes") : t("loopNo"),
+              })}
+              {" · "}
+              {t("snapshotStatus", { status: requestedSnapshot.status })}
+            </p>
+          </div>
+        )}
+        primary={(
+          <div className="flex flex-wrap gap-2 print:hidden">
+            <Button asChild variant="outline" className={actionClass}>
+              <Link href={reportsHref} prefetch={false}>{t("backAllReports")}</Link>
+            </Button>
+            <PrintButton label={t("printSummary")} />
+            {canDownload ? (
+              <>
+                <Button asChild className={actionClass}>
+                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=summary-md`}>{t("exportSummaryMd")}</a>
+                </Button>
+                <Button asChild variant="outline" className={actionClass}>
+                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=summary-html`}>{t("exportSummaryHtml")}</a>
+                </Button>
+                <Button asChild variant="outline" className={actionClass}>
+                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=json`}>{t("downloadJson")}</a>
+                </Button>
+                <Button asChild variant="outline" className={actionClass}>
+                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=html`}>{t("downloadHtml")}</a>
+                </Button>
+              </>
+            ) : null}
+          </div>
+        )}
+        relatedLabel={t("relatedEntries")}
+        related={relatedLinks(t, brandId, Boolean(requestedBrand))}
+      >
+        <article className="min-w-0 space-y-4 rounded-2xl border bg-card p-5 text-sm print:border-0 print:p-0">
+          <SnapshotSourceNote source={focusedSource} t={t} />
+          {focusedSummary ? (
+            <ComparisonSummaryDetail summary={focusedSummary} locale={locale} t={t} />
+          ) : (
+            <SnapshotReading id={requestedSnapshot.id} brandId={brandId} view={focusedView} locale={locale} t={t} />
+          )}
+          <SnapshotExclusions excluded={focusedView?.excluded ?? []} t={t} />
+          <SnapshotDecision
+            rows={decisionsBySnapshot.get(requestedSnapshot.id) ?? []}
+            canSave={false}
+            brandId={brandId}
+            snapshotId={requestedSnapshot.id}
+            t={t}
+          />
+        </article>
+      </ReportCanvas>
+    );
+  }
+
   const primary = next.snapshot
-    ? (canDownload ? (
-      <Button asChild className={actionClass}>
-        <a href={`/api/reports/snapshots/${next.snapshot.id}?format=json`}>{t("downloadCurrentJson")}</a>
-      </Button>
-    ) : null)
+    ? (
+      <div className="flex flex-wrap gap-2 print:hidden">
+        {canDownload ? (
+          <Button asChild className={actionClass}>
+            <a href={`/api/reports/snapshots/${next.snapshot.id}?format=json`}>{t("downloadCurrentJson")}</a>
+          </Button>
+        ) : null}
+        <PrintButton label={t("printView")} />
+      </div>
+    )
     : (
-      <Button asChild className={actionClass}>
+      <Button asChild className={`${actionClass} print:hidden`}>
         <Link href={observationsHref} prefetch={false}>{t("openObservations")}</Link>
       </Button>
     );
@@ -513,15 +615,17 @@ export default async function ReportsListPage({
       related={relatedLinks(t, brandId, Boolean(requestedBrand)).filter((item) => next.snapshot || item.href !== observationsHref)}
     >
       {canWrite ? (
-        <ReportEntryPanel
-          key={publicationId ?? brandId}
-          brandId={brandId}
-          publications={publications}
-          publicationId={publicationId}
-          error={actionError ? t(actionError) : null}
-          downgraded={params.notice === "diagnostic-downgrade"}
-          t={t}
-        />
+        <div className="print:hidden">
+          <ReportEntryPanel
+            key={publicationId ?? brandId}
+            brandId={brandId}
+            publications={publications}
+            publicationId={publicationId}
+            error={actionError ? t(actionError) : null}
+            downgraded={params.notice === "diagnostic-downgrade"}
+            t={t}
+          />
+        </div>
       ) : (
         <>
           {actionError ? <p role="alert" className="break-words text-sm leading-6">{t(actionError)}</p> : null}
@@ -529,7 +633,7 @@ export default async function ReportsListPage({
         </>
       )}
       {mockLane && canWrite && (
-        <div className="space-y-2">
+        <div className="space-y-2 print:hidden">
           <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("mockRetestNote")}</p>
           <ApplyMockRetestButton
             brandId={brandId}
@@ -541,7 +645,7 @@ export default async function ReportsListPage({
         </div>
       )}
 
-      <section className="space-y-3" aria-labelledby="retests-heading">
+      <section className="space-y-3 print:hidden" aria-labelledby="retests-heading">
         <h2 id="retests-heading" className="text-lg font-semibold">{t("retests")}</h2>
         {result.retests.length === 0 ? (
           <p className={emptyClass}>{t("empty")}</p>
@@ -565,7 +669,7 @@ export default async function ReportsListPage({
         )}
       </section>
 
-      <section className="space-y-3" aria-labelledby="todos-heading">
+      <section className="space-y-3 print:hidden" aria-labelledby="todos-heading">
         <h2 id="todos-heading" className="text-lg font-semibold">{t("todos")}</h2>
         {result.todos.length === 0 ? (
           <p className={emptyClass}>{t("todosEmpty")}</p>
@@ -595,8 +699,13 @@ export default async function ReportsListPage({
           <p className={emptyClass}>{t("snapshotsEmpty")}</p>
         ) : (
           <ul className="space-y-3">
-            {result.snapshots.map((item) => (
-              <li key={item.id} id={`report-snapshot-${item.id}`} className={`${itemClass} scroll-mt-20`}>
+            {result.snapshots.map((item) => {
+              const view = views.get(item.id);
+              const printHref = requestedBrand
+                ? `/dashboard/reports?brandId=${encodeURIComponent(requestedBrand)}&snapshotId=${encodeURIComponent(item.id)}`
+                : `/dashboard/reports?brandId=${encodeURIComponent(brandId)}&snapshotId=${encodeURIComponent(item.id)}`;
+              return (
+              <li key={item.id} id={`report-snapshot-${item.id}`} className={`${itemClass} scroll-mt-20 print:border-neutral-300`}>
                 <p className="break-words font-medium">
                   {t("snapshotLine", {
                     grade: item.grade,
@@ -608,45 +717,59 @@ export default async function ReportsListPage({
                   {t("snapshotStatus", { status: item.status })}
                   {item.predecessorId ? ` · ${t("snapshotPrevious", { id: item.predecessorId })}` : ""}
                 </p>
-                <SnapshotSourceNote source={views.get(item.id)?.source ?? result.sources[item.id]} t={t} />
-                <SnapshotReading id={item.id} brandId={brandId} view={views.get(item.id)} locale={locale} t={t} />
+                <SnapshotSourceNote source={view?.source ?? result.sources[item.id]} t={t} />
+                {view?.summary ? <SnapshotScopeMeta summary={view.summary} t={t} /> : null}
+                <SnapshotReading id={item.id} brandId={brandId} view={view} locale={locale} t={t} />
                 <SnapshotDecision
                   rows={decisionsBySnapshot.get(item.id) ?? []}
-                  canSave={Boolean(canWrite && views.get(item.id)?.comparisons)}
+                  canSave={Boolean(canWrite && view?.comparisons)}
                   brandId={brandId}
                   snapshotId={item.id}
                   t={t}
                 />
-                {canWrite && item.status === "created" && views.get(item.id)?.comparisons ? (
-                  <form action={reviseSavedSnapshotAction} className="mt-3">
+                {canWrite && item.status === "created" && view?.comparisons ? (
+                  <form action={reviseSavedSnapshotAction} className="mt-3 print:hidden">
                     <input type="hidden" name="brandId" value={brandId} />
                     <input type="hidden" name="snapshotId" value={item.id} />
                     <Button type="submit" variant="outline" className={actionClass}>{t("reviseSnapshot")}</Button>
                   </form>
                 ) : null}
                 <SnapshotCostLines
-                  view={views.get(item.id)?.cost}
+                  view={view?.cost}
                   locale={locale}
                   unavailable={t("costUnavailable")}
                   absent={t("costAbsent")}
                 />
-                {canDownload ? (
-                  <p className="mt-3 flex flex-wrap gap-3">
-                    <Link href={`/api/reports/snapshots/${item.id}?format=json`} prefetch={false} className="underline underline-offset-4">
-                      {t("downloadJson")}
-                    </Link>
-                    <Link href={`/api/reports/snapshots/${item.id}?format=html`} prefetch={false} className="underline underline-offset-4">
-                      {t("downloadHtml")}
-                    </Link>
-                  </p>
-                ) : null}
+                {view?.summary ? <SnapshotLimitationsBlock summary={view.summary} t={t} /> : null}
+                <p className="mt-3 flex flex-wrap gap-3 print:hidden">
+                  {canDownload ? (
+                    <>
+                      <Link href={`/api/reports/snapshots/${item.id}?format=json`} prefetch={false} className="underline underline-offset-4">
+                        {t("downloadJson")}
+                      </Link>
+                      <Link href={`/api/reports/snapshots/${item.id}?format=html`} prefetch={false} className="underline underline-offset-4">
+                        {t("downloadHtml")}
+                      </Link>
+                      <Link href={`/api/reports/snapshots/${item.id}?format=summary-md`} prefetch={false} className="underline underline-offset-4">
+                        {t("exportSummaryMd")}
+                      </Link>
+                      <Link href={`/api/reports/snapshots/${item.id}?format=summary-html`} prefetch={false} className="underline underline-offset-4">
+                        {t("exportSummaryHtml")}
+                      </Link>
+                    </>
+                  ) : null}
+                  <Link href={printHref} prefetch={false} className="underline underline-offset-4">
+                    {t("printView")}
+                  </Link>
+                </p>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </section>
       {mockLane && (
-        <section className="space-y-3 rounded-2xl border bg-card px-4 py-4" aria-labelledby="mock-gate-heading">
+        <section className="space-y-3 rounded-2xl border bg-card px-4 py-4 print:hidden" aria-labelledby="mock-gate-heading">
           <h2 id="mock-gate-heading" className="text-lg font-semibold">{t("mockGateTitle")}</h2>
           <p className="text-sm leading-6 text-muted-foreground">{t("mockGateNote")}</p>
           <p className="text-sm leading-6">{t("mockGateInputs")}</p>

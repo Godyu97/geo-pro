@@ -4,12 +4,19 @@ import { randomUUID } from "node:crypto";
 import { getAuthEnvironment } from "@/lib/auth/env";
 import { getSessionState } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
-import { isAllowedApiOrigin } from "@/lib/http/web-cors";
+import { allowsOptionalApiOrigin, isAllowedApiOrigin } from "@/lib/http/web-cors";
 import { readBoundedJson } from "@/lib/http/read-bounded-json";
-import { getTranslator } from "@/lib/i18n/server";
+import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { registerWhitelabelShare, revokeWhitelabelShare, viewWhitelabelShare } from "./share-commands.ts";
-import { shareErrors, shareRegistrationInput, type ShareError } from "./share-contracts.ts";
+import { attachmentDisposition, reportSnapshotFileResponse } from "../reports/download.ts";
+import { renderComparisonSummaryHtml, renderComparisonSummaryMarkdown } from "../reports/summary-export.ts";
+import {
+  exportWhitelabelShareSummary,
+  registerWhitelabelShare,
+  revokeWhitelabelShare,
+  viewWhitelabelShare,
+} from "./share-commands.ts";
+import { parseShareExportFormat, shareErrors, shareRegistrationInput, type ShareError } from "./share-contracts.ts";
 
 const privateHeaders = {
   "Cache-Control": "private, no-store",
@@ -95,6 +102,44 @@ export async function shareRevokeResponse(request: Request, id: string) {
   } catch {
     const traceId = randomUUID();
     console.error("share-revoke-unavailable", { traceId });
+    return failure("SERVICE_UNAVAILABLE", { traceId });
+  }
+}
+
+export async function shareExportResponse(request: Request, id: string) {
+  if (!allowsOptionalApiOrigin(request)) return failure("FORBIDDEN");
+  const session = await getSessionState();
+  if (session.status !== "authenticated") {
+    return failure(session.status === "anonymous" ? "SESSION_REQUIRED" : "SERVICE_UNAVAILABLE");
+  }
+  const share = shareId(id);
+  const url = new URL(request.url);
+  for (const key of url.searchParams.keys()) {
+    if (key !== "format") return failure("INVALID_INPUT");
+  }
+  const format = parseShareExportFormat(url.searchParams.get("format"));
+  if (!share || !format) return failure("INVALID_INPUT");
+  try {
+    const result = await exportWhitelabelShareSummary(getConnection(), session.session.user.id, share);
+    if ("error" in result) {
+      if (result.error === "NOT_FOUND") return reportSnapshotFileResponse(null, shareErrors.NOT_FOUND);
+      return failure(result.error);
+    }
+    const locale = await getLocale();
+    const isMarkdown = format === "md";
+    const body = isMarkdown
+      ? renderComparisonSummaryMarkdown(result.summaryInput, locale)
+      : renderComparisonSummaryHtml(result.summaryInput, locale);
+    const filename = `share-summary-${result.share.id}.${isMarkdown ? "md" : "html"}`;
+    return reportSnapshotFileResponse(body, 200, {
+      "Content-Type": isMarkdown ? "text/markdown; charset=utf-8" : "text/html; charset=utf-8",
+      "Content-Disposition": attachmentDisposition(filename),
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "X-Content-Type-Options": "nosniff",
+    });
+  } catch {
+    const traceId = randomUUID();
+    console.error("share-export-unavailable", { traceId });
     return failure("SERVICE_UNAVAILABLE", { traceId });
   }
 }

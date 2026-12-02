@@ -143,3 +143,11 @@ export const reportDecisionWriteSchema = z.strictObject({
   snapshotId: opaqueId,
   action: reportDecisionActionSchema,
 });
+
+export type SnapshotExportFormat = "json" | "html" | "summary-md" | "summary-html";
+
+export function parseSnapshotExportFormat(value: string | null): SnapshotExportFormat | null {
+  if (value === null || value === "") return "json";
+  if (value === "json" || value === "html" || value === "summary-md" || value === "summary-html") return value;
+  return null;
+}

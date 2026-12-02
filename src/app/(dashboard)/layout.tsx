@@ -90,9 +90,9 @@ export default async function DashboardLayout({
     <TooltipProvider>
       <SidebarProvider>
         <AppSidebar messages={messages.dashboard} modules={messages.modules} brandIntake={brandIntake} isPlatformAdmin={isPlatformAdmin} />
-        <SidebarInset className="min-w-0 bg-background">
+        <SidebarInset className="min-w-0 bg-background print:bg-white">
           <SessionMonitor userId={user.id} />
-          <header className="flex min-h-18 flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-3 sm:px-8">
+          <header className="flex min-h-18 flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-3 sm:px-8 print:hidden">
             <div className="flex min-w-0 flex-wrap items-center gap-3">
               <SidebarTrigger aria-label={t("toggleSidebar")} />
               <Separator orientation="vertical" className="h-5!" />
@@ -107,7 +107,7 @@ export default async function DashboardLayout({
           </header>
           <main
             id="main-content"
-            className="mx-auto w-full max-w-6xl p-5 sm:p-8 lg:p-10"
+            className="mx-auto w-full max-w-6xl p-5 sm:p-8 lg:p-10 print:max-w-none print:p-0"
           >
             {children}
           </main>

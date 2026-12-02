@@ -4,10 +4,12 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { readSnapshot, type SnapshotStorageOptions } from "../reports/commands.ts";
+import { readSnapshot, readSnapshotSummaryInput, type SnapshotStorageOptions } from "../reports/commands.ts";
 import { ReportDao } from "../reports/dao.ts";
+import type { SnapshotSummaryInput } from "../reports/summary-export.ts";
 import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
+import { authorizePlatformAdmin } from "../team-access/platform-role.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { whitelabelReport } from "./billing.ts";
 import {
@@ -294,4 +296,93 @@ export async function revokeWhitelabelShare(
 
 export async function sharesOwnedBy(db: QueryConnection, ownerId: string): Promise<ShareView[]> {
   return new ShareDao(db).sharesForOwner(ownerId);
+}
+
+export async function loadWhitelabelShareSummary(
+  db: DatabaseConnection,
+  actorId: string,
+  share: ShareRead,
+  options: SnapshotStorageOptions = {},
+): Promise<{ summaryInput: SnapshotSummaryInput } | { unavailable: boolean } | null> {
+  if (!share.snapshotId) return null;
+  const opened = await readSnapshotSummaryInput(db, actorId, share.snapshotId, options);
+  if ("error" in opened) {
+    return { unavailable: opened.error === "SERVICE_UNAVAILABLE" };
+  }
+  if (opened.snapshot.brandId !== share.brandId) return null;
+  return {
+    summaryInput: {
+      ...opened.summaryInput,
+      brandName: share.brandName,
+      track: share.track,
+      share: {
+        id: share.id,
+        expiresAt: share.expiresAt,
+        createdAt: share.createdAt,
+      },
+    },
+  };
+}
+
+export async function exportWhitelabelShareSummary(
+  db: DatabaseConnection,
+  actorId: string,
+  shareId: string,
+  now = clock(),
+  options: SnapshotStorageOptions = {},
+): Promise<
+  | { error: "NOT_FOUND" | "SERVICE_UNAVAILABLE" }
+  | { share: ShareRead; summaryInput: SnapshotSummaryInput }
+> {
+  const dao = new ShareDao(db);
+  const share = await dao.shareById(shareId);
+  if (!share || share.revoked === 1 || share.expiresAt <= now || !share.snapshotId) {
+    return { error: "NOT_FOUND" };
+  }
+
+  const downloadScope = await authorizeBrandActor(db, actorId, share.brandId, "download", now);
+  const isAdmin = downloadScope ? false : Boolean(await authorizePlatformAdmin(db, actorId));
+  if (downloadScope) {
+    if (downloadScope.ownerId !== share.ownerId) return { error: "NOT_FOUND" };
+  } else if (!isAdmin) {
+    return { error: "NOT_FOUND" };
+  }
+
+  const opened = await readSnapshotSummaryInput(db, actorId, share.snapshotId, options);
+  if ("error" in opened) {
+    return { error: opened.error === "SERVICE_UNAVAILABLE" ? "SERVICE_UNAVAILABLE" : "NOT_FOUND" };
+  }
+  if (opened.snapshot.brandId !== share.brandId || opened.snapshot.ownerId !== share.ownerId) {
+    return { error: "NOT_FOUND" };
+  }
+
+  const recorded = await dao.insertAccess({ id: randomUUID(), shareId, visitorId: actorId, accessedAt: now });
+  if (!recorded) return { error: "NOT_FOUND" };
+
+  return {
+    share: {
+      id: share.id,
+      brandId: share.brandId,
+      brandName: share.brandName,
+      snapshotId: share.snapshotId,
+      track: share.track,
+      sampleSize: share.sampleSize,
+      sampleSummary: share.sampleSummary,
+      grade: share.grade,
+      limitations: share.limitations,
+      expiresAt: share.expiresAt,
+      revoked: 0,
+      createdAt: share.createdAt,
+    },
+    summaryInput: {
+      ...opened.summaryInput,
+      brandName: share.brandName,
+      track: share.track,
+      share: {
+        id: share.id,
+        expiresAt: share.expiresAt,
+        createdAt: share.createdAt,
+      },
+    },
+  };
 }

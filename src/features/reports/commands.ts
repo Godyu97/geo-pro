@@ -9,6 +9,7 @@ import { LeadQualityDao } from "../business-feedback/quality-dao.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { CrawlerObservationDao } from "../data-connections/crawler-dao.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import { saveStoredObject, type ObjectStorageClient } from "../stored-objects/commands.ts";
 import { MAX_STORED_OBJECT_BYTES } from "../stored-objects/contracts.ts";
 import { loadBrandObjectsByIds, markObjectFailed } from "../stored-objects/dao.ts";
@@ -35,6 +36,7 @@ import { readSnapshotBusiness, summarizeBusinessFeedback, type SnapshotBusinessV
 import { readExecution, readMetricConclusions, readVisits, type ExecutionReading, type MetricConclusion, type VisitReading } from "./reading.ts";
 import { buildSnapshotDocument, fingerprintBytes, renderSnapshotHtml } from "./snapshot.ts";
 import { loadSnapshotComparisons, snapshotMetrics, type SnapshotMetric } from "./snapshot-comparisons.ts";
+import { extractComparisonSummaryData, type ComparisonSummaryData, type SnapshotSummaryInput } from "./summary-export.ts";
 import { orderedWindowBounds } from "./window-observations.ts";
 
 type Clock = () => string;
@@ -573,6 +575,41 @@ export async function readSnapshot(
   return { snapshot, html, json, source };
 }
 
+export async function readSnapshotSummaryInput(
+  db: DatabaseConnection,
+  actorId: string,
+  snapshotId: string,
+  options: SnapshotStorageOptions = {},
+): Promise<{ error: ReportError } | { snapshot: ReportSnapshotRow; summaryInput: SnapshotSummaryInput }> {
+  const opened = await readSnapshot(db, actorId, snapshotId, options);
+  if ("error" in opened) return { error: opened.error };
+  const [retest, labels] = await Promise.all([
+    new ReportDao(db).findRetest(opened.snapshot.ownerId, opened.snapshot.retestId),
+    new TeamAccessDao(db).brandLabels([opened.snapshot.brandId]),
+  ]);
+  const document = parseSnapshotDocument(opened.json);
+  return {
+    snapshot: opened.snapshot,
+    summaryInput: {
+      snapshotId: opened.snapshot.id,
+      brandId: opened.snapshot.brandId,
+      brandName: labels[0]?.name ?? opened.snapshot.brandId,
+      status: opened.snapshot.status,
+      grade: opened.snapshot.grade,
+      intent: opened.snapshot.intent,
+      loopCompleted: opened.snapshot.loopCompleted === 1,
+      entityVersion: opened.snapshot.entityVersion,
+      timezone: opened.snapshot.timezone,
+      track: retest?.track ?? null,
+      predecessorId: opened.snapshot.predecessorId,
+      createdAt: opened.snapshot.createdAt,
+      sourceMissing: opened.source.sourceMissing,
+      missingObservationCount: opened.source.missingObservationCount,
+      document,
+    },
+  };
+}
+
 export async function listReports(
   db: QueryConnection,
   ownerId: string,
@@ -650,6 +687,7 @@ export type SnapshotSourceView = {
 
 export type SnapshotView = SnapshotBodyView & {
   source: SnapshotSourceView;
+  summary?: ComparisonSummaryData;
 };
 
 const observationIdValue = z.string().min(1).max(200);
@@ -868,13 +906,42 @@ export async function snapshotViews(
   options: SnapshotStorageOptions = {},
 ): Promise<Map<string, SnapshotView>> {
   const loaded = await loadSnapshotDocuments(db, ownerId, snapshots, options);
-  const sources = await snapshotSourceViews(db, ownerId, snapshots, documentsFromLoaded(loaded));
+  const documents = documentsFromLoaded(loaded);
+  const sources = await snapshotSourceViews(db, ownerId, snapshots, documents);
+  const brandIds = [...new Set(snapshots.map((snapshot) => snapshot.brandId))];
+  const retestIds = [...new Set(snapshots.map((snapshot) => snapshot.retestId))];
+  const [labels, retests] = await Promise.all([
+    brandIds.length ? new TeamAccessDao(db).brandLabels(brandIds) : Promise.resolve([]),
+    retestIds.length ? new ReportDao(db).listRetests(ownerId, snapshots[0]?.brandId ?? "", Math.max(snapshots.length, 20)) : Promise.resolve([]),
+  ]);
+  const brandNameMap = new Map(labels.map((row) => [row.brandId, row.name]));
+  const trackMap = new Map(retests.map((row) => [row.id, row.track]));
   const views = new Map<string, SnapshotView>();
   for (const snapshot of snapshots) {
     const source = sources.get(snapshot.id) ?? snapshotSourceView(snapshot.sourceMissing, undefined, new Set());
     const item = loaded.get(snapshot.id);
     const body = item?.status === "ready" ? parseSnapshotView(item.text) : unreadSnapshotBody;
-    views.set(snapshot.id, { ...body, source });
+    const doc = documents.get(snapshot.id);
+    const summary = item?.status === "ready"
+      ? extractComparisonSummaryData({
+        snapshotId: snapshot.id,
+        brandId: snapshot.brandId,
+        brandName: brandNameMap.get(snapshot.brandId) ?? snapshot.brandId,
+        status: snapshot.status,
+        grade: snapshot.grade,
+        intent: snapshot.intent,
+        loopCompleted: snapshot.loopCompleted === 1,
+        entityVersion: snapshot.entityVersion,
+        timezone: snapshot.timezone,
+        track: trackMap.get(snapshot.retestId) ?? null,
+        predecessorId: snapshot.predecessorId,
+        createdAt: snapshot.createdAt,
+        sourceMissing: source.sourceMissing,
+        missingObservationCount: source.missingObservationCount,
+        document: doc,
+      })
+      : undefined;
+    views.set(snapshot.id, { ...body, source, ...(summary ? { summary } : {}) });
   }
   return views;
 }

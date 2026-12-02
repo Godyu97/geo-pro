@@ -116,3 +116,9 @@ export function shareRegistrationInput(body: unknown): { error: "INVALID_INPUT" 
   if (!parsed.success) return { error: "INVALID_INPUT" };
   return { input: parsed.data };
 }
+
+export function parseShareExportFormat(value: string | null): "md" | "html" | null {
+  if (value === null || value === "" || value === "summary-md" || value === "md") return "md";
+  if (value === "summary-html" || value === "html") return "html";
+  return null;
+}

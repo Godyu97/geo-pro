@@ -5,6 +5,6 @@ export async function GET(
   context: { params: Promise<{ snapshotId: string }> },
 ) {
   const { snapshotId } = await context.params;
-  const format = new URL(request.url).searchParams.get("format") === "html" ? "html" : "json";
+  const format = new URL(request.url).searchParams.get("format");
   return reportSnapshotResponse(request, snapshotId, format);
 }

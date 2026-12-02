@@ -3,7 +3,7 @@ import "server-only";
 import { getConnection } from "@/lib/db/connection";
 import { requireSession } from "@/lib/auth/session";
 import { allowsOptionalApiOrigin } from "@/lib/http/web-cors";
-import { getTranslator } from "@/lib/i18n/server";
+import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { authorizeBrandActor } from "../team-access/brand-scope";
 import { authorizePlatformAdmin } from "../team-access/platform-role";
 import {
@@ -11,18 +11,21 @@ import {
   listReports,
   readSnapshot,
   readSnapshotDecisions,
+  readSnapshotSummaryInput,
   requestRetest,
   reviseReport,
   saveSnapshotDecision,
 } from "./commands";
-import { reportSnapshotFileResponse } from "./download";
+import { attachmentDisposition, reportSnapshotFileResponse } from "./download";
 import {
   listReportsQuerySchema,
+  parseSnapshotExportFormat,
   reportDecisionWriteSchema,
   reportErrors,
   reportWriteSchema,
   type ReportError,
 } from "./contracts";
+import { renderComparisonSummaryHtml, renderComparisonSummaryMarkdown } from "./summary-export";
 
 const headers = { "Cache-Control": "private, no-store", Vary: "Cookie, Accept-Language" };
 
@@ -77,12 +80,37 @@ export async function reportsWriteResponse(request: Request) {
   return Response.json(result, { headers });
 }
 
-export async function reportSnapshotResponse(request: Request, snapshotId: string, format: "json" | "html" = "json") {
+export async function reportSnapshotResponse(
+  request: Request,
+  snapshotId: string,
+  rawFormat: string | null = "json",
+) {
   if (!allowsOptionalApiOrigin(request)) return errorResponse("FORBIDDEN");
   const session = await requireSession().catch(() => null);
   if (!session) return errorResponse("SESSION_REQUIRED");
+  const format = parseSnapshotExportFormat(rawFormat);
+  if (!format) return errorResponse("INVALID_INPUT");
 
   const connection = getConnection();
+  if (format === "summary-md" || format === "summary-html") {
+    const result = await readSnapshotSummaryInput(connection, session.user.id, snapshotId);
+    if ("error" in result) return reportSnapshotFileResponse(null, reportErrors[result.error]);
+    const downloadable = await authorizeBrandActor(connection, session.user.id, result.snapshot.brandId, "download")
+      ?? await authorizePlatformAdmin(connection, session.user.id);
+    if (!downloadable) return reportSnapshotFileResponse(null, reportErrors.NOT_FOUND);
+    const locale = await getLocale();
+    const isMarkdown = format === "summary-md";
+    const body = isMarkdown
+      ? renderComparisonSummaryMarkdown(result.summaryInput, locale)
+      : renderComparisonSummaryHtml(result.summaryInput, locale);
+    const filename = `report-summary-${result.snapshot.id}.${isMarkdown ? "md" : "html"}`;
+    return reportSnapshotFileResponse(body, 200, {
+      "Content-Type": isMarkdown ? "text/markdown; charset=utf-8" : "text/html; charset=utf-8",
+      "Content-Disposition": attachmentDisposition(filename),
+      "X-Content-Type-Options": "nosniff",
+    });
+  }
+
   const result = await readSnapshot(connection, session.user.id, snapshotId);
   if ("error" in result) return reportSnapshotFileResponse(null, reportErrors[result.error]);
   const downloadable = await authorizeBrandActor(connection, session.user.id, result.snapshot.brandId, "download")
@@ -91,7 +119,7 @@ export async function reportSnapshotResponse(request: Request, snapshotId: strin
   const filename = format === "html" ? `report-${result.snapshot.id}.html` : `report-${result.snapshot.id}.json`;
   return reportSnapshotFileResponse(format === "html" ? result.html : result.json, 200, {
     "Content-Type": format === "html" ? "text/html; charset=utf-8" : "application/json; charset=utf-8",
-    "Content-Disposition": `attachment; filename="${filename}"`,
+    "Content-Disposition": attachmentDisposition(filename),
     "X-Content-Type-Options": "nosniff",
   });
 }
