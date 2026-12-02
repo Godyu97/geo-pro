@@ -137,10 +137,22 @@ function payload(code, geo, extra = {}) {
   };
 }
 
+function textPart(text, annotations) {
+  return { type: "output_text", text, ...(annotations === undefined ? {} : { annotations }) };
+}
+
+function message(...content) {
+  return { type: "message", role: "assistant", content };
+}
+
 function scriptedBody(code) {
   if (code === "Q01" || code === "Q06") return payload(code, { network_trigger: "triggered", citations: [{ url: `https://example.com/${code}`, title: "来源" }] });
-  if (code === "Q02") return payload(code, { network_trigger: "triggered", citations: [] });
-  if (code === "Q03") return payload(code, { network_trigger: "triggered" });
+  if (code === "Q02") return payload(code, { network_trigger: "triggered" }, {
+    output: [message(textPart("官方回答 ", []), textPart(code, []))],
+  });
+  if (code === "Q03") return payload(code, { network_trigger: "triggered" }, {
+    output: [message(textPart("官方回答 ", [])), message(textPart(code))],
+  });
   if (code === "Q04") return payload(code, { network_trigger: "triggered", citation_support: "unsupported", citations: [{ url: "https://example.com/Q04" }] });
   if (code === "Q05") return payload(code, { citations: [] });
   if (code === "Q09") return payload(code, { network_trigger: "triggered", citations: [{ url: "https://example.com/Q09" }] }, { model: "other-model" });
@@ -271,6 +283,55 @@ test("official receipts retain intact URLs and downgrade incomplete citation set
   assert.equal(receipt.searchResults, undefined);
 });
 
+test("native citations reflect every answer segment and the frozen channel capability", () => {
+  const native = { type: "url_citation", url: "https://native.example/guide" };
+  const citationUrls = [native.url];
+  const empty = textPart("第一段。", []);
+  const cited = textPart("第一段。", [native]);
+  const missing = textPart("第二段。");
+  const emptySecond = textPart("第二段。", []);
+  const ignored = [
+    { type: "web_search_call", content: [cited], action: { type: "search", sources: [{ url: "https://search.example/tool" }] } },
+    message({ type: "refusal", annotations: [native] }, textPart("", [native])),
+  ];
+  const cases = [
+    { name: "two empty arrays", parts: [empty, emptySecond], expected: "complete" },
+    { name: "both segments observed", parts: [cited, emptySecond], expected: "complete", urls: citationUrls },
+    { name: "one URL and one missing field", parts: [cited, missing], expected: "partial", urls: citationUrls },
+    { name: "known empty and missing field", parts: [empty, missing], expected: "missing" },
+    { name: "invalid native URL", parts: [cited, textPart("第二段。", [{ type: "url_citation" }])], expected: "partial", urls: citationUrls },
+    { name: "tools and unrelated annotations", parts: [textPart("第一段。", [{ type: "file_citation", url: native.url }]), missing], expected: "missing" },
+    { name: "tool output and top-level text", parts: [], expected: "missing" },
+    { name: "unsupported channel, empty annotations", parts: [empty, emptySecond], capability: "unsupported", expected: "unsupported" },
+    { name: "unsupported channel, observed URL", parts: [cited, emptySecond], capability: "unsupported", expected: "unsupported", urls: citationUrls },
+    { name: "partial channel, empty annotations", parts: [empty, emptySecond], capability: "partial", expected: "missing" },
+    { name: "partial channel, complete-looking receipt", parts: [cited, emptySecond], capability: "partial", geo: { citation_support: "complete" }, expected: "partial", urls: citationUrls },
+    { name: "supplier declares partial", parts: [cited, emptySecond], geo: { citation_support: "partial" }, expected: "partial", urls: citationUrls },
+    { name: "supplier declares missing but URL is visible", parts: [cited, emptySecond], geo: { citation_support: "missing" }, expected: "partial", urls: citationUrls },
+    { name: "supplier declares complete without providing a list", parts: [empty, missing], geo: { citation_support: "complete" }, expected: "missing" },
+    { name: "supplier list cannot fill a missing segment", parts: [cited, missing], geo: { citations: [{ url: native.url }] }, expected: "partial", urls: citationUrls },
+    { name: "supplier list with neither segment observed", parts: [missing, missing], geo: { citations: [] }, expected: "missing" },
+    { name: "supplier list omits a visible URL", parts: [cited, emptySecond], geo: { citations: [] }, expected: "partial", urls: citationUrls },
+    { name: "supplier list and annotations agree", parts: [cited, emptySecond], geo: { citations: [{ url: native.url }] }, expected: "complete", urls: citationUrls },
+    { name: "legacy unsegmented supplier list", parts: [missing], geo: { citations: [] }, expected: "complete" },
+    { name: "legacy top-level answer and supplier list", parts: [], geo: { citations: [{ url: native.url }] }, expected: "complete", urls: citationUrls },
+  ];
+  for (const { name, parts, geo, capability = "complete", expected, urls = [] } of cases) {
+    const sample = interpretOfficialPayload({
+      httpStatus: 200, requestedModel: "fixture-model", requestedNetworkMode: "on",
+      citationCapability: capability, priceTable, currency: "CNY", upperMinor: 100,
+      payload: payload("segments", { ...geo, search_results: [{ url: "https://search.example/candidate" }] }, {
+        output: [...parts.map((part) => message(part)), ...ignored],
+      }),
+    });
+    assert.equal(sample.disposition, "adopted", name);
+    assert.equal(sample.actualMinor, 11, name);
+    assert.equal(sample.rawText, parts.map((part) => part.text).join("") || "官方回答 segments", name);
+    assert.equal(sample.citationSetState, expected, name);
+    assert.deepEqual(sample.citations.map((item) => item.url), urls, name);
+  }
+});
+
 test("an explicit search list does not complete or fill native citations", () => {
   const base = {
     httpStatus: 200,
@@ -302,7 +363,7 @@ test("an explicit search list does not complete or fill native citations", () =>
       output_text: "没有把搜索结果写成引用。",
       output: [
         { type: "web_search_call", status: "completed", action: { type: "search", sources: [{ type: "url", url: "https://search.example/a?utm_source=1" }, { url: "not a url" }] } },
-        { type: "message", content: [{ type: "output_text", text: "没有把搜索结果写成引用。", annotations: [{ type: "url_citation", url: "https://native.example/cited" }] }] },
+        { type: "message", content: [{ type: "output_text", text: "没有把搜索结果写成引用。", annotations: [] }] },
       ],
       usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
       geo_sampling: {
@@ -462,8 +523,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     const codeByQuestion = new Map(content.questions.map((question) => [question.id, question.text.slice(0, 3)]));
     const samplesFor = (code) => seen.filter((item) => codeByQuestion.get(item.questionId) === code).map((item) => item.sample);
     assert.equal(samplesFor("Q01").every((sample) => sample.disposition === "adopted" && sample.citationSetState === "complete" && sample.citations.length === 1 && sample.networkTrigger === "triggered" && sample.actualMinor === 11), true);
-    assert.equal(samplesFor("Q02").every((sample) => sample.disposition === "adopted" && sample.citationSetState === "complete" && sample.citations.length === 0), true);
-    assert.equal(samplesFor("Q03").every((sample) => sample.citationSetState === "missing" && sample.disposition === "adopted"), true);
+    assert.equal(samplesFor("Q02").every((sample) => sample.disposition === "adopted" && sample.citationSetState === "complete" && sample.citations.length === 0 && sample.actualMinor === 11), true);
+    assert.equal(samplesFor("Q03").every((sample) => sample.citationSetState === "missing" && sample.disposition === "adopted" && sample.actualMinor === 11), true);
     assert.equal(samplesFor("Q04").every((sample) => sample.citationSetState === "unsupported" && sample.disposition === "adopted"), true);
     assert.equal(samplesFor("Q05").every((sample) => sample.networkTrigger === "unknown" && sample.citationSetState === "complete" && sample.disposition === "adopted"), true);
     assert.equal(samplesFor("Q06").filter((sample) => sample.disposition === "adopted" && sample.actualMinor === 11).length, 2);
@@ -482,6 +543,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     const attempts = await queryWithParameters(db, "SELECT slot_id AS \"slotId\", transport, synthetic, disposition, actual_minor AS \"actualMinor\", cost_state AS \"costState\", raw_text AS \"rawText\", receipt FROM monitoring_attempt WHERE run_id = ? AND kind = 'sampling'", [accepted.id]);
     assert.equal(attempts.every((row) => row.transport === "official_api" && Number(row.synthetic) === 0), true);
     assert.equal(attempts.filter((row) => slotCode.get(row.slotId) === "Q01").every((row) => Number(row.actualMinor) === 11 && row.costState === "known"), true);
+    assert.equal(attempts.filter((row) => row.disposition === "adopted")
+      .reduce((sum, row) => sum + Number(row.actualMinor), 0), 132);
     assert.equal(attempts.filter((row) => slotCode.get(row.slotId) === "Q08").every((row) => row.actualMinor === null && row.costState === "unknown"), true);
     assert.equal(attempts.filter((row) => slotCode.get(row.slotId) === "Q07").every((row) => row.costState === "unknown" && row.actualMinor === null && row.rawText === null), true);
     const receipts = attempts.map((attempt) => {
@@ -493,6 +556,10 @@ for (const kind of ["sqlite", "postgresql"]) {
       responseId: "resp-Q01", modelVersion: "fixture-model", networkTrigger: "triggered", citationSetState: "complete",
       citations: [{ url: "https://example.com/Q01", title: "来源", position: 1 }],
     }));
+    for (const [code, state] of [["Q02", "complete"], ["Q03", "missing"]]) {
+      const saved = receipts.filter((entry) => entry.code === code).map((entry) => entry.receipt);
+      assert.deepEqual(saved.map((receipt) => [receipt.citationSetState, receipt.citations.length]), [[state, 0], [state, 0]], code);
+    }
     assert.deepEqual(receipts.filter(({ code }) => code === "Q08").map(({ receipt }) => receipt), Array(2).fill({
       responseId: null, modelVersion: null, networkTrigger: "unknown", citationSetState: "missing", citations: [],
     }));
@@ -503,6 +570,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const reserved = await queryWithParameters(db, `SELECT s.id FROM monitoring_slot s JOIN quota_reservation r ON r.id = s.reservation_id
       WHERE s.run_id = ? AND s.status = 'reconciliation_required' AND r.state = 'reserved'`, [accepted.id]);
     assert.equal(reserved.length, 8);
+    assert.equal(server.requests.length, 22);
     assert.equal(server.requests.length, attempts.length);
   });
 

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { memoryCache } from "../../src/lib/cache/store.ts";
-import { serializeOfficialReceipt } from "../../src/lib/ai/official-sampling.ts";
+import { interpretOfficialPayload, serializeOfficialReceipt } from "../../src/lib/ai/official-sampling.ts";
 import { recordCapability } from "../../src/features/capabilities/commands.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
@@ -114,6 +114,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       ["empty", "日常复盘时怎样核对引用是否来自公开页面"],
       ["missing", "预算有限时怎样判断一轮监测是否足够"],
       ["unsupported", "条件缺失时怎样避免把未知写成零"],
+      ["partial", "引用可见但通道只保证部分时怎样交代来源"],
       ["synthetic", "演示样本不应进入自然分母"],
       ["unknown-cost", "费用未核对时怎样保留待核对"],
     ];
@@ -158,6 +159,21 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(executed.error, undefined, executed.error);
 
     const slotByQuestion = new Map(executed.slots.map((slot) => [slot.questionId, slot]));
+    const partialSample = interpretOfficialPayload({
+      httpStatus: 200, requestedModel: "fixture-model", requestedNetworkMode: "unknown",
+      citationCapability: "partial", currency: "CNY", upperMinor: 10,
+      priceTable: { currency: "CNY", models: { "fixture-model": { inputMinorPerMillion: 1_000_000, outputMinorPerMillion: 1_000_000 } } },
+      payload: {
+        id: "resp-partial",
+        geo_sampling: { citation_support: "complete" },
+        usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
+        output: [{ type: "message", content: [
+          { type: "output_text", text: "甲可考虑；", annotations: [{ type: "url_citation", url: "https://yi.example.com/observed" }] },
+          { type: "output_text", text: "乙不适合本需求。", annotations: [] },
+        ] }],
+      },
+    });
+    assert.equal(partialSample.disposition, "adopted");
     const officialCases = {
       complete: receipt({
         responseId: "resp-complete", networkTrigger: "triggered", citationSetState: "complete",
@@ -173,6 +189,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       unsupported: receipt({
         responseId: "resp-unsupported", networkTrigger: "unknown", citationSetState: "unsupported", citations: [],
       }),
+      partial: receipt(partialSample),
     };
     for (const [key, body] of Object.entries(officialCases)) {
       const slot = slotByQuestion.get(byKey.get(key).id);
@@ -205,7 +222,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     }
 
     const saved = new Map();
-    for (const key of ["complete", "empty", "missing", "unsupported", "synthetic"]) {
+    for (const key of [...Object.keys(officialCases), "synthetic"]) {
       const slot = slotByQuestion.get(byKey.get(key).id);
       const ingested = await ingestAdoptedObservation(db, owner, {
         ...ingestInput(slot.id),
@@ -299,6 +316,13 @@ for (const kind of ["sqlite", "postgresql"]) {
     const unsupported = saved.get("unsupported");
     assert.equal(unsupported.citationPool.inC, false);
     assert.equal(unsupported.citationPool.reason, "unsupported");
+
+    const partial = await readObservation(db, owner, saved.get("partial").observation.id);
+    assert.equal(partial.observation.citationSetState, "partial");
+    assert.equal(partial.citationPool.inC, false);
+    assert.equal(partial.citationPool.reason, "partial");
+    assert.deepEqual(partial.citations.map(({ citationOrigin, rawUrl }) => [citationOrigin, rawUrl]),
+      [["provider_native", "https://yi.example.com/observed"]]);
 
     const replay = await ingestAdoptedObservation(db, owner, ingestInput(complete.observation.slotId), clock, cache);
     assert.equal(replay.replayed, true);

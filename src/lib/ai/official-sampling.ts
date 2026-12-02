@@ -242,57 +242,39 @@ function citationsFrom(items: Array<{ url?: string; title?: string }> | undefine
       position: citations.length + 1,
     });
   }
-  return { citations, invalid, length: items?.length ?? 0 };
+  return { citations, invalid };
 }
 
-function annotationCitations(payload: OfficialPayload) {
-  const items: Array<{ url?: string; title?: string }> = [];
-  let sawField = false;
-  for (const output of payload.output ?? []) {
-    for (const part of output.content ?? []) {
-      if (part.annotations) {
-        sawField = true;
-        for (const annotation of part.annotations) {
-          if (annotation.type === "url_citation") items.push({ url: annotation.url, title: annotation.title });
-        }
-      }
-    }
-  }
-  return { sawField, ...citationsFrom(items) };
+function answerParts(payload: OfficialPayload) {
+  return (payload.output ?? []).flatMap((item) =>
+    item.type === "message" ? (item.content ?? []).filter((part) => part.type === "output_text" && part.text) : [],
+  );
 }
 
-function classifyList(
-  support: OfficialCitationState | undefined,
-  parsed: { citations: OfficialCitation[]; invalid: number; length: number },
-  sawPayload: boolean,
+function classifyCitations(
+  parts: ReturnType<typeof answerParts>,
+  geo: OfficialPayload["geo_sampling"],
   capability: "complete" | "partial" | "unsupported",
-) {
-  if (support === "unsupported") return { citationSetState: "unsupported" as const, citations: parsed.citations };
-  if (support === "missing") return { citationSetState: "missing" as const, citations: [] as OfficialCitation[] };
-  if (!sawPayload && support === undefined) {
-    return {
-      citationSetState: capability === "unsupported" ? "unsupported" as const : "missing" as const,
-      citations: [] as OfficialCitation[],
-    };
-  }
-  if (support === "partial") {
-    return {
-      citationSetState: parsed.citations.length > 0 ? "partial" as const : "missing" as const,
-      citations: parsed.citations,
-    };
-  }
-  if (parsed.length === 0) return { citationSetState: "complete" as const, citations: [] as OfficialCitation[] };
-  if (parsed.invalid === 0) return { citationSetState: "complete" as const, citations: parsed.citations };
-  if (parsed.citations.length === 0) return { citationSetState: "missing" as const, citations: [] as OfficialCitation[] };
-  return { citationSetState: "partial" as const, citations: parsed.citations };
-}
+): { citationSetState: OfficialCitationState; citations: OfficialCitation[] } {
+  const annotations = citationsFrom(parts.flatMap((part) =>
+    (part.annotations ?? []).filter((annotation) => annotation.type === "url_citation"),
+  ));
+  const provider = citationsFrom(geo?.citations);
+  const providerUrls = new Set(provider.citations.map((citation) => citation.url));
+  const additional = annotations.citations.filter((citation) => !providerUrls.has(citation.url));
+  const citations = [...provider.citations, ...additional].map((citation, index) => ({ ...citation, position: index + 1 }));
+  const support = geo?.citation_support;
+  if (capability === "unsupported" || support === "unsupported") return { citationSetState: "unsupported", citations };
 
-function classifyCitations(payload: OfficialPayload, capability: "complete" | "partial" | "unsupported") {
-  const support = payload.geo_sampling?.citation_support;
-  const explicit = payload.geo_sampling !== undefined && Object.hasOwn(payload.geo_sampling, "citations");
-  if (explicit) return classifyList(support, citationsFrom(payload.geo_sampling?.citations), true, capability);
-  const annotations = annotationCitations(payload);
-  return classifyList(support, annotations, annotations.sawField, capability);
+  const allPartsObserved = parts.length > 0 && parts.every((part) => part.annotations !== undefined);
+  // Legacy replies with a single text part or only top-level text can use an answer-level list.
+  const hasProviderList = geo?.citations !== undefined;
+  const complete = capability === "complete" && support !== "partial" && support !== "missing"
+    && (allPartsObserved || (parts.length <= 1 && hasProviderList))
+    && annotations.invalid === 0 && provider.invalid === 0
+    && (!hasProviderList || additional.length === 0);
+  const citationSetState = complete ? "complete" : citations.length > 0 ? "partial" : "missing";
+  return { citationSetState, citations };
 }
 
 /** Explicit search lists stay out of the native citation completeness decision. */
@@ -305,18 +287,6 @@ function explicitSearchResults(payload: OfficialPayload): OfficialCitation[] {
     for (const source of output.action.sources) items.push({ url: source.url, title: source.title });
   }
   return citationsFrom(items).citations;
-}
-
-function responseText(payload: OfficialPayload) {
-  const parts: string[] = [];
-  for (const item of payload.output ?? []) {
-    if (item.type !== "message" || !item.content) continue;
-    for (const part of item.content) {
-      if (part.type === "output_text" && part.text) parts.push(part.text);
-    }
-  }
-  if (parts.length > 0) return parts.join("");
-  return typeof payload.output_text === "string" ? payload.output_text : "";
 }
 
 function networkTrigger(payload: OfficialPayload, requested: "on" | "off" | "unknown"): OfficialNetworkTrigger {
@@ -352,14 +322,15 @@ export function interpretOfficialPayload(input: {
   if (rejected && !payloadAccepted(input.payload)) return safeFailureOfficialSample();
   if (!parsed.success) return unknownOfficialSample();
   const payload = parsed.data;
-  const text = responseText(payload);
+  const parts = answerParts(payload);
+  const text = parts.length > 0 ? parts.map((part) => part.text).join("") : payload.output_text ?? "";
   const responseId = responseLocator(payload.id);
   const modelVersion = payload.model?.trim() || input.requestedModel;
   const priced = payload.model === undefined || payload.model === input.requestedModel ? input.requestedModel : null;
   const amount = priced ? priceMinor(payload.usage, priced, input.priceTable) : null;
   const currencyMatches = Boolean(input.currency) && input.priceTable.currency === input.currency;
   const withinCeiling = amount !== null && (input.upperMinor === null || amount <= input.upperMinor);
-  const citations = classifyCitations(payload, input.citationCapability);
+  const citations = classifyCitations(parts, payload.geo_sampling, input.citationCapability);
   const searchResults = explicitSearchResults(payload);
   const trigger = networkTrigger(payload, input.requestedNetworkMode);
   if (successful && (!payload.status || payload.status === "completed")
