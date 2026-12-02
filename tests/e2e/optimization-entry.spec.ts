@@ -14,7 +14,8 @@ const copy = {
     title: "优化任务", location: "当前位置: 优化建议", brands: "前往品牌",
     evidence: "查看证据概览", open: "开放任务", checks: "公开页面检查", status: "待处理",
     missing: "未找到资源或无权访问。", empty: "暂无开放优化任务。",
-    detail: "优化任务详情", back: "返回任务列表", update: "更新状态", state: "状态", rank: "名次",
+    "detail": "优化任务详情", back: "返回任务列表", update: "更新状态", state: "状态", rank: "名次",
+    applyFilter: "筛选",
     reason: "改序理由", completion: "完成说明 / 证据", dismiss: "驳回理由", save: "保存",
     invalid: "请检查状态更新要求后重试。", saved: "任务更新已保存。", savedDetails: "已保存的更新详情",
     pageRecords: "页面检查记录", restricted: "受限 · isolated-fixture", language: "界面语言", changed: "已记录修改",
@@ -24,6 +25,7 @@ const copy = {
     evidence: "View evidence overview", open: "Open tasks", checks: "Public page checks", status: "To do",
     missing: "Resource not found or not accessible.", empty: "No open optimization tasks.",
     detail: "Optimization task detail", back: "Back to tasks", update: "Update status", state: "Status", rank: "Rank",
+    applyFilter: "Apply filters",
     reason: "Reason for changing rank", completion: "Completion note / evidence", dismiss: "Dismiss reason", save: "Save",
     invalid: "Review the status update requirements and try again.", saved: "Task update saved.", savedDetails: "Saved update details",
     pageRecords: "Page check records", restricted: "Restricted · isolated-fixture", language: "Interface language", changed: "Dismissed",
@@ -137,7 +139,7 @@ test("optimization entry prioritizes scoped tasks and recovery in both languages
         await expect(task).toBeInViewport();
         await expectNoOverflow();
 
-        await main.getByRole("link", { name: copy[locale].evidence, exact: true }).focus();
+        await main.getByRole("button", { name: copy[locale].applyFilter, exact: true }).focus();
         await page.keyboard.press("Tab");
         await expect(task).toBeFocused();
         await expect(task).not.toHaveCSS("box-shadow", "none");

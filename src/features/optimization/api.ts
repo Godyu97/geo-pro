@@ -10,6 +10,7 @@ import {
   draftFromEvidence,
 } from "./action-drafts";
 import {
+  batchUpdateTasks,
   checkPages,
   generateFromEvidence,
   listPrioritizedTasks,
@@ -50,9 +51,19 @@ export async function optimizationListResponse(request: Request) {
     session.user.id,
     query.data.brandId,
     query.data.limit,
+    {
+      q: query.data.q ?? "",
+      status: query.data.status ?? "open",
+      priority: query.data.priority ?? "",
+      cluster: query.data.cluster ?? "",
+    },
   );
   if ("error" in result) return errorResponse(result.error);
-  return Response.json({ tasks: result.tasks }, { headers });
+  return Response.json({
+    tasks: result.tasks,
+    totalCount: result.totalCount,
+    clusters: result.clusters,
+  }, { headers });
 }
 
 export async function optimizationDetailResponse(request: Request, taskId: string) {
@@ -104,6 +115,11 @@ export async function optimizationWriteResponse(request: Request) {
   }
   if (input.action === "check-pages") {
     const result = await checkPages(db, session.user.id, input);
+    if ("error" in result) return errorResponse(result.error);
+    return Response.json(result, { headers });
+  }
+  if (input.action === "batch-update-tasks") {
+    const result = await batchUpdateTasks(db, session.user.id, input);
     if ("error" in result) return errorResponse(result.error);
     return Response.json(result, { headers });
   }

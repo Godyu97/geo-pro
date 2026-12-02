@@ -1,6 +1,6 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
@@ -18,15 +18,16 @@ import { BrandDao } from "../brands/dao.ts";
 import { canReadOriginalAnswer, readObservation } from "../evidence/commands.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import type {
+  BatchUpdateTasksInput,
   CheckPagesInput,
   GenerateFromEvidenceInput,
   OptimizationError,
   UpdateTaskInput,
 } from "./contracts.ts";
-import { OptimizationDao } from "./dao.ts";
+import { OptimizationDao, type TaskRow } from "./dao.ts";
+import { isOpenTaskStatus, type OptimizationListFilter } from "./filters.ts";
 import {
   assertsNoCausalClaim,
-  compareTaskPriority,
   diagnoseFromEvidence,
   inspectPage,
   normalizeQuestionCluster,
@@ -420,41 +421,297 @@ export async function updateTask(
   return { task: result.task };
 }
 
+const batchOpPrefix = "opt-batch:";
+
+export type BatchTaskItemResult =
+  | {
+      taskId: string;
+      operationId: string;
+      ok: true;
+      idempotent: boolean;
+      task: TaskRow;
+    }
+  | {
+      taskId: string;
+      operationId: string;
+      ok: false;
+      error: "NOT_FOUND" | "INVALID_INPUT" | "OPERATION_CONFLICT";
+    };
+
+function batchItemFingerprint(input: {
+  brandId: string;
+  taskId: string;
+  status: BatchUpdateTasksInput["status"];
+  completionNote?: string;
+  dismissReason?: string;
+  retestConclusion?: string;
+}) {
+  return createHash("sha256")
+    .update(JSON.stringify({
+      brandId: input.brandId,
+      taskId: input.taskId,
+      status: input.status,
+      completionNote: input.completionNote ?? null,
+      dismissReason: input.dismissReason ?? null,
+      retestConclusion: input.retestConclusion ?? null,
+    }))
+    .digest("hex");
+}
+
+function dedupeSlotKey(task: Pick<TaskRow, "questionCluster" | "targetPage" | "gapType">) {
+  return `${task.questionCluster}\0${task.targetPage}\0${task.gapType}`;
+}
+
+export async function batchUpdateTasks(
+  db: DatabaseConnection,
+  actorId: string,
+  input: BatchUpdateTasksInput,
+  clock: Clock = () => new Date().toISOString(),
+  cache?: CacheStore,
+) {
+  const now = clock();
+  const preflight = await authorizeOptimizationWrite(db, actorId, input.brandId, now);
+  if ("error" in preflight) return preflight;
+
+  const result = await db.transaction(async (tx) => {
+    const txDao = new OptimizationDao(tx);
+    const lockedBrand = await txDao.lockBrandForBatch(input.brandId);
+    if (!lockedBrand) return denied("NOT_FOUND");
+
+    // Re-verify brand write permission after acquiring the brand row lock and preserve original ownerId.
+    const txAccess = await authorizeOptimizationWrite(tx, actorId, input.brandId, now);
+    if ("error" in txAccess) return txAccess;
+    if (
+      lockedBrand.frozenAt !== null
+      || lockedBrand.status !== "active"
+      || txAccess.ownerId !== lockedBrand.ownerId
+    ) {
+      return denied("NOT_FOUND");
+    }
+    const effectiveOwnerId = lockedBrand.ownerId;
+
+    const taskIds = input.items.map((item) => item.taskId);
+    const opKeys = input.items.map((item) => `${batchOpPrefix}${item.operationId}`);
+    const [lockedTasks, existingOps] = await Promise.all([
+      txDao.lockTasksByIds(effectiveOwnerId, input.brandId, taskIds),
+      txDao.readBatchOperations(effectiveOwnerId, opKeys),
+    ]);
+
+    const taskById = new Map(lockedTasks.map((task) => [task.id, task]));
+    const opByKey = new Map(existingOps.map((op) => [op.operationId, op]));
+
+    const targetIsOpen = isOpenTaskStatus(input.status);
+    const reopenCandidates = targetIsOpen
+      ? [...new Set(lockedTasks.filter((task) => !isOpenTaskStatus(task.status)).map((task) => task.questionCluster))]
+      : [];
+    const existingOpenSlots = reopenCandidates.length > 0
+      ? await txDao.listOpenDedupeSlots(effectiveOwnerId, input.brandId, reopenCandidates)
+      : [];
+    const occupiedOpenSlotOwner = new Map<string, string>(
+      existingOpenSlots.map((slot) => [dedupeSlotKey(slot), slot.id]),
+    );
+
+    const results: BatchTaskItemResult[] = [];
+    const tasksToUpdate: TaskRow[] = [];
+    const opRecords: Array<{
+      ownerId: string;
+      operationId: string;
+      fingerprint: string;
+      result: string;
+      createdAt: string;
+      scope: string;
+    }> = [];
+
+    for (const item of input.items) {
+      const opKey = `${batchOpPrefix}${item.operationId}`;
+      const fingerprint = batchItemFingerprint({
+        brandId: input.brandId,
+        taskId: item.taskId,
+        status: input.status,
+        completionNote: input.completionNote,
+        dismissReason: input.dismissReason,
+        retestConclusion: input.retestConclusion,
+      });
+
+      const stored = opByKey.get(opKey);
+      if (stored) {
+        if (stored.fingerprint !== fingerprint) {
+          results.push({
+            taskId: item.taskId,
+            operationId: item.operationId,
+            ok: false,
+            error: "OPERATION_CONFLICT",
+          });
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(stored.result) as { task: TaskRow };
+          results.push({
+            taskId: item.taskId,
+            operationId: item.operationId,
+            ok: true,
+            idempotent: true,
+            task: parsed.task,
+          });
+          continue;
+        } catch {
+          results.push({
+            taskId: item.taskId,
+            operationId: item.operationId,
+            ok: false,
+            error: "OPERATION_CONFLICT",
+          });
+          continue;
+        }
+      }
+
+      const task = taskById.get(item.taskId);
+      if (!task) {
+        results.push({
+          taskId: item.taskId,
+          operationId: item.operationId,
+          ok: false,
+          error: "NOT_FOUND",
+        });
+        continue;
+      }
+
+      if (input.status === "dismissed" && !input.dismissReason) {
+        results.push({
+          taskId: item.taskId,
+          operationId: item.operationId,
+          ok: false,
+          error: "INVALID_INPUT",
+        });
+        continue;
+      }
+
+      if (
+        (input.status === "implemented" || input.status === "retest_pending" || input.status === "closed")
+        && !input.completionNote
+        && !task.completionNote
+      ) {
+        results.push({
+          taskId: item.taskId,
+          operationId: item.operationId,
+          ok: false,
+          error: "INVALID_INPUT",
+        });
+        continue;
+      }
+
+      if (targetIsOpen && !isOpenTaskStatus(task.status)) {
+        const slot = dedupeSlotKey(task);
+        const ownerTaskId = occupiedOpenSlotOwner.get(slot);
+        if (ownerTaskId && ownerTaskId !== task.id) {
+          results.push({
+            taskId: item.taskId,
+            operationId: item.operationId,
+            ok: false,
+            error: "OPERATION_CONFLICT",
+          });
+          continue;
+        }
+        occupiedOpenSlotOwner.set(slot, task.id);
+      }
+
+      const nextTask: TaskRow = {
+        ...task,
+        status: input.status,
+        completionNote: input.completionNote ?? task.completionNote,
+        dismissReason: input.dismissReason ?? task.dismissReason,
+        retestConclusion: input.retestConclusion ?? task.retestConclusion,
+        updatedAt: now,
+      };
+      tasksToUpdate.push(nextTask);
+      opRecords.push({
+        ownerId: effectiveOwnerId,
+        operationId: opKey,
+        fingerprint,
+        result: JSON.stringify({ task: nextTask }),
+        createdAt: now,
+        scope: input.brandId,
+      });
+      results.push({
+        taskId: item.taskId,
+        operationId: item.operationId,
+        ok: true,
+        idempotent: false,
+        task: nextTask,
+      });
+    }
+
+    if (tasksToUpdate.length > 0) {
+      await txDao.batchUpdateTasks({
+        ownerId: effectiveOwnerId,
+        brandId: input.brandId,
+        taskIds: tasksToUpdate.map((task) => task.id),
+        status: input.status,
+        completionNote: input.completionNote ?? null,
+        dismissReason: input.dismissReason ?? null,
+        retestConclusion: input.retestConclusion ?? null,
+        updatedAt: now,
+      });
+      await txDao.recordBatchOperations(opRecords);
+    }
+
+    return {
+      ownerId: effectiveOwnerId,
+      updatedCount: tasksToUpdate.length,
+      results,
+    };
+  });
+
+  if ("error" in result) return result;
+  if (result.updatedCount > 0) {
+    await invalidateEvidenceOverview(result.ownerId, input.brandId, cache ?? openCache());
+  }
+  const succeeded = result.results.filter((item) => item.ok).length;
+  return {
+    total: input.items.length,
+    succeeded,
+    failed: input.items.length - succeeded,
+    results: result.results,
+  };
+}
+
 export async function listPrioritizedTasks(
   db: DatabaseConnection,
   actorId: string,
   brandId: string,
   limit = 20,
+  filter: Partial<OptimizationListFilter> = {},
 ) {
   if (!brandIdSchema.safeParse(brandId).success) return denied("NOT_FOUND");
   const access = await authorizeBrandViewer(db, actorId, brandId);
   if (!access) return denied("NOT_FOUND");
 
+  const normalizedFilter: OptimizationListFilter = {
+    q: filter.q?.trim().slice(0, 200) ?? "",
+    status: filter.status ?? "open",
+    priority: filter.priority ?? "",
+    cluster: filter.cluster?.trim().slice(0, 128) ?? "",
+  };
+
   const dao = new OptimizationDao(db);
-  const rows = await dao.listOpenTasksWithFindings(access.ownerId, brandId);
-  const sorted = [...rows].sort((a, b) => compareTaskPriority({
-    priorityBucket: a.task.priorityBucket,
-    businessImportance: a.businessImportance,
-    verifiedEvidence: a.verifiedEvidence,
-    estimatedEffort: a.estimatedEffort,
-    createdAt: a.task.createdAt,
-    manualRank: a.task.manualRank,
-  }, {
-    priorityBucket: b.task.priorityBucket,
-    businessImportance: b.businessImportance,
-    verifiedEvidence: b.verifiedEvidence,
-    estimatedEffort: b.estimatedEffort,
-    createdAt: b.task.createdAt,
-    manualRank: b.task.manualRank,
-  }));
+  const { items, totalCount, clusters } = await dao.listFilteredTasksWithFindings({
+    ownerId: access.ownerId,
+    brandId,
+    filter: normalizedFilter,
+    limit,
+  });
 
   return {
-    tasks: sorted.slice(0, limit).map((item) => ({
+    tasks: items.map((item) => ({
       ...item.task,
       businessImportance: item.businessImportance,
       verifiedEvidence: item.verifiedEvidence,
       estimatedEffort: item.estimatedEffort,
+      problemStatement: item.problemStatement,
+      questionText: item.questionText,
     })),
+    totalCount,
+    clusters,
   };
 }
 

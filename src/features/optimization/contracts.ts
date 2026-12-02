@@ -123,10 +123,43 @@ export const dismissActionDraftSchema = z.strictObject({
 });
 export type DismissActionDraftInput = z.infer<typeof dismissActionDraftSchema>;
 
+export const batchUpdateTaskItemSchema = z.strictObject({
+  taskId: brandIdSchema,
+  operationId: brandIdSchema,
+});
+export type BatchUpdateTaskItemInput = z.infer<typeof batchUpdateTaskItemSchema>;
+
+export const batchUpdateTasksSchema = z.strictObject({
+  action: z.literal("batch-update-tasks"),
+  brandId: brandIdSchema,
+  items: z.array(batchUpdateTaskItemSchema).min(1).max(50),
+  status: taskStatusSchema,
+  completionNote: z.string().trim().min(1).max(2000).optional(),
+  dismissReason: z.string().trim().min(1).max(1000).optional(),
+  retestConclusion: z.string().trim().min(1).max(2000).optional(),
+}).superRefine((value, ctx) => {
+  const seenTasks = new Set<string>();
+  const seenOps = new Set<string>();
+  for (const item of value.items) {
+    if (seenTasks.has(item.taskId)) {
+      ctx.addIssue({ code: "custom", message: "Duplicate taskId in batch", path: ["items"] });
+      return;
+    }
+    if (seenOps.has(item.operationId)) {
+      ctx.addIssue({ code: "custom", message: "Duplicate operationId in batch", path: ["items"] });
+      return;
+    }
+    seenTasks.add(item.taskId);
+    seenOps.add(item.operationId);
+  }
+});
+export type BatchUpdateTasksInput = z.infer<typeof batchUpdateTasksSchema>;
+
 export const optimizationWriteSchema = z.discriminatedUnion("action", [
   generateFromEvidenceSchema,
   checkPagesSchema,
   updateTaskSchema,
+  batchUpdateTasksSchema,
   draftFromEvidenceSchema,
   confirmActionDraftSchema,
   dismissActionDraftSchema,
@@ -135,7 +168,10 @@ export type OptimizationWriteInput = z.infer<typeof optimizationWriteSchema>;
 
 export const listTasksQuerySchema = z.strictObject({
   brandId: brandIdSchema,
-  status: taskStatusSchema.optional(),
+  q: z.string().trim().max(200).optional(),
+  status: z.enum(["open", "all", ...taskStatuses]).optional(),
+  priority: priorityBucketSchema.optional(),
+  cluster: z.string().trim().min(1).max(128).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 export type ListTasksQuery = z.infer<typeof listTasksQuerySchema>;

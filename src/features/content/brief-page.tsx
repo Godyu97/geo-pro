@@ -8,6 +8,7 @@ import { formatNumber, statisticsTimeZone } from "@/lib/i18n/format";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { safeOptimizationReturnTo } from "../optimization/filters";
 import { confirmBriefAction, saveBriefAction } from "./actions";
 import { BriefPrimaryPageFocus } from "./brief-primary-page-focus";
 import { listApprovedBriefFacts, listBriefContentVersions, readBriefDetail } from "./commands";
@@ -79,11 +80,14 @@ export default async function ContentBriefPage({
   searchParams,
 }: {
   params: Promise<{ briefId: string }>;
-  searchParams: Promise<{ draftsPage?: string | string[] }>;
+  searchParams: Promise<{ draftsPage?: string | string[]; returnTo?: string | string[] }>;
 }) {
   const session = await requireSession();
   const { briefId } = await params;
-  const { draftsPage } = await searchParams;
+  const { draftsPage, returnTo } = await searchParams;
+  const optimizationReturnTo = safeOptimizationReturnTo(
+    Array.isArray(returnTo) ? returnTo[0] : returnTo,
+  );
   const page = versionsPageSchema.parse(draftsPage);
   const t = await getTranslator("content");
   const locale = await getLocale();
@@ -147,8 +151,10 @@ export default async function ContentBriefPage({
   const nextGapCode = primaryPageMissing ? "primaryPageMissing" : gaps[0]?.code;
   const nextGap = nextGapCode ? gapFields[nextGapCode] : null;
   const backHref = `/dashboard/content?brandId=${encodeURIComponent(brief.brandId)}`;
+  const optHref = optimizationReturnTo ?? (brief.optimizationTaskId ? `/dashboard/optimization?brandId=${encodeURIComponent(brief.brandId)}` : null);
   const links = [
     { href: backHref, label: t("backToList") },
+    ...(optHref ? [{ href: optHref, label: t("backToOptimizationList") }] : []),
     { href: `/dashboard/brands/${brief.brandId}/facts`, label: t("brandFactsLink") },
     { href: `/dashboard/content/sources?brandId=${encodeURIComponent(brief.brandId)}`, label: t("sourcesLink") },
   ];

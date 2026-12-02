@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { listBriefsForTask } from "../content/commands";
 import { authorizeBrandActor } from "../team-access/brand-scope";
 import { readTaskDetail } from "./commands";
+import { optimizationListHref, parseOptimizationFilter } from "./filters";
 import { taskDisplayLabels, taskStatusOptions } from "./task-labels.ts";
 import { TaskUpdateForm } from "./task-update-form";
 
@@ -21,11 +22,14 @@ export async function generateMetadata() {
 
 export default async function OptimizationDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ taskId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const session = await requireSession();
-  const { taskId } = await params;
+  const [{ taskId }, query] = await Promise.all([params, searchParams]);
+  const filter = parseOptimizationFilter(query);
   const locale = await getLocale();
   const messages = getMessages(locale).evidenceOverview;
   const t = await getTranslator("optimization");
@@ -34,6 +38,8 @@ export default async function OptimizationDetailPage({
   if ("error" in detail) notFound();
 
   const { task, findings, checks, originalAnswerIds } = detail;
+  const backHref = optimizationListHref(task.brandId, filter);
+  const createBriefHref = `/dashboard/content?brandId=${encodeURIComponent(task.brandId)}&taskId=${encodeURIComponent(task.id)}&cluster=${encodeURIComponent(task.questionCluster)}&primaryPage=${encodeURIComponent(task.targetPage)}&returnTo=${encodeURIComponent(backHref)}#new-brief-heading`;
   const [writeAccess, linkedBriefs] = await Promise.all([
     authorizeBrandActor(connection, session.user.id, task.brandId, "write"),
     listBriefsForTask(connection, task).catch(() => {
@@ -60,7 +66,7 @@ export default async function OptimizationDetailPage({
     <div className="min-w-0 space-y-6">
       <header className="min-w-0 space-y-3">
         <Button asChild variant="outline" className={actionClass}>
-          <Link href={`/dashboard/optimization?brandId=${encodeURIComponent(task.brandId)}`} prefetch={false}>
+          <Link href={backHref} prefetch={false}>
             {t("backToList")}
           </Link>
         </Button>
@@ -76,7 +82,7 @@ export default async function OptimizationDetailPage({
             </Button>
             <Button asChild variant="outline" className={actionClass}>
               <Link
-                href={`/dashboard/content?brandId=${encodeURIComponent(task.brandId)}&taskId=${encodeURIComponent(task.id)}&cluster=${encodeURIComponent(task.questionCluster)}&primaryPage=${encodeURIComponent(task.targetPage)}#new-brief-heading`}
+                href={createBriefHref}
                 prefetch={false}
               >
                 {t("createBrief")}

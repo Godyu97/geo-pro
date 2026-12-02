@@ -5,13 +5,13 @@ import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts";
 import { authorizeBrandActor, workspaceBrandViewer } from "../team-access/brand-scope";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { listActionDrafts } from "./action-drafts";
 import { checkPagesAction } from "./actions";
 import { listPrioritizedTasks } from "./commands";
 import { ActionDraftPanel } from "./draft-panel";
-import { taskDisplayLabels } from "./task-labels.ts";
+import { parseOptimizationFilter } from "./filters";
+import { OptimizationTaskWorkspace } from "./task-list-workspace";
 
 const actionClass = "h-auto min-h-9 max-w-full whitespace-normal text-left";
 const fieldClass = "w-full min-w-0 rounded-lg border border-input bg-background px-3 py-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
@@ -64,8 +64,9 @@ export default async function OptimizationListPage({
     );
   }
 
+  const filter = parseOptimizationFilter(params);
   const [listed, drafts, writeScope] = await Promise.all([
-    listPrioritizedTasks(connection, session.user.id, brandId, 50),
+    listPrioritizedTasks(connection, session.user.id, brandId, 50, filter),
     listActionDrafts(connection, session.user.id, brandId),
     authorizeBrandActor(connection, session.user.id, brandId, "write"),
   ]);
@@ -91,41 +92,19 @@ export default async function OptimizationListPage({
         </Button>
       </OptimizationHeader>
 
-      <section aria-labelledby="optimization-open-tasks" className="min-w-0 space-y-3">
-        <h2 id="optimization-open-tasks" className="text-lg font-semibold">{t("openTasks")}</h2>
-        {hasTasks ? (
-          <ul className="space-y-3">
-            {listed.tasks.map((task) => {
-              const labels = taskDisplayLabels(messages.evidenceOverview, task);
-              return (
-                <li key={task.id} className="min-w-0 rounded-2xl border bg-card px-4 py-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 max-w-full flex-1 basis-64 wrap-anywhere">
-                      <Link
-                        href={`/dashboard/optimization/${task.id}`}
-                        prefetch={false}
-                        className="inline-block max-w-full rounded-sm font-medium text-primary underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                      >
-                        {task.title}
-                      </Link>
-                      <p className="mt-2 text-xs text-muted-foreground">{task.targetPage}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">{t(task.gapType)}</p>
-                    </div>
-                    <div className="flex max-w-full flex-wrap gap-2">
-                      <Badge variant="outline">{labels.priority}</Badge>
-                      <Badge variant="secondary">{labels.status}</Badge>
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <p className="rounded-2xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground">
-            {t("empty")}
-          </p>
-        )}
-      </section>
+      <OptimizationTaskWorkspace
+        key={`${brandId}:${filter.q}:${filter.status}:${filter.priority}:${filter.cluster}`}
+        locale={locale}
+        brandId={brandId}
+        filter={filter}
+        tasks={listed.tasks}
+        totalCount={listed.totalCount}
+        clusters={listed.clusters}
+        canWrite={canWrite}
+        openTasksTitle={t("openTasks")}
+        messages={messages.optimization}
+        evidenceMessages={messages.evidenceOverview}
+      />
 
       {"error" in drafts ? (
         <p role="alert" className="text-sm">{t(drafts.error)}</p>

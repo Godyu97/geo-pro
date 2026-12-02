@@ -10,7 +10,9 @@ import {
   pagePublicStatusSchema,
   priorityBucketSchema,
   taskStatusSchema,
+  type TaskStatus,
 } from "./contracts.ts";
+import type { OptimizationListFilter } from "./filters.ts";
 
 const findingRow = z.object({
   id: brandIdSchema,
@@ -99,6 +101,27 @@ export type FindingRow = z.infer<typeof findingRow>;
 export type TaskRow = z.infer<typeof taskRow>;
 export type PageCheckRow = z.infer<typeof pageCheckRow>;
 export type ActionDraftRow = Omit<z.infer<typeof actionDraftRow>, "evidenceIds"> & { evidenceIds: string[] };
+export type TaskClusterOption = {
+  questionCluster: string;
+  questionText: string | null;
+  sampleTargetPage: string;
+  taskCount: number;
+};
+
+function likePattern(value: string): string {
+  const escaped = value.trim().toLowerCase().replace(/[!%_]/g, (char) => `!${char}`);
+  return `%${escaped}%`;
+}
+
+function sqlPlaceholders(count: number): string {
+  return Array.from({ length: count }, () => "?").join(", ");
+}
+
+function parseSqlCount(value: unknown): number {
+  const parsed = z.union([z.number(), z.string()]).parse(value ?? 0);
+  const count = Number(parsed);
+  return Number.isFinite(count) ? count : 0;
+}
 
 function presentActionDraft(row: z.infer<typeof actionDraftRow>): ActionDraftRow {
   return { ...row, evidenceIds: evidenceIdList.parse(JSON.parse(row.evidenceIds)) };
@@ -340,30 +363,264 @@ export class OptimizationDao {
   }
 
   async listOpenTasksWithFindings(ownerId: string, brandId: string) {
-    const rows = await queryWithParameters(
-      this.db,
-      `SELECT t.id, t.brand_id AS "brandId", t.owner_id AS "ownerId",
-              t.primary_finding_id AS "primaryFindingId", t.gap_type AS "gapType",
-              t.question_cluster AS "questionCluster", t.target_page AS "targetPage",
-              t.title, t.status, t.priority_bucket AS "priorityBucket",
-              t.manual_rank AS "manualRank", t.reorder_reason AS "reorderReason",
-              t.completion_note AS "completionNote", t.dismiss_reason AS "dismissReason",
-              t.retest_conclusion AS "retestConclusion",
-              t.created_at AS "createdAt", t.updated_at AS "updatedAt",
-              f.business_importance AS "businessImportance",
-              f.verified_evidence AS "verifiedEvidence",
-              f.estimated_effort AS "estimatedEffort"
+    const listed = await this.listFilteredTasksWithFindings({
+      ownerId,
+      brandId,
+      filter: { q: "", status: "open", priority: "", cluster: "" },
+      limit: 1_000,
+    });
+    return listed.items;
+  }
+
+  async listFilteredTasksWithFindings(params: {
+    ownerId: string;
+    brandId: string;
+    filter: OptimizationListFilter;
+    limit: number;
+  }) {
+    const clauses: string[] = ["t.owner_id = ?", "t.brand_id = ?"];
+    const values: QueryValue[] = [params.ownerId, params.brandId];
+
+    if (params.filter.status === "open") {
+      clauses.push("t.status NOT IN ('closed', 'dismissed')");
+    } else if (params.filter.status !== "all") {
+      clauses.push("t.status = ?");
+      values.push(params.filter.status);
+    }
+
+    if (params.filter.priority) {
+      clauses.push("t.priority_bucket = ?");
+      values.push(params.filter.priority);
+    }
+
+    if (params.filter.cluster) {
+      clauses.push("t.question_cluster = ?");
+      values.push(params.filter.cluster);
+    }
+
+    if (params.filter.q) {
+      const pattern = likePattern(params.filter.q);
+      clauses.push(`(
+        lower(t.title) LIKE ? ESCAPE '!'
+        OR lower(t.target_page) LIKE ? ESCAPE '!'
+        OR lower(t.question_cluster) LIKE ? ESCAPE '!'
+        OR lower(t.gap_type) LIKE ? ESCAPE '!'
+        OR lower(f.problem_statement) LIKE ? ESCAPE '!'
+        OR lower(f.evidence_summary) LIKE ? ESCAPE '!'
+        OR lower(COALESCE(o.question_text, '')) LIKE ? ESCAPE '!'
+        OR lower(COALESCE(t.completion_note, '')) LIKE ? ESCAPE '!'
+      )`);
+      values.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+    }
+
+    const whereSql = clauses.join(" AND ");
+    const fromJoinSql = `
        FROM optimization_task t
        JOIN optimization_finding f ON f.id = t.primary_finding_id
-       WHERE t.owner_id = ? AND t.brand_id = ? AND t.status NOT IN ('closed', 'dismissed')`,
-      [ownerId, brandId],
+       LEFT JOIN answer_observation o
+         ON o.id = f.observation_id AND o.brand_id = f.brand_id AND o.owner_id = f.owner_id
+       WHERE ${whereSql}`;
+
+    const [rows, countRows, clusterRows] = await Promise.all([
+      queryWithParameters(
+        this.db,
+        `SELECT t.id, t.brand_id AS "brandId", t.owner_id AS "ownerId",
+                t.primary_finding_id AS "primaryFindingId", t.gap_type AS "gapType",
+                t.question_cluster AS "questionCluster", t.target_page AS "targetPage",
+                t.title, t.status, t.priority_bucket AS "priorityBucket",
+                t.manual_rank AS "manualRank", t.reorder_reason AS "reorderReason",
+                t.completion_note AS "completionNote", t.dismiss_reason AS "dismissReason",
+                t.retest_conclusion AS "retestConclusion",
+                t.created_at AS "createdAt", t.updated_at AS "updatedAt",
+                f.business_importance AS "businessImportance",
+                f.verified_evidence AS "verifiedEvidence",
+                f.estimated_effort AS "estimatedEffort",
+                f.problem_statement AS "problemStatement",
+                o.question_text AS "questionText"
+         ${fromJoinSql}
+         ORDER BY
+           CASE WHEN t.manual_rank IS NULL THEN 1 ELSE 0 END ASC,
+           t.manual_rank ASC,
+           CASE WHEN t.priority_bucket = 'urgent' THEN 0 ELSE 1 END ASC,
+           f.business_importance DESC,
+           f.verified_evidence DESC,
+           f.estimated_effort ASC,
+           t.created_at ASC,
+           t.id ASC
+         LIMIT ?`,
+        [...values, params.limit],
+      ),
+      queryWithParameters(
+        this.db,
+        `SELECT COUNT(*) AS "totalCount" ${fromJoinSql}`,
+        values,
+      ),
+      queryWithParameters(
+        this.db,
+        `SELECT t.question_cluster AS "questionCluster",
+                MAX(o.question_text) AS "questionText",
+                MIN(t.target_page) AS "sampleTargetPage",
+                COUNT(*) AS "taskCount"
+         FROM optimization_task t
+         JOIN optimization_finding f ON f.id = t.primary_finding_id
+         LEFT JOIN answer_observation o
+           ON o.id = f.observation_id AND o.brand_id = f.brand_id AND o.owner_id = f.owner_id
+         WHERE t.owner_id = ? AND t.brand_id = ?
+         GROUP BY t.question_cluster
+         ORDER BY MAX(t.updated_at) DESC, t.question_cluster ASC
+         LIMIT 100`,
+        [params.ownerId, params.brandId],
+      ),
+    ]);
+
+    return {
+      items: rows.map((row) => ({
+        task: taskRow.parse(row),
+        businessImportance: z.int().min(1).max(3).parse(row.businessImportance),
+        verifiedEvidence: z.union([z.literal(0), z.literal(1)]).parse(row.verifiedEvidence),
+        estimatedEffort: z.int().min(1).max(5).parse(row.estimatedEffort),
+        problemStatement: z.string().parse(row.problemStatement),
+        questionText: z.string().nullable().parse(row.questionText ?? null),
+      })),
+      totalCount: parseSqlCount(countRows[0]?.totalCount),
+      clusters: clusterRows.map((row) => ({
+        questionCluster: z.string().min(1).parse(row.questionCluster),
+        questionText: z.string().nullable().parse(row.questionText ?? null),
+        sampleTargetPage: z.string().min(1).parse(row.sampleTargetPage),
+        taskCount: parseSqlCount(row.taskCount),
+      })),
+    };
+  }
+
+  async lockBrandForBatch(brandId: string) {
+    const lock = this.db.kind === "postgresql" ? " FOR UPDATE" : "";
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT id, owner_id AS "ownerId", status, frozen_at AS "frozenAt" FROM brand WHERE id = ?${lock}`,
+      [brandId],
     );
-    return rows.map((row) => ({
-      task: taskRow.parse(row),
-      businessImportance: z.int().min(1).max(3).parse(row.businessImportance),
-      verifiedEvidence: z.union([z.literal(0), z.literal(1)]).parse(row.verifiedEvidence),
-      estimatedEffort: z.int().min(1).max(5).parse(row.estimatedEffort),
-    }));
+    return row
+      ? z.object({
+          id: brandIdSchema,
+          ownerId: z.string().min(1),
+          status: z.string(),
+          frozenAt: z.string().nullable(),
+        }).parse(row)
+      : null;
+  }
+
+  async lockTasksByIds(ownerId: string, brandId: string, taskIds: string[]) {
+    if (taskIds.length === 0) return [];
+    const lock = this.db.kind === "postgresql" ? " FOR UPDATE" : "";
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${taskColumns}
+       FROM optimization_task
+       WHERE owner_id = ? AND brand_id = ? AND id IN (${sqlPlaceholders(taskIds.length)})
+       ORDER BY id ASC${lock}`,
+      [ownerId, brandId, ...taskIds],
+    );
+    return rows.map((row) => taskRow.parse(row));
+  }
+
+  async listOpenDedupeSlots(ownerId: string, brandId: string, clusters: string[]) {
+    if (clusters.length === 0) return [];
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT id, question_cluster AS "questionCluster", target_page AS "targetPage", gap_type AS "gapType"
+       FROM optimization_task
+       WHERE owner_id = ? AND brand_id = ? AND status NOT IN ('closed', 'dismissed')
+         AND question_cluster IN (${sqlPlaceholders(clusters.length)})`,
+      [ownerId, brandId, ...clusters],
+    );
+    return rows.map((row) =>
+      z.object({
+        id: brandIdSchema,
+        questionCluster: z.string().min(1),
+        targetPage: z.string().min(1),
+        gapType: gapTypeSchema,
+      }).parse(row),
+    );
+  }
+
+  async readBatchOperations(ownerId: string, operationKeys: string[]) {
+    if (operationKeys.length === 0) return [];
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT operation_id AS "operationId", fingerprint, result
+       FROM brand_operation
+       WHERE owner_id = ? AND operation_id IN (${sqlPlaceholders(operationKeys.length)})`,
+      [ownerId, ...operationKeys],
+    );
+    return rows.map((row) =>
+      z.object({
+        operationId: z.string().min(1),
+        fingerprint: z.string(),
+        result: z.string(),
+      }).parse(row),
+    );
+  }
+
+  async batchUpdateTasks(params: {
+    ownerId: string;
+    brandId: string;
+    taskIds: string[];
+    status: TaskStatus;
+    completionNote: string | null;
+    dismissReason: string | null;
+    retestConclusion: string | null;
+    updatedAt: string;
+  }) {
+    if (params.taskIds.length === 0) return;
+    const setClauses = ["status = ?", "updated_at = ?"];
+    const values: QueryValue[] = [params.status, params.updatedAt];
+    if (params.completionNote !== null) {
+      setClauses.push("completion_note = ?");
+      values.push(params.completionNote);
+    }
+    if (params.dismissReason !== null) {
+      setClauses.push("dismiss_reason = ?");
+      values.push(params.dismissReason);
+    }
+    if (params.retestConclusion !== null) {
+      setClauses.push("retest_conclusion = ?");
+      values.push(params.retestConclusion);
+    }
+    await queryWithParameters(
+      this.db,
+      `UPDATE optimization_task SET ${setClauses.join(", ")}
+       WHERE owner_id = ? AND brand_id = ? AND id IN (${sqlPlaceholders(params.taskIds.length)})`,
+      [...values, params.ownerId, params.brandId, ...params.taskIds],
+    );
+  }
+
+  async recordBatchOperations(
+    records: Array<{
+      ownerId: string;
+      operationId: string;
+      fingerprint: string;
+      result: string;
+      createdAt: string;
+      scope: string;
+    }>,
+  ) {
+    if (records.length === 0) return;
+    const placeholders = records.map(() => "(?, ?, ?, ?, ?, ?)").join(", ");
+    const values: QueryValue[] = records.flatMap((item) => [
+      item.ownerId,
+      item.operationId,
+      item.fingerprint,
+      item.result,
+      item.createdAt,
+      item.scope,
+    ]);
+    await queryWithParameters(
+      this.db,
+      `INSERT INTO brand_operation (owner_id, operation_id, fingerprint, result, created_at, scope)
+       VALUES ${placeholders}
+       ON CONFLICT (owner_id, operation_id) DO NOTHING`,
+      values,
+    );
   }
 
   async getFinding(id: string) {

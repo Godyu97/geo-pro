@@ -7,6 +7,7 @@ import { formatNumber } from "@/lib/i18n/format";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { brandFixtureOrigin, brandIntakeOrigin } from "../brands/intake";
 import { ApplyMockContentButton, ApplyMockPublicationButton } from "@/features/functional-mock/run-buttons";
+import { safeOptimizationReturnTo } from "../optimization/filters";
 import { workspaceBrandViewer } from "../team-access/brand-scope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -443,13 +444,18 @@ export default async function ContentListPage({
     }));
   const fixtureSampling = Boolean(brandFixtureOrigin(await headers()));
   const mockLane = brandIntakeOrigin(await headers())?.mode === "mock";
-  const related = relatedLinks(t, brandId);
   const operationId = typeof params.op === "string" ? params.op : "";
   const prefillCluster = typeof params.cluster === "string" ? params.cluster : "";
   const prefillPrimaryPage = typeof params.primaryPage === "string"
     ? normalizeBriefPrimaryPage(params.primaryPage)
     : "";
   const prefillTaskId = typeof params.taskId === "string" ? params.taskId : "";
+  const optimizationReturnTo = safeOptimizationReturnTo(params.returnTo)
+    ?? (prefillTaskId ? `/dashboard/optimization?brandId=${encodeURIComponent(brandId)}` : null);
+  const related = [
+    ...relatedLinks(t, brandId),
+    ...(optimizationReturnTo ? [{ href: optimizationReturnTo, label: t("backToOptimizationList") }] : []),
+  ];
   const batchError = batchUiError(params.batchError);
   const exportError = exportUiError(params.exportError);
   const exported = canEdit && operationId ? await readExportJob(connection, session.user.id, brandId, operationId) : null;
@@ -492,7 +498,14 @@ export default async function ContentListPage({
 
       {canEdit ? (
         <section className={panelClass} aria-labelledby="new-brief-heading">
-          <h2 id="new-brief-heading" className="text-lg font-semibold">{t("newBrief")}</h2>
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <h2 id="new-brief-heading" className="text-lg font-semibold">{t("newBrief")}</h2>
+            {optimizationReturnTo ? (
+              <Button asChild variant="outline" size="sm" className={actionClass}>
+                <Link href={optimizationReturnTo} prefetch={false}>{t("backToOptimizationList")}</Link>
+              </Button>
+            ) : null}
+          </div>
           <form key={`${prefillCluster}::${prefillPrimaryPage}::${prefillTaskId}`} action={saveBriefAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
             <input type="hidden" name="brandId" value={brandId} />
             {prefillTaskId ? <input type="hidden" name="optimizationTaskId" value={prefillTaskId} /> : null}
@@ -579,7 +592,9 @@ export default async function ContentListPage({
                 <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <Link
-                      href={`/dashboard/content/briefs/${brief.id}`}
+                      href={optimizationReturnTo
+                        ? `/dashboard/content/briefs/${brief.id}?returnTo=${encodeURIComponent(optimizationReturnTo)}`
+                        : `/dashboard/content/briefs/${brief.id}`}
                       prefetch={false}
                       className="break-words font-medium underline-offset-4 hover:underline"
                     >
