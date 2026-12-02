@@ -5,6 +5,7 @@ import type { DatabaseConnection, QueryConnection } from "../../lib/db/connectio
 import { BrandDao } from "../brands/dao.ts";
 import { CapabilityDao } from "../capabilities/dao.ts";
 import { formalRunEligibility } from "../capabilities/rules.ts";
+import { PromptDao } from "../prompts/dao.ts";
 import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
 import type {
   ArriveSamplingPlanInput,
@@ -74,6 +75,8 @@ export type SamplingPlanView = {
   spentMinor: number;
   pendingMinor: number;
   trendThresholdPp: number;
+  promptSetId: string | null;
+  repeatCount: 1 | 2 | 3;
   createdAt: string;
   versions: Array<{
     version: number;
@@ -112,6 +115,8 @@ function toView(versions: readonly SamplingPlanRecord[], slots: readonly Samplin
     spentMinor: current.spentMinor,
     pendingMinor: current.pendingMinor,
     trendThresholdPp: current.trendThresholdPp,
+    promptSetId: current.promptSetId,
+    repeatCount: current.repeatCount,
     createdAt: current.createdAt,
     versions: versions.map((row) => ({
       version: row.version,
@@ -260,6 +265,10 @@ export async function saveSamplingPlan(
     const ownerId = access.ownerId;
     const owned = await new BrandDao(tx).owned(ownerId, input.brandId);
     if (!owned) return { error: "NOT_FOUND" as const };
+    if (input.promptSetId) {
+      const boundSet = await new PromptDao(tx, input.brandId).version(input.promptSetId);
+      if (!boundSet) return { error: "INVALID_INPUT" as const };
+    }
     const selectedIds = [...new Set(input.slots.flatMap((slot) => "manual" in slot ? [] : [slot.channelId]))];
     const selected = await new CapabilityDao(tx).latestByIds(selectedIds);
     const manualByChannel = new Map(
@@ -281,6 +290,8 @@ export async function saveSamplingPlan(
       spentMinor: input.spentMinor,
       pendingMinor: input.pendingMinor,
       trendThresholdPp,
+      promptSetId: input.promptSetId ?? null,
+      repeatCount: input.repeatCount ?? 1,
       createdAt: now,
     };
     const slots: SamplingSlotRecord[] = [];

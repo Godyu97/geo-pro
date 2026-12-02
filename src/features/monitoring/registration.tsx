@@ -19,10 +19,12 @@ const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center";
 export async function MonitoringRegistration({
   brandId,
   promptSetId,
+  planId,
   initialResult,
 }: {
   brandId?: string;
   promptSetId?: string;
+  planId?: string;
   initialResult?: RegistrationResult;
 }) {
   const session = await requireSession();
@@ -30,7 +32,7 @@ export async function MonitoringRegistration({
   const t = await getTranslator("monitoring");
   const messages = getMessages(locale).monitoring;
   const intake = brandIntakeOrigin(await headers());
-  const result = initialResult ?? await readRegistration(session.user.id, brandId, promptSetId);
+  const result = initialResult ?? await readRegistration(session.user.id, brandId, promptSetId, planId);
   const canWrite = result.kind === "ready" ? result.role !== "read_only" : false;
   if (result.kind === "unavailable") {
     return (
@@ -84,16 +86,31 @@ export async function MonitoringRegistration({
             </div>
           )}
           {result.kind === "ready" && result.sets.length === 0 && (
-            <div className={emptyClass}>
-              <p>{t("noPromptSet")}</p>
-              <Button asChild variant="outline" className={actionClass}>
-                <Link href={`/dashboard/brands/${result.brand.id}/questions`} prefetch={false}>{t("openQuestions")}</Link>
-              </Button>
+            <div className="space-y-3">
+              {result.planError && (
+                <div role="alert" className="space-y-2 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm leading-6 [overflow-wrap:anywhere]">
+                  <p>{result.planError === "PLAN_NOT_ACTIVE" ? t("planNotActive") : t("planMismatch")}</p>
+                  <div className="flex flex-wrap gap-3">
+                    <Link href={`/dashboard/monitoring/plans?brandId=${encodeURIComponent(result.brand.id)}`} prefetch={false} className="underline underline-offset-4">
+                      {t("backToPlans")}
+                    </Link>
+                    <Link href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(result.brand.id)}`} prefetch={false} className="underline underline-offset-4">
+                      {t("clearPlanParam")}
+                    </Link>
+                  </div>
+                </div>
+              )}
+              <div className={emptyClass}>
+                <p>{t("noPromptSet")}</p>
+                <Button asChild variant="outline" className={actionClass}>
+                  <Link href={`/dashboard/brands/${result.brand.id}/questions`} prefetch={false}>{t("openQuestions")}</Link>
+                </Button>
+              </div>
             </div>
           )}
           {result.kind === "ready" && result.sets.length > 0 && (
             <RegistrationForm
-              key={`${result.brand.id}:${result.selectedPromptSetId ?? ""}:${result.promptSetMismatch ? "mismatch" : "ok"}`}
+              key={`${result.brand.id}:${result.planPreset?.planId ?? ""}:${result.planError ?? "none"}:${result.selectedPromptSetId ?? ""}:${result.promptSetMismatch ? "mismatch" : "ok"}`}
               locale={locale}
               messages={messages}
               brandId={result.brand.id}
@@ -106,6 +123,8 @@ export async function MonitoringRegistration({
               canWrite={canWrite}
               initialPromptSetId={result.selectedPromptSetId}
               promptSetMismatch={result.promptSetMismatch}
+              planPreset={result.planPreset}
+              planError={result.planError}
             />
           )}
         </CardContent>

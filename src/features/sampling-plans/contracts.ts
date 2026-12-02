@@ -24,6 +24,8 @@ export const samplingSlotInputSchema = z.strictObject({
   costMinor: minorAmountSchema,
 });
 
+export const planRepeatCountSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+
 export const createSamplingPlanSchema = z.strictObject({
   action: z.literal("create"),
   brandId: brandIdSchema,
@@ -34,6 +36,8 @@ export const createSamplingPlanSchema = z.strictObject({
   pendingMinor: minorAmountSchema,
   nextAt: instantSchema,
   trendThresholdPp: trendThresholdPpSchema.optional(),
+  promptSetId: brandIdSchema.optional(),
+  repeatCount: planRepeatCountSchema.optional(),
   slots: z.array(samplingSlotInputSchema).min(1).max(32),
 });
 

@@ -12,6 +12,7 @@ import { createTranslator } from "@/lib/i18n/translate";
 import { createOperationId } from "@/lib/operation-id";
 import type { PreviewSnapshot } from "./contracts";
 import { formatMinorUnits } from "./format";
+import type { PlanRegistrationError, PlanRegistrationPreset } from "./service";
 
 type Copy = Messages["monitoring"];
 type SetOption = { id: string; version: number; region: string; language: string; questionCount: number; naturalCount: number };
@@ -28,7 +29,7 @@ const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center ar
 
 export function RegistrationForm({
   locale, messages, brandId, brandName, sets, channels, grant, recent, emailVerified, canWrite = true,
-  initialPromptSetId, promptSetMismatch = false,
+  initialPromptSetId, promptSetMismatch = false, planPreset = null, planError = null,
 }: {
   locale: Locale;
   messages: Copy;
@@ -42,20 +43,23 @@ export function RegistrationForm({
   canWrite?: boolean;
   initialPromptSetId?: string | null;
   promptSetMismatch?: boolean;
+  planPreset?: PlanRegistrationPreset | null;
+  planError?: PlanRegistrationError | null;
 }) {
   const t = createTranslator(locale, messages);
   const router = useRouter();
-  const resolvedInitialSetId = promptSetMismatch
+  const planBlocked = Boolean(planError);
+  const resolvedInitialSetId = planBlocked || promptSetMismatch
     ? ""
     : (initialPromptSetId && sets.some((item) => item.id === initialPromptSetId)
       ? initialPromptSetId
       : (sets[0]?.id ?? ""));
   const [setId, setSetId] = useState(resolvedInitialSetId);
-  const [track, setTrack] = useState<"model_api" | "consumer_ui">("model_api");
-  const [selected, setSelected] = useState<string[]>([]);
-  const [repeats, setRepeats] = useState(1);
+  const [track, setTrack] = useState<"model_api" | "consumer_ui">(planPreset?.track ?? "model_api");
+  const [selected, setSelected] = useState<string[]>(planBlocked ? [] : (planPreset?.channelIds ?? []));
+  const [repeats, setRepeats] = useState<number>(planPreset?.repeats ?? 1);
   const [network, setNetwork] = useState<"on" | "off" | "unknown">("unknown");
-  const [currency, setCurrency] = useState(grant?.currency ?? "CNY");
+  const [currency, setCurrency] = useState(grant?.currency ?? planPreset?.currency ?? "CNY");
   const [upper, setUpper] = useState("");
   const [preview, setPreview] = useState<{ snapshot: PreviewSnapshot; token: string; operationId: string } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -69,7 +73,7 @@ export function RegistrationForm({
   }
 
   async function submit(action: "preview" | "accept") {
-    if (pending) return;
+    if (pending || planBlocked) return;
     if (action === "accept" && !preview) return;
     if (action === "preview" && !setId) {
       setStatus(t("promptSetMismatch"));
@@ -125,7 +129,33 @@ export function RegistrationForm({
     : formatNumber(locale, 0);
   return (
     <form className="min-w-0 space-y-5" onSubmit={(event) => event.preventDefault()}>
-      <fieldset disabled={pending || !canWrite} className="min-w-0 space-y-4">
+      {planError && (
+        <div role="alert" className="space-y-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm leading-6 [overflow-wrap:anywhere]">
+          <p>{planError === "PLAN_NOT_ACTIVE" ? t("planNotActive") : t("planMismatch")}</p>
+          <div className="flex flex-wrap gap-3">
+            <Link href={`/dashboard/monitoring/plans?brandId=${encodeURIComponent(brandId)}`} prefetch={false} className="underline underline-offset-4">
+              {t("backToPlans")}
+            </Link>
+            <Link href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(brandId)}`} prefetch={false} className="underline underline-offset-4">
+              {t("clearPlanParam")}
+            </Link>
+          </div>
+        </div>
+      )}
+      {!planError && planPreset && (
+        <div className="space-y-1.5 rounded-xl border bg-muted/30 px-3.5 py-2.5 text-sm leading-6 [overflow-wrap:anywhere]">
+          <p>{t("planPrefillNotice", { id: planPreset.planId.slice(0, 8), version: formatNumber(locale, planPreset.version) })}</p>
+          {planPreset.missingChannelIds.length > 0 && (
+            <p className="text-muted-foreground">{t("planChannelMissing", { channels: planPreset.missingChannelIds.join(", ") })}</p>
+          )}
+          <div>
+            <Link href={`/dashboard/monitoring/plans?brandId=${encodeURIComponent(brandId)}`} prefetch={false} className="underline underline-offset-4">
+              {t("backToPlans")}
+            </Link>
+          </div>
+        </div>
+      )}
+      <fieldset disabled={pending || !canWrite || planBlocked} className="min-w-0 space-y-4">
         {!emailVerified && (
           <p className="rounded-xl border border-dashed bg-muted/20 px-3.5 py-2.5 text-sm leading-6 text-muted-foreground">
             {t("verifyEmail")}
@@ -312,8 +342,8 @@ export function RegistrationForm({
             type="button"
             variant="outline"
             className={actionClass}
-            disabled={pending || !setId || selected.length === 0}
-            aria-disabled={pending || !setId || selected.length === 0}
+            disabled={pending || planBlocked || !setId || selected.length === 0}
+            aria-disabled={pending || planBlocked || !setId || selected.length === 0}
             onClick={() => void submit("preview")}
           >
             {t("preview")}
@@ -321,8 +351,8 @@ export function RegistrationForm({
           <Button
             type="button"
             className={actionClass}
-            disabled={pending || !preview}
-            aria-disabled={pending || !preview}
+            disabled={pending || planBlocked || !preview}
+            aria-disabled={pending || planBlocked || !preview}
             onClick={() => void submit("accept")}
           >
             {t("accept")}

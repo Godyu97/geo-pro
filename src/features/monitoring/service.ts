@@ -10,6 +10,8 @@ import { readUserCapabilities } from "../capabilities/service";
 import { PromptDao } from "../prompts/dao";
 import { QuotaDao } from "../quotas/dao";
 import { grantState } from "../quotas/ledger";
+import { SamplingPlanDao } from "../sampling-plans/dao";
+import { SamplingDueDao } from "../sampling-plans/due-dao";
 import { MonitoringDao } from "./dao";
 import { authorizeBrandViewer, workspaceBrandViewer } from "../team-access/brand-scope";
 import { SamplingProtocolDao } from "./protocol-dao";
@@ -19,15 +21,29 @@ import {
   summarizePromptSet,
   summarizeSamplingGrant,
 } from "./readiness.ts";
-import { selectRegistrationPromptSet } from "./rules.ts";
+import { selectPlanRegistrationChannels, selectRegistrationPromptSet } from "./rules.ts";
 
-export async function readRegistration(actorId: string, brandId?: string, promptSetId?: string) {
+export type PlanRegistrationPreset = {
+  planId: string;
+  version: number;
+  track: "model_api" | "consumer_ui";
+  channelIds: string[];
+  missingChannelIds: string[];
+  repeats: 1 | 2 | 3;
+  currency: string;
+  boundPromptSetId: string | null;
+};
+
+export type PlanRegistrationError = "PLAN_MISMATCH" | "PLAN_NOT_ACTIVE";
+
+export async function readRegistration(actorId: string, brandId?: string, promptSetId?: string, planId?: string) {
   try {
     const connection = getConnection();
     const brands = new BrandDao(connection);
     const requested = brandId === undefined ? null : brandIdSchema.safeParse(brandId);
     if (requested && !requested.success) return { kind: "not-found" as const };
-    const requestedPromptSet = promptSetId === undefined ? null : brandIdSchema.safeParse(promptSetId.trim());
+    const hasPlanParam = planId !== undefined;
+    const requestedPlan = planId === undefined ? null : brandIdSchema.safeParse(planId.trim());
     const scope = requested?.success
       ? await authorizeBrandViewer(connection, actorId, requested.data)
       : await workspaceBrandViewer(connection, actorId, undefined);
@@ -38,23 +54,88 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
     const brand = { id: selected.id, name: selected.fields.name };
     const quotas = new QuotaDao(connection);
     const promptDao = new PromptDao(connection, brand.id);
-    const [versions, capabilities, grant, ledger, recent] = await Promise.all([
+    const planDao = new SamplingPlanDao(connection);
+    const monitoringDao = new MonitoringDao(connection);
+    const [versions, capabilities, grant, ledger, recent, planVersions] = await Promise.all([
       promptDao.versions(),
       readUserCapabilities(),
       quotas.grant(brand.id, "sampling"),
       quotas.ledger(brand.id, "sampling"),
-      new MonitoringDao(connection).recent(brand.id, 10),
+      monitoringDao.recent(brand.id, 10),
+      requestedPlan?.success ? planDao.versions(scope.ownerId, requestedPlan.data) : Promise.resolve([]),
     ]);
     if (!capabilities.items) return { kind: "unavailable" as const, traceId: capabilities.traceId };
-    const extraMatched = requestedPromptSet?.success && !versions.some((item) => item.id === requestedPromptSet.data)
-      ? await promptDao.version(requestedPromptSet.data)
-      : null;
-    const promptSelection = selectRegistrationPromptSet(versions, promptSetId, extraMatched);
     const time = new Date().toISOString();
+    let planError: PlanRegistrationError | null = null;
+    let planPreset: PlanRegistrationPreset | null = null;
+    let planPromptSetId: string | undefined;
+
+    if (hasPlanParam) {
+      const latestPlan = planVersions[planVersions.length - 1] ?? null;
+      if (!requestedPlan?.success || !latestPlan || latestPlan.brandId !== brand.id || latestPlan.ownerId !== scope.ownerId) {
+        planError = "PLAN_MISMATCH";
+      } else if (latestPlan.phase !== "active") {
+        planError = "PLAN_NOT_ACTIVE";
+      } else {
+        const planSlots = await planDao.slotsForPlans(scope.ownerId, [latestPlan.id]);
+        if (latestPlan.promptSetId) {
+          planPromptSetId = latestPlan.promptSetId;
+        } else {
+          const dueRuns = await new SamplingDueDao(connection).runsForPlan(scope.ownerId, latestPlan.id);
+          const latestDueWithSet = [...dueRuns].reverse().find((row) => row.promptSetId !== null);
+          if (latestDueWithSet?.promptSetId) {
+            planPromptSetId = latestDueWithSet.promptSetId;
+          } else {
+            const latestAcceptedRun = [...dueRuns].reverse().find((row) => row.monitoringRunId !== null);
+            if (latestAcceptedRun?.monitoringRunId) {
+              const linkedRun = await monitoringDao.runForOwner(scope.ownerId, latestAcceptedRun.monitoringRunId);
+              if (linkedRun && linkedRun.brandId === brand.id) {
+                planPromptSetId = linkedRun.promptSetId;
+              }
+            }
+          }
+        }
+        const channelSelection = selectPlanRegistrationChannels(
+          planSlots.map((slot) => ({
+            id: slot.id,
+            channelId: slot.channelId,
+            at: slot.at,
+            status: slot.status,
+            manual: slot.manual === 1,
+          })),
+          capabilities.items.map((item) => ({ channelId: item.channelId, kind: item.kind })),
+          time,
+        );
+        planPreset = {
+          planId: latestPlan.id,
+          version: latestPlan.version,
+          track: channelSelection.track,
+          channelIds: channelSelection.channelIds,
+          missingChannelIds: channelSelection.missingChannelIds,
+          repeats: latestPlan.repeatCount,
+          currency: latestPlan.currency,
+          boundPromptSetId: latestPlan.promptSetId,
+        };
+      }
+    }
+
+    const effectivePromptSetParam = planError ? undefined : (planPromptSetId ?? promptSetId);
+    const effectiveRequestedPromptSet = effectivePromptSetParam === undefined
+      ? null
+      : brandIdSchema.safeParse(effectivePromptSetParam.trim());
+    const extraMatched = effectiveRequestedPromptSet?.success
+      && !versions.some((item) => item.id === effectiveRequestedPromptSet.data)
+      ? await promptDao.version(effectiveRequestedPromptSet.data)
+      : null;
+    const promptSelection = planError
+      ? { sets: versions, selectedPromptSetId: null, promptSetMismatch: false }
+      : selectRegistrationPromptSet(versions, effectivePromptSetParam, extraMatched);
     return {
       kind: "ready" as const,
       brand,
       role: scope.role ?? "read_only",
+      planError,
+      planPreset,
       selectedPromptSetId: promptSelection.selectedPromptSetId,
       promptSetMismatch: promptSelection.promptSetMismatch,
       sets: promptSelection.sets.map((item) => ({

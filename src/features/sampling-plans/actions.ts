@@ -79,6 +79,11 @@ export async function createSamplingPlanAction(formData: FormData) {
     }];
   });
   const threshold = thresholdField(formData.get("trendThresholdPp"));
+  const promptSetId = String(formData.get("promptSetId") ?? "").trim();
+  const repeatCountRaw = formData.get("repeatCount");
+  const repeatCount = typeof repeatCountRaw === "string" && repeatCountRaw.trim() !== ""
+    ? whole(repeatCountRaw.trim())
+    : undefined;
   const parsed = createSamplingPlanFormSchema.safeParse({
     action: "create",
     brandId: String(formData.get("brandId") ?? ""),
@@ -89,6 +94,8 @@ export async function createSamplingPlanAction(formData: FormData) {
     pendingMinor: whole(formData.get("pendingMinor")),
     nextAt: String(formData.get("nextAt") ?? "").trim(),
     ...(threshold === undefined ? {} : { trendThresholdPp: threshold }),
+    ...(promptSetId ? { promptSetId } : {}),
+    ...(repeatCount === undefined ? {} : { repeatCount }),
     slots,
   });
   if (!parsed.success) finish("INVALID_INPUT", returnBrandId);

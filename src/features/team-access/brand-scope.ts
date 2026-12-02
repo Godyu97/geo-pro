@@ -159,6 +159,7 @@ const brandScopedWorkspacePaths = new Set([
   "/dashboard/commercial/deliveries",
   "/dashboard/commercial/orders",
   "/dashboard/commercial/entitlements",
+  "/dashboard/monitoring/plans",
   "/dashboard/settings/approval-policy",
   "/dashboard/reports/shares",
 ]);

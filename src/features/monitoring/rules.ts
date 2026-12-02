@@ -85,3 +85,57 @@ export function selectRegistrationPromptSet<T extends { id: string }>(
     promptSetMismatch: false,
   };
 }
+
+export type PlanRegistrationSlot = {
+  id: string;
+  channelId: string;
+  at: string;
+  status: "scheduled" | "completed" | "failed" | "paused";
+  manual: boolean;
+};
+
+export type PlanRegistrationChannel = {
+  channelId: string;
+  kind: "model_api" | "consumer_ui" | "custom_pipeline";
+};
+
+/** Pick the monitoring track and preselected channel IDs from a plan's due or scheduled slots. */
+export function selectPlanRegistrationChannels(
+  slots: readonly PlanRegistrationSlot[],
+  channels: readonly PlanRegistrationChannel[],
+  now: string,
+): {
+  track: "model_api" | "consumer_ui";
+  channelIds: string[];
+  missingChannelIds: string[];
+} {
+  const scheduled = slots
+    .filter((slot) => slot.status === "scheduled")
+    .sort((left, right) => left.at.localeCompare(right.at) || left.id.localeCompare(right.id));
+  const dueScheduled = scheduled.filter((slot) => slot.at <= now);
+  const targetSlots = dueScheduled.length > 0
+    ? dueScheduled
+    : scheduled.length > 0
+      ? scheduled
+      : [...slots].sort((left, right) => right.at.localeCompare(left.at) || left.id.localeCompare(right.id));
+  const primary = targetSlots[0];
+  if (!primary) {
+    return { track: "model_api", channelIds: [], missingChannelIds: [] };
+  }
+  const track: "model_api" | "consumer_ui" = primary.manual ? "consumer_ui" : "model_api";
+  const trackChannelSet = new Set(
+    channels.filter((channel) => channel.kind === track).map((channel) => channel.channelId),
+  );
+  const uniquePlanChannelIds = [
+    ...new Set(
+      targetSlots
+        .filter((slot) => (slot.manual ? "consumer_ui" : "model_api") === track)
+        .map((slot) => slot.channelId),
+    ),
+  ];
+  return {
+    track,
+    channelIds: uniquePlanChannelIds.filter((id) => trackChannelSet.has(id)).slice(0, 5),
+    missingChannelIds: uniquePlanChannelIds.filter((id) => !trackChannelSet.has(id)),
+  };
+}

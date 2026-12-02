@@ -17,6 +17,8 @@ const planRow = z.object({
   pendingMinor: z.int().min(0),
   createdAt: z.iso.datetime({ precision: 3 }),
   trendThresholdPp: z.number().finite().positive(),
+  promptSetId: brandIdSchema.nullable(),
+  repeatCount: z.union([z.literal(1), z.literal(2), z.literal(3)]),
 });
 
 const slotRow = z.object({
@@ -43,7 +45,8 @@ export type SamplingPlanIdentity = z.infer<typeof planIdentityRow>;
 
 const planColumns = `id, version, brand_id AS "brandId", owner_id AS "ownerId", phase, currency,
   budget_minor AS "budgetMinor", spent_minor AS "spentMinor", pending_minor AS "pendingMinor",
-  created_at AS "createdAt", trend_threshold_pp AS "trendThresholdPp"`;
+  created_at AS "createdAt", trend_threshold_pp AS "trendThresholdPp",
+  prompt_set_id AS "promptSetId", repeat_count AS "repeatCount"`;
 
 const slotColumns = `id, plan_id AS "planId", brand_id AS "brandId", owner_id AS "ownerId",
   channel_id AS "channelId", at, status, manual, cost_minor AS "costMinor"`;
@@ -81,11 +84,12 @@ export class SamplingPlanDao {
       this.db,
       `INSERT INTO sampling_plan (
         id, version, brand_id, owner_id, phase, currency, budget_minor, spent_minor, pending_minor, created_at,
-        trend_threshold_pp
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        trend_threshold_pp, prompt_set_id, repeat_count
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id, row.version, row.brandId, row.ownerId, row.phase, row.currency,
         row.budgetMinor, row.spentMinor, row.pendingMinor, row.createdAt, row.trendThresholdPp,
+        row.promptSetId, row.repeatCount,
       ],
     );
   }

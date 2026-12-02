@@ -775,7 +775,7 @@ test("prompt workspace run confirmation preserves selected frozen promptSetId an
   const form = read("../../src/features/monitoring/registration-form.tsx");
 
   assert.match(promptPage, /runConfirmParams\.set\("promptSetId", result\.selected\.id\)/);
-  assert.match(runPage, /readRegistration\(session\.user\.id, requested, requestedPromptSet\)/);
+  assert.match(runPage, /readRegistration\(session\.user\.id, requested, requestedPromptSet, requestedPlanId\)/);
   assert.match(registration, /initialPromptSetId=\{result\.selectedPromptSetId\}/);
   assert.match(registration, /promptSetMismatch=\{result\.promptSetMismatch\}/);
   assert.match(form, /promptSetMismatch/);

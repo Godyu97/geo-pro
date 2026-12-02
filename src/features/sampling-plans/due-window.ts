@@ -99,6 +99,59 @@ function identityKey(channelId: string, windowId: string, slotId: string) {
   return `${channelId}\u0000${windowId}\u0000${slotId}`;
 }
 
+export type PlanDueStatus = "due" | "upcoming" | "none";
+
+export type PlanDueWindowSummary = {
+  status: PlanDueStatus;
+  timezone: string;
+  nextWindowId: string | null;
+  nextSlotAt: string | null;
+  dueSlotCount: number;
+  upcomingSlotCount: number;
+};
+
+/** Compute the next due window and due/upcoming status for scheduled plan slots in the target timezone. */
+export function assessPlanDueWindow(
+  slots: readonly Pick<DueSlotView, "id" | "at" | "status">[],
+  timeZone: string,
+  now: string,
+): PlanDueWindowSummary {
+  if (!isTimeZone(timeZone) || !Number.isFinite(Date.parse(now))) {
+    return {
+      status: "none",
+      timezone: timeZone,
+      nextWindowId: null,
+      nextSlotAt: null,
+      dueSlotCount: 0,
+      upcomingSlotCount: 0,
+    };
+  }
+  const scheduled = slots
+    .filter((slot) => slot.status === "scheduled")
+    .sort((left, right) => left.at.localeCompare(right.at) || left.id.localeCompare(right.id));
+  if (scheduled.length === 0) {
+    return {
+      status: "none",
+      timezone: timeZone,
+      nextWindowId: null,
+      nextSlotAt: null,
+      dueSlotCount: 0,
+      upcomingSlotCount: 0,
+    };
+  }
+  const dueSlots = scheduled.filter((slot) => slot.at <= now);
+  const upcomingSlots = scheduled.filter((slot) => slot.at > now);
+  const nextSlot = scheduled[0];
+  return {
+    status: dueSlots.length > 0 ? "due" : "upcoming",
+    timezone: timeZone,
+    nextWindowId: nextSlot ? localWindowId(nextSlot.at, timeZone) : null,
+    nextSlotAt: nextSlot?.at ?? null,
+    dueSlotCount: dueSlots.length,
+    upcomingSlotCount: upcomingSlots.length,
+  };
+}
+
 export type DueDecision = {
   pauses: Array<{ id: string; reason: "budget" | "channel" }>;
   official: Array<{ slotId: string; channelId: string; windowId: string; costMinor: number }>;

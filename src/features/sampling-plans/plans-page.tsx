@@ -11,6 +11,7 @@ import { brandIdSchema } from "../brands/contracts";
 import { BrandDao } from "../brands/dao";
 import { readUserCapabilities } from "../capabilities/service";
 import { monitoringTracks } from "../monitoring/contracts";
+import { SamplingProtocolDao } from "../monitoring/protocol-dao";
 import { PromptDao } from "../prompts/dao";
 import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope";
 import { windowIdSchema } from "./contracts";
@@ -26,6 +27,7 @@ import {
 import { listSamplingPlans } from "./commands";
 import type { SamplingPlanView } from "./commands";
 import { listAttachableOfficialRuns, listSamplingDueWindows, manualSheetsForBrand, readSamplingWindowDetail } from "./due-commands";
+import { assessPlanDueWindow, isTimeZone } from "./due-window";
 import { ManualSheetQuestions } from "./manual-sheet-questions";
 
 const fieldClass = "h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
@@ -313,12 +315,14 @@ export default async function SamplingPlansPage({
     );
   }
 
-  const [brand, writeScope, listed, attachable, capabilities] = await Promise.all([
+  const [brand, writeScope, listed, attachable, capabilities, rawPromptVersions, frozenProtocol] = await Promise.all([
     new BrandDao(connection).version(scope.ownerId, scope.brandId),
     authorizeBrandActor(connection, session.user.id, scope.brandId, "write"),
     listSamplingPlans(connection, session.user.id, scope.brandId),
     listAttachableOfficialRuns(connection, session.user.id, scope.brandId),
     readUserCapabilities(),
+    new PromptDao(connection, scope.brandId).versions(),
+    new SamplingProtocolDao(connection).latestFrozenForBrand(scope.ownerId, scope.brandId),
   ]);
   if (!brand) notFound();
   const canWrite = Boolean(writeScope);
@@ -339,8 +343,14 @@ export default async function SamplingPlansPage({
     : await listSamplingDueWindows(connection, session.user.id, plans.map((plan) => plan.id));
   const sheets = await manualSheetsForBrand(connection, scope.brandId, due.runs);
   const sheetByRun = new Map(sheets.map((sheet) => [sheet.runId, sheet]));
+  const allPromptVersions = rawPromptVersions.slice(0, 20);
+  const promptSetById = new Map(allPromptVersions.map((set) => [set.id, set]));
+  const brandTimeZone = frozenProtocol?.timezone && isTimeZone(frozenProtocol.timezone)
+    ? frozenProtocol.timezone
+    : "Asia/Shanghai";
+  const pageNow = new Date().toISOString();
   const promptVersions = canWrite && plans.some((plan) => plan.phase === "active")
-    ? (await new PromptDao(connection, scope.brandId).versions()).slice(0, 20).map((set) => ({
+    ? allPromptVersions.map((set) => ({
       id: set.id,
       version: set.version,
       questions: set.content.questions
@@ -406,12 +416,76 @@ export default async function SamplingPlansPage({
         )
       ) : plans.map((plan) => {
         const planChannelIds = [...new Set(plan.slots.map((slot) => slot.channelId))];
+        const dueSummary = plan.phase === "active"
+          ? assessPlanDueWindow(plan.slots, brandTimeZone, pageNow)
+          : null;
+        const boundPromptSet = plan.promptSetId ? promptSetById.get(plan.promptSetId) ?? null : null;
+        const boundPromptLabel = plan.promptSetId
+          ? (boundPromptSet
+            ? t("planBoundPromptVersion", {
+              version: formatNumber(locale, boundPromptSet.version),
+              id: plan.promptSetId.slice(0, 8),
+            })
+            : t("planBoundPromptId", { id: plan.promptSetId.slice(0, 8) }))
+          : t("planBoundPromptUnset");
         return (
         <section key={plan.id} aria-labelledby={`plan-${plan.id}`} className="min-w-0 space-y-4 rounded-2xl border bg-card p-4 sm:p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <h2 id={`plan-${plan.id}`} className="text-lg font-semibold">{t("currentVersion", { version: plan.version })}</h2>
-            <Badge variant="secondary">{phaseLabel[plan.phase]}</Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              {dueSummary ? (
+                <Badge
+                  data-due-status={dueSummary.status}
+                  variant={dueSummary.status === "due" ? "default" : "outline"}
+                >
+                  {dueSummary.status === "due"
+                    ? t("dueStatusDue")
+                    : dueSummary.status === "upcoming"
+                      ? t("dueStatusUpcoming")
+                      : t("dueStatusNone")}
+                </Badge>
+              ) : null}
+              <Badge variant="secondary">{phaseLabel[plan.phase]}</Badge>
+            </div>
           </div>
+          {dueSummary ? (
+            <div className="min-w-0 space-y-2 rounded-xl border bg-muted/30 p-3 text-sm">
+              {dueSummary.nextWindowId && dueSummary.nextSlotAt ? (
+                <p className="[overflow-wrap:anywhere]">
+                  {t("nextDueWindowLine", {
+                    window: dueSummary.nextWindowId,
+                    timezone: dueSummary.timezone,
+                    at: showTime(locale, dueSummary.nextSlotAt),
+                  })}
+                </p>
+              ) : (
+                <p className="text-muted-foreground">{t("dueStatusNone")}</p>
+              )}
+              {dueSummary.dueSlotCount > 0 ? (
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {t("dueSlotCountLine", { count: formatNumber(locale, dueSummary.dueSlotCount) })}
+                </p>
+              ) : null}
+              {canWrite ? (
+                <div className="pt-1">
+                  <Button asChild variant={dueSummary.status === "due" ? "default" : "outline"} className="h-auto min-h-9 max-w-full whitespace-normal">
+                    <Link
+                      href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(scope.brandId)}&planId=${encodeURIComponent(plan.id)}`}
+                      prefetch={false}
+                    >
+                      {t("startRunFromPlan")}
+                    </Link>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          <p className="text-sm [overflow-wrap:anywhere]">
+            {t("planBoundSummary", {
+              promptSet: boundPromptLabel,
+              repeats: formatNumber(locale, plan.repeatCount),
+            })}
+          </p>
           <dl className="grid gap-3 rounded-xl bg-muted/50 p-3 sm:grid-cols-3">
             {([
               [t("budgetMinor"), plan.budgetMinor],
@@ -695,6 +769,29 @@ export default async function SamplingPlansPage({
             </label>
             <span className="mt-1 block text-xs text-muted-foreground">{t("trendThresholdHint")}</span>
           </div>
+          <label className="text-sm">
+            <span className="mb-1 block text-muted-foreground">{t("boundPromptSet")}</span>
+            <select name="promptSetId" defaultValue={allPromptVersions[0]?.id ?? ""} className={fieldClass}>
+              <option value="">{t("boundPromptSetNone")}</option>
+              {allPromptVersions.map((set) => (
+                <option key={set.id} value={set.id}>
+                  {t("boundPromptSetOption", {
+                    version: formatNumber(locale, set.version),
+                    region: set.region,
+                    language: set.language,
+                  })}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-muted-foreground">{t("repeatCountLabel")}</span>
+            <select name="repeatCount" defaultValue="1" className={fieldClass}>
+              {[1, 2, 3].map((value) => (
+                <option key={value} value={String(value)}>{formatNumber(locale, value)}</option>
+              ))}
+            </select>
+          </label>
           <label className="text-sm sm:col-span-2 lg:col-span-3">
             <span className="mb-1 block text-muted-foreground">{t("nextAt")}</span>
             <input name="nextAt" required placeholder="2026-11-18T00:00:00.000Z" className={fieldClass} />

@@ -24,6 +24,7 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
   const query = await searchParams;
   const requested = Array.isArray(query.brandId) ? "" : query.brandId;
   const requestedPromptSet = Array.isArray(query.promptSetId) ? "" : query.promptSetId;
+  const requestedPlanId = Array.isArray(query.planId) ? "" : query.planId;
   const locale = await getLocale();
   const [t, tm, tb, tq] = await Promise.all([
     getTranslator("capabilities"),
@@ -33,12 +34,13 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
   ]);
   const [result, registration] = await Promise.all([
     readUserCapabilities(),
-    readRegistration(session.user.id, requested, requestedPromptSet),
+    readRegistration(session.user.id, requested, requestedPromptSet, requestedPlanId),
   ]);
   const validRequested = requested && brandIdSchema.safeParse(requested).success ? requested : undefined;
   const retryParams = new URLSearchParams();
   if (requested) retryParams.set("brandId", requested);
   if (requestedPromptSet !== undefined) retryParams.set("promptSetId", requestedPromptSet);
+  if (requestedPlanId !== undefined) retryParams.set("planId", requestedPlanId);
   const retryHref = retryParams.size ? `${confirmPath}?${retryParams.toString()}` : confirmPath;
   const unavailableOverviewHref = validRequested
     ? `${overviewPath}?brandId=${encodeURIComponent(validRequested)}`
@@ -136,7 +138,7 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
           <RunConfirmForm locale={locale} messages={getMessages(locale).capabilities} channels={result.items} />
         </Card>
       )}
-      <MonitoringRegistration brandId={requested} promptSetId={requestedPromptSet} initialResult={registration} />
+      <MonitoringRegistration brandId={requested} promptSetId={requestedPromptSet} planId={requestedPlanId} initialResult={registration} />
     </div>
   );
 }

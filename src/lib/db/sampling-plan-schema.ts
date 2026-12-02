@@ -17,6 +17,8 @@ export const samplingPlan = pgTable("sampling_plan", {
   pendingMinor: integer("pending_minor").notNull(),
   createdAt: text("created_at").notNull(),
   trendThresholdPp: doublePrecision("trend_threshold_pp").notNull().default(10),
+  promptSetId: text("prompt_set_id"),
+  repeatCount: integer("repeat_count").notNull().default(1),
 }, (table) => [
   primaryKey({ columns: [table.id, table.version] }),
   index("sampling_plan_owner_idx").on(table.brandId, table.ownerId, table.id),
@@ -25,6 +27,8 @@ export const samplingPlan = pgTable("sampling_plan", {
     and length(${table.currency}) = 3
     and ${table.budgetMinor} >= 0 and ${table.spentMinor} >= 0 and ${table.pendingMinor} >= 0
     and ${table.trendThresholdPp} > 0
+    and (${table.promptSetId} is null or length(${table.promptSetId}) = 36)
+    and ${table.repeatCount} between 1 and 3
     and length(${table.ownerId}) between 1 and 128
     and length(${table.createdAt}) between 20 and 40`),
 ]);
