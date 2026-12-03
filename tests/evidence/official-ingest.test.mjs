@@ -47,6 +47,18 @@ test("official receipt capture keeps an empty set, a missing set, and unknown ne
   assert.equal(officialAttemptCapture("{").citationSetState, "missing");
 });
 
+test("historical unanchored receipts remain readable", () => {
+  const captured = officialAttemptCapture(JSON.stringify({
+    responseId: "resp-historical", modelVersion: "fixture", networkTrigger: "triggered",
+    citationSetState: "complete", citations: [{ url: "https://docs.example/guide", title: null, position: 1 }],
+  }));
+  assert.equal(captured.citationSetState, "complete");
+  assert.deepEqual(captured.citations, [{
+    rawUrl: "https://docs.example/guide", citationOrigin: "provider_native", positionLabel: "1",
+    ownership: "unknown", pageStatus: "unknown",
+  }]);
+});
+
 function capability(actorId, overrides = {}) {
   return {
     action: "record", actorId, operationId: randomUUID(), expectedVersion: null, channelId: null,
@@ -168,7 +180,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         geo_sampling: { citation_support: "complete" },
         usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
         output: [{ type: "message", content: [
-          { type: "output_text", text: "甲可考虑；", annotations: [{ type: "url_citation", url: "https://yi.example.com/observed" }] },
+          { type: "output_text", text: "甲可考虑；", annotations: [{ type: "url_citation", url: "https://yi.example.com/observed?version=2&utm_source=fixture#spec" }] },
           { type: "output_text", text: "乙不适合本需求。", annotations: [] },
         ] }],
       },
@@ -177,7 +189,10 @@ for (const kind of ["sqlite", "postgresql"]) {
     const officialCases = {
       complete: receipt({
         responseId: "resp-complete", networkTrigger: "triggered", citationSetState: "complete",
-        citations: [{ url: "https://public.example/guide", title: "公开说明", position: 1 }],
+        citations: [
+          { url: "https://public.example/guide#one", title: "公开说明", position: 1 },
+          { url: "https://public.example/guide#two", title: "另一个小节", position: 2 },
+        ],
       }),
       empty: receipt({
         responseId: "resp-empty", networkTrigger: "not_triggered", citationSetState: "complete", citations: [],
@@ -248,10 +263,12 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(complete.observation.observedRegion, "unknown");
     assert.equal(complete.observation.newSession, "unknown");
     assert.equal(complete.observation.productMode, "unknown");
+    assert.equal(complete.observation.citationSetState, "complete");
     assert.equal(complete.citationPool.inC, true);
     assert.equal(complete.citationPool.cited, true);
     assert.equal(complete.citations.length, 1);
     assert.equal(complete.citations[0].citationOrigin, "provider_native");
+    assert.equal(complete.citations[0].rawUrl, "https://public.example/guide#one");
     assert.equal(complete.citations[0].normalizedUrl, "https://public.example/guide");
     assert.equal(complete.citations.some((item) => item.rawUrl.includes("caller.example")), false);
     const completeRead = await readObservation(db, owner, complete.observation.id);
@@ -259,6 +276,12 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(completeRead.capture.actualMinor, 3);
     assert.equal(completeRead.capture.currency, "CNY");
     assert.equal(completeRead.observation.capturedAt, time);
+    assert.deepEqual(completeRead.citations, complete.citations);
+    const [storedAttempt] = await queryWithParameters(db, "SELECT receipt FROM monitoring_attempt WHERE id = ?", [complete.observation.attemptId]);
+    assert.deepEqual(officialAttemptCapture(storedAttempt.receipt).citations.map(({ rawUrl, positionLabel }) => [rawUrl, positionLabel]), [
+      ["https://public.example/guide#one", "1"],
+      ["https://public.example/guide#two", "2"],
+    ]);
     assert.deepEqual(completeRead.source, {
       runId: accepted.id,
       slotId: complete.observation.slotId,
@@ -321,8 +344,11 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(partial.observation.citationSetState, "partial");
     assert.equal(partial.citationPool.inC, false);
     assert.equal(partial.citationPool.reason, "partial");
-    assert.deepEqual(partial.citations.map(({ citationOrigin, rawUrl }) => [citationOrigin, rawUrl]),
-      [["provider_native", "https://yi.example.com/observed"]]);
+    assert.deepEqual(partial.citations.map(({ citationOrigin, rawUrl, normalizedUrl }) => ({ citationOrigin, rawUrl, normalizedUrl })), [{
+      citationOrigin: "provider_native",
+      rawUrl: "https://yi.example.com/observed?version=2&utm_source=fixture#spec",
+      normalizedUrl: "https://yi.example.com/observed?version=2",
+    }]);
 
     const replay = await ingestAdoptedObservation(db, owner, ingestInput(complete.observation.slotId), clock, cache);
     assert.equal(replay.replayed, true);

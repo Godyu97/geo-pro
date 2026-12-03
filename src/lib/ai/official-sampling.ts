@@ -66,15 +66,10 @@ export type OfficialSamplingConfig = {
 const MILLION = 1_000_000;
 const MAX_TEXT = 8000;
 
-function isHttpUrl(value: string) {
-  const parsed = URL.parse(value);
-  return Boolean(
-    parsed &&
-      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-      !parsed.username &&
-      !parsed.password &&
-      !parsed.hash,
-  );
+function parseCredentialFreeHttpUrl(value: string) {
+  const url = URL.parse(value);
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return null;
+  return url.username || url.password ? null : url;
 }
 
 const rateSchema = z.strictObject({
@@ -88,7 +83,7 @@ export const officialPriceTableSchema = z.strictObject({
 });
 
 export const officialSamplingConfigSchema = z.strictObject({
-  baseUrl: z.string().trim().min(1).max(300).refine(isHttpUrl),
+  baseUrl: z.string().trim().min(1).max(300).refine((value) => !value.includes("#") && parseCredentialFreeHttpUrl(value) !== null),
   apiKey: z.string().trim().min(1).max(500),
   productEntry: z.string().trim().min(1).max(200),
   priceTable: officialPriceTableSchema,
@@ -222,9 +217,9 @@ export function officialNetworkFacts(trigger: OfficialNetworkTrigger, searchRequ
 }
 
 function citationUrl(value: string | undefined) {
-  if (!value || value.length > 2000 || !isHttpUrl(value)) return null;
-  const normalized = new URL(value).toString();
-  return normalized.length <= 2000 ? normalized : null;
+  if (!value || value.length > 2000) return null;
+  const href = parseCredentialFreeHttpUrl(value)?.href;
+  return href && href.length <= 2000 ? href : null;
 }
 
 function citationsFrom(items: Array<{ url?: string; title?: string }> | undefined) {

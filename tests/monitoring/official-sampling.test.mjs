@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { recordCapability } from "../../src/features/capabilities/commands.ts";
+import { ingestAdoptedObservation, readObservation } from "../../src/features/evidence/commands.ts";
 import { changeMaintenanceGrant } from "../../src/features/maintenance/core.ts";
 import { acceptMonitoringRun, previewMonitoringRun } from "../../src/features/monitoring/commands.ts";
 import { cancelMonitoringRun, continueMonitoringRun, executeMonitoringRun, pauseMonitoringRun, reconcileMonitoringCost } from "../../src/features/monitoring/execution.ts";
@@ -13,8 +14,9 @@ import { createSamplingProtocol, freezeSamplingProtocol, pinSamplingProtocol } f
 import { createOfficialSamplingPort, officialSamplingPortFromEnv } from "../../src/features/monitoring/official-port.ts";
 import { PromptDao } from "../../src/features/prompts/dao.ts";
 import { updateQuota } from "../../src/features/quotas/commands.ts";
-import { interpretOfficialPayload, parseOfficialReceipt, safeFailureOfficialSample, serializeOfficialReceipt } from "../../src/lib/ai/official-sampling.ts";
+import { interpretOfficialPayload, officialSamplingConfigSchema, parseOfficialReceipt, safeFailureOfficialSample, serializeOfficialReceipt } from "../../src/lib/ai/official-sampling.ts";
 import { classifyLabels, officialAttemptCapture } from "../../src/features/evidence/rules.ts";
+import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -146,7 +148,10 @@ function message(...content) {
 }
 
 function scriptedBody(code) {
-  if (code === "Q01" || code === "Q06") return payload(code, { network_trigger: "triggered", citations: [{ url: `https://example.com/${code}`, title: "来源" }] });
+  if (code === "Q01") return payload(code, { network_trigger: "triggered" }, {
+    output: [message(textPart(`官方回答 ${code}`, [{ type: "url_citation", url: "https://docs.example/guide#spec", title: "来源" }]))],
+  });
+  if (code === "Q06") return payload(code, { network_trigger: "triggered", citations: [{ url: "https://example.com/Q06", title: "来源" }] });
   if (code === "Q02") return payload(code, { network_trigger: "triggered" }, {
     output: [message(textPart("官方回答 ", []), textPart(code, []))],
   });
@@ -266,6 +271,42 @@ test("a broken connection after POST does not authorize another request", async 
   });
   assert.equal(result.disposition, "unknown");
   assert.equal(server.requests.length, 1);
+});
+
+test("official evidence URLs retain anchors and enforce protocol, credential and length boundaries", () => {
+  const config = { baseUrl: "https://api.example/v1", apiKey, productEntry: "official-responses", priceTable };
+  assert.equal(officialSamplingConfigSchema.safeParse(config).success, true);
+  for (const baseUrl of [`${config.baseUrl}#section`, `${config.baseUrl}#`]) {
+    assert.equal(officialSamplingConfigSchema.safeParse({ ...config, baseUrl }).success, false);
+  }
+
+  const validUrl = "https://docs.example/guide?version=2#spec";
+  const invalidUrls = [
+    "ftp://docs.example/guide#spec",
+    "https://fixture-user@docs.example/guide#spec",
+    "https://:fixture-password@docs.example/guide#spec",
+    "https://docs.example/guide#" + "x".repeat(2000),
+    "https://docs.example/guide#" + "节".repeat(300),
+  ];
+  const input = {
+    httpStatus: 200, requestedModel: "fixture-model", requestedNetworkMode: "off",
+    citationCapability: "complete", priceTable, currency: "CNY", upperMinor: 100,
+  };
+  const sample = interpretOfficialPayload({
+    ...input,
+    payload: payload("URL", { citations: [validUrl, ...invalidUrls].map((url) => ({ url })) }),
+  });
+  const expected = [{ url: validUrl, title: null, position: 1 }];
+  assert.equal(sample.citationSetState, "partial");
+  assert.deepEqual(sample.citations, expected);
+
+  const receipt = parseOfficialReceipt(serializeOfficialReceipt({
+    ...sample,
+    citationSetState: "complete",
+    citations: [...sample.citations, ...invalidUrls.map((url, index) => ({ url, title: null, position: index + 2 }))],
+  }));
+  assert.equal(receipt.citationSetState, "partial");
+  assert.deepEqual(receipt.citations, expected);
 });
 
 test("official receipts retain intact URLs and downgrade incomplete citation sets", () => {
@@ -554,8 +595,18 @@ for (const kind of ["sqlite", "postgresql"]) {
     });
     assert.deepEqual(receipts.filter(({ code }) => code === "Q01").map(({ receipt }) => receipt), Array(2).fill({
       responseId: "resp-Q01", modelVersion: "fixture-model", networkTrigger: "triggered", citationSetState: "complete",
-      citations: [{ url: "https://example.com/Q01", title: "来源", position: 1 }],
+      citations: [{ url: "https://docs.example/guide#spec", title: "来源", position: 1 }],
     }));
+    const ingested = await ingestAdoptedObservation(db, owner, {
+      action: "ingest-adopted", brandId: brand, slotId: withCode("Q01")[0].id,
+      operationId: randomUUID(), brandName: fields.name, aliases: [], officialWebsite: null,
+    }, clock, memoryCache());
+    assert.equal(ingested.error, undefined, ingested.error);
+    const evidence = await readObservation(db, owner, ingested.observation.id);
+    assert.equal(evidence.observation.citationSetState, "complete");
+    assert.deepEqual(evidence.citations.map(({ rawUrl, normalizedUrl, citationOrigin }) => ({ rawUrl, normalizedUrl, citationOrigin })), [{
+      rawUrl: "https://docs.example/guide#spec", normalizedUrl: "https://docs.example/guide", citationOrigin: "provider_native",
+    }]);
     for (const [code, state] of [["Q02", "complete"], ["Q03", "missing"]]) {
       const saved = receipts.filter((entry) => entry.code === code).map((entry) => entry.receipt);
       assert.deepEqual(saved.map((receipt) => [receipt.citationSetState, receipt.citations.length]), [[state, 0], [state, 0]], code);
