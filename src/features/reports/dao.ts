@@ -224,10 +224,11 @@ export class ReportDao {
   }
 
   async supersedeSnapshot(ownerId: string, snapshotId: string) {
-    await this.query(
-      `UPDATE report_snapshot SET status = 'superseded' WHERE id = ? AND owner_id = ? AND status = 'created'`,
+    const updated = await this.query(
+      `UPDATE report_snapshot SET status = 'superseded' WHERE id = ? AND owner_id = ? AND status = 'created' RETURNING id`,
       [snapshotId, ownerId],
     );
+    return updated.length === 1;
   }
 
   async listSnapshots(ownerId: string, brandId: string, limit = 20) {

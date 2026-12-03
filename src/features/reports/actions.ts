@@ -27,6 +27,7 @@ const pageErrors = new Set<ReportError>([
   "BEFORE_WINDOW_AFTER_EFFECTIVE",
   "AFTER_WINDOW_BEFORE_EFFECTIVE",
   "WINDOWS_MISSING_ANSWERS",
+  "SNAPSHOT_MEMBERSHIP_UNAVAILABLE",
   "LOOP_NOT_READY",
   "CONFLICT",
   "NOT_FOUND",
@@ -110,7 +111,7 @@ export async function reviseSavedSnapshotAction(formData: FormData) {
   const brandId = String(formData.get("brandId") ?? "");
   const parsed = savedReviseSchema.safeParse({
     brandId,
-    operationId: randomUUID(),
+    operationId: formData.get("operationId"),
     snapshotId: formData.get("snapshotId"),
     locale,
   });

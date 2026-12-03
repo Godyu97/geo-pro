@@ -26,6 +26,7 @@ export type SnapshotPayloadInput = {
   intent: "business_loop" | "diagnostic";
   loopCompleted: boolean;
   metrics: SnapshotComparisons;
+  windowObservationIds?: SnapshotComparisons["windowObservationIds"];
   windows: {
     before: { start: string; endExclusive: string };
     after: { start: string; endExclusive: string };
@@ -109,6 +110,7 @@ export function buildSnapshotDocument(input: SnapshotPayloadInput) {
     locale: input.locale,
     timezone: input.timezone,
     windows: input.windows,
+    window_observation_ids: input.windowObservationIds ?? input.metrics.windowObservationIds,
     comparisons: {
       mention_rate: metricBlock(input.metrics.comparisons.mention_rate),
       recommendation_rate: metricBlock(input.metrics.comparisons.recommendation_rate),

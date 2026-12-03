@@ -16,7 +16,7 @@ import {
 import { compareWindows, computeD7DueAt, resolveLoopGate } from "../../src/features/reports/rules.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
-import { correctRecommendation, saveComparisonFixture, saveLegacySnapshot } from "./saved-observations.mjs";
+import { correctRecommendation, saveComparisonFixture, saveLateObservation, saveLegacySnapshot } from "./saved-observations.mjs";
 import { loadSnapshotComparisons, snapshotObservationsQuery } from "../../src/features/reports/snapshot-comparisons.ts";
 import {
   generateSavedSnapshot,
@@ -416,12 +416,29 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(next.comparisons.recommendation_rate.delta_pp, 100);
     assert.equal(next.comparisons.official_site_citation_rate.delta_pp, null);
 
-    const savedRevised = await reviseSavedSnapshot(db, owner, {
+    const lateId = await saveLateObservation(db, owner, shared.after.samples[0].observationId);
+    const previouslyUnknown = shared.after.samples[2].observationId;
+    assert.ok(savedDocument.comparisons.official_site_citation_rate.excluded_samples.after.some(
+      (row) => row.observation_id === previouslyUnknown && row.reason === "unknown_label",
+    ));
+    await correctRecommendation(db, shared.before.samples[2].observationId, { recommended: "false", officialSiteCited: "true" });
+    await correctRecommendation(db, previouslyUnknown, { recommended: "true", officialSiteCited: "false" });
+    const savedRevisionInput = {
       brandId,
       operationId: randomUUID(),
       snapshotId: savedReport.snapshot.id,
       locale: "zh-CN",
-    }, clock, options);
+    };
+    const concurrent = await Promise.all(Array.from({ length: 2 }, () =>
+      reviseSavedSnapshot(db, owner, savedRevisionInput, clock, options)));
+    const [savedRevised] = concurrent.filter((result) => result.reused === false);
+    assert.ok(savedRevised);
+    assert.deepEqual(concurrent.map((result) => result.snapshot?.id), [savedRevised.snapshot.id, savedRevised.snapshot.id]);
+    const replay = await reviseSavedSnapshot(db, owner, savedRevisionInput, clock, options);
+    assert.equal(replay.reused, true);
+    assert.equal(replay.snapshot.id, savedRevised.snapshot.id);
+    const linked = await queryWithParameters(db, "SELECT id FROM report_snapshot WHERE predecessor_id = ?", [savedReport.snapshot.id]);
+    assert.deepEqual(linked.map((row) => row.id), [savedRevised.snapshot.id]);
     assert.equal(savedRevised.error, undefined);
     assert.equal(savedRevised.snapshot.predecessorId, savedReport.snapshot.id);
     assert.equal(savedRevised.previous.status, "superseded");
@@ -429,16 +446,78 @@ for (const kind of ["sqlite", "postgresql"]) {
     const savedPrevious = await readSnapshot(db, owner, savedReport.snapshot.id, options);
     assert.equal(savedPrevious.json, savedFiles.json);
     assert.equal(savedPrevious.html, savedFiles.html);
+    assert.equal(savedPrevious.snapshot.htmlSha256, savedReport.snapshot.htmlSha256);
     const savedNext = JSON.parse((await readSnapshot(db, owner, savedRevised.snapshot.id, options)).json);
+    assert.equal(JSON.stringify(savedNext).includes(lateId), false, "late answer must be absent throughout the successor");
+    assert.deepEqual(savedNext.window_observation_ids, savedDocument.window_observation_ids);
     assert.equal(savedNext.predecessor_id, savedReport.snapshot.id);
     assert.equal(savedNext.comparisons.recommendation_rate.delta_pp, 100);
     assert.equal(savedNext.evidence[shared.after.samples[1].observationId].analysis_version, 2);
+    const newlyJudged = savedNext.comparisons.official_site_citation_rate.queries.find((query) =>
+      query.after.observation_ids.includes(previouslyUnknown));
+    assert.equal(newlyJudged.after.denominator, 1);
     const savedAgain = await reviseSavedSnapshot(db, owner, {
       brandId, operationId: randomUUID(), snapshotId: savedReport.snapshot.id, locale: "zh-CN",
     }, clock, options);
     assert.equal(savedAgain.error, "CONFLICT");
 
+    const historicalDocument = { ...savedDocument };
+    delete historicalDocument.window_observation_ids;
+    const historical = await saveLegacySnapshot(db, owner, brandId, saved.retest.id, historicalDocument);
+    const reads = [];
+    const traced = { ...db, query(sql, values) {
+      reads.push({ sql, values });
+      return db.query(sql, values);
+    } };
+    const recovered = await reviseSavedSnapshot(traced, owner, {
+      ...savedRevisionInput, snapshotId: historical.id, operationId: randomUUID(),
+    }, clock, options);
+    assert.equal(recovered.snapshot.predecessorId, historical.id);
+    assert.equal(reads.some(({ sql }) => sql.includes("o.captured_at >=")), false);
+    const lookups = reads.filter(({ sql }) => sql.includes('captured_at AS "capturedAt" FROM answer_observation'));
+    assert.equal(lookups.length, 1);
+    const [lookup] = lookups;
+    assert.deepEqual(new Set(lookup.values), new Set([
+      owner, brandId, shared.before.samples[3].observationId, shared.after.samples[3].observationId,
+    ]));
+    const membershipPlan = await db.query(`${explain} ${lookup.sql}`, lookup.values);
+    t.diagnostic(`bounded historical membership query: ${membershipPlan.map((row) => row.detail ?? row["QUERY PLAN"]).slice(0, 2).join(" | ")}`);
+    const recoveredDoc = JSON.parse((await readSnapshot(db, owner, recovered.snapshot.id, options)).json);
+    for (const side of ["before", "after"]) {
+      assert.deepEqual(new Set(recoveredDoc.window_observation_ids[side]), new Set(savedDocument.window_observation_ids[side]));
+    }
+    assert.equal(JSON.stringify(recoveredDoc).includes(lateId), false);
+
+    const removedId = shared.before.samples[3].observationId; // Modified question, absent from every included list.
+    const unrecoverable = await saveLegacySnapshot(db, owner, brandId, saved.retest.id, historicalDocument);
+    await queryWithParameters(db, "DELETE FROM answer_observation WHERE id = ?", [removedId]);
+    const missing = await reviseSavedSnapshot(db, owner, {
+      ...savedRevisionInput, snapshotId: savedRevised.snapshot.id, operationId: randomUUID(),
+    }, clock, options);
+    const missingFiles = await readSnapshot(db, owner, missing.snapshot.id, options);
+    const missingParent = await readSnapshot(db, owner, savedRevised.snapshot.id, options);
+    const missingDoc = JSON.parse(missingFiles.json);
+    assert.equal(missingFiles.source.sourceMissing, true);
+    assert.equal(missingFiles.source.missingObservationCount, 1);
+    assert.deepEqual(missingParent.source, missingFiles.source);
+    assert.equal(missingDoc.source_missing, true);
+    assert.deepEqual(missingDoc.window_observation_ids, savedDocument.window_observation_ids);
+    assert.equal(Object.hasOwn(missingDoc.evidence, removedId), false);
+    for (const metric of Object.values(missingDoc.comparisons)) {
+      assert.deepEqual(metric.unavailable_observation_count, { before: 1, after: 0 });
+    }
+    assert.equal(JSON.stringify(missingDoc).includes(lateId), false);
+    assert.equal(missingParent.json, JSON.stringify(savedNext));
+    const blocked = await reviseSavedSnapshot(db, owner, {
+      ...savedRevisionInput, snapshotId: unrecoverable.id, operationId: randomUUID(),
+    }, clock, options);
+    assert.equal(blocked.error, "SNAPSHOT_MEMBERSHIP_UNAVAILABLE");
+    t.diagnostic(`issue 287: ${savedReport.snapshot.id.slice(0, 8)} → ${savedRevised.snapshot.id.slice(0, 8)}; before/after 4/4; late ${lateId.slice(0, 8)} absent; missing ${removedId.slice(0, 8)} counted once; replay 1 child`);
+
     const legacy = await saveLegacySnapshot(db, owner, brandId, retest.retest.id);
+    assert.equal((await reviseSavedSnapshot(db, owner, {
+      ...savedRevisionInput, snapshotId: legacy.id, operationId: randomUUID(),
+    }, clock, options)).error, "SNAPSHOT_MEMBERSHIP_UNAVAILABLE");
     const legacySuccessor = await reviseReport(db, owner, {
       action: "revise-report", brandId, operationId: randomUUID(), snapshotId: legacy.id,
       before: shared.before, after: shared.after, locale: "en", metric: "official_site_citation_rate",
@@ -451,7 +530,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(snapshotList.get(legacy.id).metric, "recommendation_rate");
     assert.equal(snapshotList.get(legacy.id).comparisons, undefined);
     assert.equal(snapshotList.get(legacy.id).cost.cost.known[0].minor, 3);
-    assert.equal(snapshotList.get(legacySuccessor.snapshot.id).comparisons.official_site_citation_rate.common_query_count, 1);
+    assert.equal(snapshotList.get(legacySuccessor.snapshot.id).comparisons.official_site_citation_rate.common_query_count, 2);
     const englishFiles = await readSnapshot(db, owner, legacySuccessor.snapshot.id, options);
     assert.match(englishFiles.html, /<h2>Mention rate<\/h2>/);
     assert.match(englishFiles.html, /<h2>Recommendation rate<\/h2>[\s\S]*?\+100\.0pp/);

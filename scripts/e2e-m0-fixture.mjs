@@ -4,10 +4,11 @@ import { recordCapability } from "../src/features/capabilities/commands.ts";
 import { changeMaintenanceGrant } from "../src/features/maintenance/core.ts";
 import { executeMonitoringRun } from "../src/features/monitoring/execution.ts";
 import { updateQuota } from "../src/features/quotas/commands.ts";
+import { ReportDao } from "../src/features/reports/dao.ts";
 import { saveSamplingPlan } from "../src/features/sampling-plans/commands.ts";
 import { driveDueSamplingWindow } from "../src/features/sampling-plans/due-commands.ts";
 import { getConnection, queryWithParameters } from "../src/lib/db/connection.ts";
-import { correctRecommendation, saveComparisonFixture, saveLegacySnapshot } from "../tests/reports/saved-observations.mjs";
+import { correctRecommendation, saveComparisonFixture, saveLateObservation, saveLegacySnapshot } from "../tests/reports/saved-observations.mjs";
 
 const [command, payloadText] = process.argv.slice(2);
 const payload = JSON.parse(payloadText ?? "{}");
@@ -124,6 +125,17 @@ try {
   } else if (command === "correct-observation") {
     await correctRecommendation(db, payload.observationId);
     process.stdout.write(JSON.stringify({ corrected: payload.observationId }));
+  } else if (command === "report-late-observation") {
+    const observationId = await saveLateObservation(db, payload.userId, payload.observationId);
+    process.stdout.write(JSON.stringify({ observationId }));
+  } else if (command === "report-legacy-membership") {
+    const parent = await new ReportDao(db).findSnapshot(payload.userId, payload.snapshotId);
+    if (!parent || parent.brandId !== payload.brandId) throw new Error("Missing fixture parent");
+    const document = payload.document;
+    delete document.window_observation_ids;
+    document.comparisons.recommendation_rate.unavailable_observation_count.before = 1;
+    const { id } = await saveLegacySnapshot(db, payload.userId, payload.brandId, parent.retestId, document);
+    process.stdout.write(JSON.stringify({ snapshotId: id }));
   } else if (command === "report-history") {
     await correctRecommendation(db, payload.observationId);
     const result = await saveLegacySnapshot(db, payload.userId, payload.brandId, payload.retestId);

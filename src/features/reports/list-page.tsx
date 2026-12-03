@@ -394,6 +394,7 @@ export default async function ReportsListPage({
     || params.error === "NOT_FOUND" || params.error === "SERVICE_UNAVAILABLE" || params.error === "WINDOW_NOT_DUE"
     || params.error === "FORBIDDEN" || params.error === "NO_COMPARISON"
     || params.error === "WINDOWS_NOT_ORDERED" || params.error === "WINDOWS_MISSING_ANSWERS"
+    || params.error === "SNAPSHOT_MEMBERSHIP_UNAVAILABLE"
     || params.error === "BEFORE_WINDOW_AFTER_EFFECTIVE" || params.error === "AFTER_WINDOW_BEFORE_EFFECTIVE"
     ? params.error
     : null;
@@ -623,6 +624,7 @@ export default async function ReportsListPage({
             publications={publications}
             publicationId={publicationId}
             error={actionError ? t(actionError) : null}
+            linkToComparison={actionError === "SNAPSHOT_MEMBERSHIP_UNAVAILABLE"}
             downgraded={params.notice === "diagnostic-downgrade"}
             t={t}
           />
@@ -732,8 +734,15 @@ export default async function ReportsListPage({
                   <form action={reviseSavedSnapshotAction} className="mt-3 print:hidden">
                     <input type="hidden" name="brandId" value={brandId} />
                     <input type="hidden" name="snapshotId" value={item.id} />
+                    <input type="hidden" name="operationId" value={item.id} />
                     <Button type="submit" variant="outline" className={actionClass}>{t("reviseSnapshot")}</Button>
                   </form>
+                ) : null}
+                {canWrite && item.status === "created" && view?.metric && !view.comparisons ? (
+                  <div className="mt-3 space-y-1 print:hidden">
+                    <p className="break-words">{t("SNAPSHOT_MEMBERSHIP_UNAVAILABLE")}</p>
+                    <a href="#comparison-heading" className="underline">{t("requestTitle")}</a>
+                  </div>
                 ) : null}
                 <SnapshotCostLines
                   view={view?.cost}

@@ -2168,6 +2168,7 @@
     "BEFORE_WINDOW_AFTER_EFFECTIVE": "The selected before window ends after the publication took effect. Choose an end date at or before the effective time in the form's time zone.",
     "AFTER_WINDOW_BEFORE_EFFECTIVE": "The selected after window starts before the publication took effect. Choose a start date at or after the effective time in the form's time zone.",
     "WINDOWS_MISSING_ANSWERS": "Both windows need saved answers for this brand and track. Adjust the dates or save the missing answers, then try again.",
+    "SNAPSHOT_MEMBERSHIP_UNAVAILABLE": "The full sample lists for this historical snapshot could not be recovered. Start a new same-scope comparison using the form below.",
     "LOOP_NOT_READY": "A verified effective time is required before creating a business-loop D+7 todo.",
     "CONFLICT": "Conflict. Refresh and retry.",
     "SERVICE_UNAVAILABLE": "The report file could not be saved or read. Try again shortly.",

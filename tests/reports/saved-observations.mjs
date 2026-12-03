@@ -89,14 +89,15 @@ export async function saveComparisonFixture(db, owner, brandId) {
   };
 }
 
-export async function saveLegacySnapshot(db, ownerId, brandId, retestId) {
+export async function saveLegacySnapshot(db, ownerId, brandId, retestId, historicalDocument) {
   const id = randomUUID();
-  const json = JSON.stringify({
-    schema_version: "report-v3", report_id: id, metric: "recommendation_rate",
+  const document = historicalDocument ?? {
+    schema_version: "report-v3", metric: "recommendation_rate",
     summary: { common_query_count: 3, delta_pp: 10 },
     cost: { status: "summarized", known: [{ currency: "CNY", minor: 3 }], pending_count: 1 },
     labor: { status: "not_applicable", reason: "unrecorded" },
-  });
+  };
+  const json = JSON.stringify({ ...document, report_id: id });
   const html = "<!doctype html><h1>Historical recommendation rate</h1><p>CNY 3 minor units</p>";
   const sha = (value) => createHash("sha256").update(value).digest("hex");
   await new ReportDao(db).insertSnapshot({
@@ -108,11 +109,28 @@ export async function saveLegacySnapshot(db, ownerId, brandId, retestId) {
   return { id, json, html };
 }
 
-export async function correctRecommendation(db, observationId) {
+export async function correctRecommendation(db, observationId, changes = {}) {
   const dao = new EvidenceDao(db);
   const previous = await dao.latestAnalysis(observationId);
   await dao.insertAnalysis({
     ...previous, id: randomUUID(), version: previous.version + 1, recommended: "true",
     revisedFrom: previous.id, status: "classified", createdAt: "2026-11-11T12:00:00.000Z",
+    ...changes,
   });
+}
+
+export async function saveLateObservation(db, ownerId, observationId) {
+  const evidence = new EvidenceDao(db);
+  const source = await evidence.observationForOwner(ownerId, observationId);
+  const slotId = randomUUID();
+  const id = randomUUID();
+  const createdAt = "2026-11-20T13:00:00.000Z";
+  await queryWithParameters(db, `INSERT INTO monitoring_slot
+    (id, run_id, brand_id, question_id, natural_question, channel_id, channel_version, repeat_index, status, created_at)
+    SELECT ?, run_id, brand_id, question_id, natural_question, channel_id, channel_version, 2, 'queued', ?
+    FROM monitoring_slot WHERE id = ?`, [slotId, createdAt, source.slotId]);
+  await evidence.insertObservation({ ...source, id, slotId, createdAt });
+  const analysis = await evidence.latestAnalysis(observationId);
+  await evidence.insertAnalysis({ ...analysis, id: randomUUID(), observationId: id, recommended: "false", createdAt });
+  return id;
 }

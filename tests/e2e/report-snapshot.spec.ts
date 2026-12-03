@@ -518,6 +518,8 @@ test("report snapshots keep the current download readable and recoverable", asyn
         await expect(main.getByText(brandName, { exact: true })).toHaveCount(0);
         const historyRow = main.getByRole("listitem").filter({ has: page.locator(`a[href="/api/reports/snapshots/${legacy.id}?format=json"]`) });
         await expect(historyRow.getByText(current.legacyMetric, { exact: true })).toBeVisible();
+        await expect(historyRow.getByText(entryCopy[locale].membershipUnavailable, { exact: true })).toBeVisible();
+        await expect(historyRow.getByRole("link", { name: entryCopy[locale].comparison, exact: true })).toHaveAttribute("href", "#comparison-heading");
         await expect(historyRow.getByText(current.businessAbsent, { exact: true })).toBeVisible();
         await expect(historyRow.getByText(current.executionAbsent, { exact: true })).toBeVisible();
         await expect(historyRow.getByText(current.visibilityAbsent, { exact: true })).toBeVisible();
@@ -692,6 +694,7 @@ const entryCopy = {
     modified: "题版本已变更",
     recommendation: "3 道共同题 · +66.7pp",
     corrected: "3 道共同题 · +100.0pp",
+    membershipUnavailable: "无法还原这份历史快照的完整前后窗样本。请使用下方的同口径对比表单重新发起比较。",
     citation: "1 道共同题 · N/A",
     missing: "找不到该品牌或报告资源。",
   },
@@ -709,6 +712,7 @@ const entryCopy = {
     modified: "Question version changed",
     recommendation: "3 common questions · +66.7pp",
     corrected: "3 common questions · +100.0pp",
+    membershipUnavailable: "The full sample lists for this historical snapshot could not be recovered. Start a new same-scope comparison using the form below.",
     citation: "1 common question · N/A",
     missing: "Brand or report resource was not found.",
   },
@@ -794,6 +798,9 @@ test("report page starts a saved-observation comparison without typed samples", 
       }
     }
 
+    const late = reportFixture("report-late-observation", {
+      userId: accounts[0]?.userId, observationId: after.samples[0].observationId,
+    });
     reportFixture("correct-observation", { observationId: after.samples[1].observationId });
     await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
     await page.setViewportSize({ width: 375, height: 800 });
@@ -809,8 +816,11 @@ test("report page starts a saved-observation comparison without typed samples", 
     expect(successorId).not.toBe(snapshotId);
     const successor = JSON.parse(await (await context.request.get(`/api/reports/snapshots/${successorId}?format=json`)).text());
     expect(successor.predecessor_id).toBe(snapshotId);
+    expect(successor.window_observation_ids).toEqual(document.window_observation_ids);
+    expect(JSON.stringify(successor)).not.toContain(late.observationId);
     expect(successor.comparisons.recommendation_rate.delta_pp).toBe(100);
     expect(successor.evidence[after.samples[1].observationId].analysis_version).toBe(2);
+    console.info(`Issue 287 browser: ${snapshotId.slice(0, 8)} → ${successorId.slice(0, 8)}; late ${late.observationId.slice(0, 8)} absent.`);
 
     for (const locale of ["zh-CN", "en"] as const) {
       const current = entryCopy[locale];
@@ -823,6 +833,29 @@ test("report page starts a saved-observation comparison without typed samples", 
         await expect(main.getByRole("button", { name: current.revise, exact: true })).toBeVisible();
         if (width === 375) await page.screenshot({ path: `${shots}/revised-${locale}-375.png`, fullPage: false });
         await expectNoOverflow(page);
+      }
+    }
+
+    const legacy = reportFixture("report-legacy-membership", {
+      userId: accounts[0]?.userId, brandId, snapshotId, document,
+    });
+    for (const locale of ["zh-CN", "en"] as const) {
+      const current = entryCopy[locale];
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      await page.setViewportSize({ width: 375, height: 800 });
+      await page.goto(href);
+      const legacyCard = page.getByRole("listitem").filter({
+        has: page.locator(`a[href="/api/reports/snapshots/${legacy.snapshotId}?format=json"]`),
+      });
+      await activateFromKeyboard(page, legacyCard.getByRole("button", { name: current.revise, exact: true }));
+      await expect(page.getByRole("alert").filter({ hasText: current.membershipUnavailable })).toBeVisible();
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        const restart = page.getByRole("link", { name: current.comparison, exact: true });
+        await expect(restart).toHaveAttribute("href", "#comparison-heading");
+        await expectNoOverflow(page);
+        if (width === 375) await activateFromKeyboard(page, restart);
+        await expect(page.getByRole("region", { name: current.comparison }).getByRole("button", { name: current.submit })).toBeVisible();
       }
     }
 

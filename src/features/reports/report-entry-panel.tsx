@@ -53,6 +53,7 @@ export function ReportEntryPanel({
   publications,
   publicationId,
   error,
+  linkToComparison,
   downgraded,
   t,
 }: {
@@ -60,15 +61,17 @@ export function ReportEntryPanel({
   publications: readonly ReportPublicationOption[];
   publicationId?: string;
   error: string | null;
+  linkToComparison: boolean;
   downgraded: boolean;
   t: ReportsTranslator;
 }) {
   return (
     <div className="min-w-0 space-y-4">
       {error ? <p role="alert" className="break-words text-sm leading-6">{error}</p> : null}
+      {linkToComparison ? <a href="#comparison-heading" className="text-sm underline">{t("requestTitle")}</a> : null}
       {downgraded ? <p role="status" className="break-words text-sm leading-6">{t("downgradeNotice")}</p> : null}
       <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4" aria-labelledby="comparison-heading">
-        <h2 id="comparison-heading" className="text-lg font-semibold">{t("requestTitle")}</h2>
+        <h2 id="comparison-heading" tabIndex={-1} className="text-lg font-semibold">{t("requestTitle")}</h2>
         <p className="break-words text-sm leading-6 text-muted-foreground">{t("requestHint")}</p>
         <form action={requestSavedComparisonAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
           <input type="hidden" name="brandId" value={brandId} />

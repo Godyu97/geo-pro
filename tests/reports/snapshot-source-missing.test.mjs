@@ -119,6 +119,9 @@ test("observation ids are read from report-v4 comparisons and historical query l
     queries: [{ before: { observation_ids: ["old-before"] }, after: { observation_ids: ["old-after", "gone"] } }],
   };
   assert.deepEqual(referencedObservationIds(current).sort(), ["gone", "keep", "later"]);
+  assert.deepEqual(referencedObservationIds({
+    ...current, window_observation_ids: { before: ["keep", "gone", "excluded-only"], after: ["later", "keep"] },
+  }).sort(), ["excluded-only", "gone", "keep", "later"]);
   assert.deepEqual(referencedObservationIds(historical).sort(), ["gone", "old-after", "old-before"]);
   assert.deepEqual(referencedObservationIds({ schema_version: "report-v3", metric: "mention_rate" }), []);
 });

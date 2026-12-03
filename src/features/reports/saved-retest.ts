@@ -20,6 +20,7 @@ import {
 } from "./commands.ts";
 import { resolveLoopGate } from "./rules.ts";
 import { loadSnapshotComparisons } from "./snapshot-comparisons.ts";
+import { readFrozenSnapshotWindows } from "./snapshot-membership.ts";
 import { orderedWindowBounds, readSavedWindows, windowObservationsQuery, type SavedWindows } from "./window-observations.ts";
 
 const day = z.iso.date();
@@ -67,13 +68,6 @@ export const savedReviseSchema = z.strictObject({
 export type SavedReviseInput = z.infer<typeof savedReviseSchema>;
 
 type Clock = () => string;
-
-const snapshotWindowSchema = z.object({
-  windows: z.object({
-    before: z.object({ start: day, endExclusive: day }),
-    after: z.object({ start: day, endExclusive: day }),
-  }),
-});
 
 function carrier(track: WindowSample["track"], entityVersion: number, observationId: string): WindowSample {
   return {
@@ -303,7 +297,7 @@ export async function generateSavedSnapshot(
     locale: input.locale,
     metric: "recommendation_rate",
     brandName: await brandName(db, ownerId, input.brandId, brand.id),
-  }, clock, options);
+  }, clock, options, { before: ids.beforeIds, after: ids.afterIds });
 }
 
 export async function reviseSavedSnapshot(
@@ -321,19 +315,24 @@ export async function reviseSavedSnapshot(
   const dao = new ReportDao(db);
   const current = await dao.findSnapshot(ownerId, input.snapshotId);
   if (!current || current.brandId !== input.brandId) return { error: "NOT_FOUND" as ReportError };
+  const existing = await dao.findSnapshotByOperation(input.brandId, input.operationId);
+  if (existing) return existing.predecessorId === current.id
+    ? { snapshot: existing, previous: null, reused: true }
+    : { error: "CONFLICT" as ReportError };
   if (current.status !== "created") return { error: "CONFLICT" as ReportError };
   const retest = await dao.findRetest(ownerId, current.retestId);
   if (!retest || retest.brandId !== input.brandId) return { error: "NOT_FOUND" as ReportError };
   const opened = await readSnapshot(db, actorId, current.id, options);
   if ("error" in opened) return opened;
-  let windows: SavedWindows;
+  let frozen: Awaited<ReturnType<typeof readFrozenSnapshotWindows>>;
   try {
-    windows = snapshotWindowSchema.parse(JSON.parse(opened.json)).windows;
+    frozen = await readFrozenSnapshotWindows(db, ownerId, input.brandId, opened.json, current.timezone);
   } catch {
-    return { error: "INVALID_INPUT" as ReportError };
+    console.error("report-membership-read-failed", { brandId: input.brandId });
+    return { error: "SERVICE_UNAVAILABLE" as ReportError };
   }
-  const ids = await windowIds(db, ownerId, input.brandId, retest.track, current.timezone, windows);
-  if ("error" in ids) return { error: ids.error };
+  if (!frozen) return { error: "SNAPSHOT_MEMBERSHIP_UNAVAILABLE" as ReportError };
+  const { windows, ids } = frozen;
   return reviseReport(db, actorId, {
     action: "revise-report",
     brandId: input.brandId,
@@ -341,15 +340,15 @@ export async function reviseSavedSnapshot(
     snapshotId: current.id,
     before: {
       ...windows.before,
-      samples: ids.beforeIds.map((id) => carrier(retest.track, current.entityVersion, id)),
+      samples: ids.before.map((id) => carrier(retest.track, current.entityVersion, id)),
     },
     after: {
       ...windows.after,
-      samples: ids.afterIds.map((id) => carrier(retest.track, current.entityVersion, id)),
+      samples: ids.after.map((id) => carrier(retest.track, current.entityVersion, id)),
     },
     locale: input.locale,
     metric: "recommendation_rate",
     brandName: await brandName(db, ownerId, input.brandId, brand.id),
     note: "analysis-label-correction",
-  }, clock, options);
+  }, clock, options, ids);
 }

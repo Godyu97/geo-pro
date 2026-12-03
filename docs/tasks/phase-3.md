@@ -92,3 +92,13 @@
 - `owner` 在管理区用键盘确认撤销，刷新后确认委托已结束。`outsider` 随即回读，已撤销和自然到期卡片均隐藏私密名称、证据、业务摘要和快捷入口。撤销后的排队动作为 `stopped`，品牌 API 返回 404，两条委托的品牌读取均返回 403。隔离 Chrome 另验证直接向既有 Group 委托的摘要、筛选与撤销。
 - 看板读状态与摘要使用同一条 SQL，工作区 DAO 仍为三条查询，受托查询沿用 200 行上限。单品牌到双品牌的隔离回归验证查询数相同，SQLite3 与 PostgreSQL 计划验证运行和快照的既有索引路径。开发 PostgreSQL 实测受托查询返回 4 行，耗时 0.388 ms，运行和快照各对一个可见品牌执行一次小表顺序扫描。
 - `pnpm env:check` 15 项通过，lint 为 0 错误、9 条既有告警。typecheck、build、双语、DDL 一致性、功能地图和文档检查通过。委托及相关权限回归 39 项、报告 42 项、监测 46 项、查询计划 4 项、隔离 Chrome 2 项通过。
+
+## #287 标签纠错快照验收记录
+
+2026-12-03。复测报告的「标签纠错后生成后继快照」沿用父版前后窗成员。新快照在 JSON 保存 `window_observation_ids`，包括各指标未纳入的样本。无清单的 `report-v4` 先从三项指标的已纳入和排除明细定位，再按父版证据目录中的编号批量补齐窗归属。缺少完整依据时，页面说明原因并跳到现有同口径对比表单。 [#287](https://github.com/Godyu97/geo-pro/issues/287)
+
+- SQLite3 隔离父版 `cd017b13` → 子版 `8da6dee0`，PostgreSQL 隔离父版 `b4210a1b` → 子版 `ec5b633c`。两库前后窗各保留 4 个成员。迟到回答在子版 JSON 中出现 0 次，纠错后的分析版本为 2，原未知官网引用样本可进入该指标分母。`predecessorId` 正确，父版 JSON、HTML 字节与 SHA-256 一致。并发提交及随后重放同一个 `operationId` 均回读同一子版。
+- 两库均清除前窗一条原排除样本。父版和后继版回读均披露一条来源缺失，后继版三项指标的不可用计数均为前窗 1、后窗 0。旧版有完整依据时成功恢复成员，缺少无法定位的成员时返回 `SNAPSHOT_MEMBERSHIP_UNAVAILABLE`。隔离回归验证历史恢复只执行一条按已冻结编号查窗归属的 SQL，SQLite 使用观察主键索引，PostgreSQL 使用 `answer_observation_owner_idx` 并返回 2 行。
+- 持久 `member` 从 `/dashboard/reports?brandId=…` 以中英文回读品牌 `674a4755` 的快照 `9359028f`、修订表单和下载 JSON。修复前后开发快照的 JSON SHA-256 均为 `feb95889180cab6666b68de3072d102b51bd25f3125009bace7aa6c6cb20ac82`。开发库走查为只读，修订、清除和重放在隔离环境完成。
+- 隔离 Chrome 从正常页面生成父版 `abded789`、补录回答并修订为 `0be7ff92`。两份成员清单相同，迟到回答出现 0 次。`zh-CN` / `en` 在 375、768、1440 像素验收修订入口、历史快照说明和重发比较入口，并验证键盘操作。
+- `pnpm env:check` 15 项、指定双库回归 10 项、`pnpm test:reports` 42 项、指定 Playwright 回归 2 项均通过。`pnpm lint` 为 0 错误、11 条既有告警，`pnpm typecheck`、`pnpm build`、`pnpm check:i18n`、`pnpm test:i18n`、`pnpm check:feature-map`、`pnpm db:ddl:check` 与文档校验均通过。

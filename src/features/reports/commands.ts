@@ -37,6 +37,7 @@ import { readSnapshotBusiness, summarizeBusinessFeedback, type SnapshotBusinessV
 import { readExecution, readMetricConclusions, readVisits, type ExecutionReading, type MetricConclusion, type VisitReading } from "./reading.ts";
 import { buildSnapshotDocument, fingerprintBytes, renderSnapshotHtml } from "./snapshot.ts";
 import { loadSnapshotComparisons, snapshotMetrics, type SnapshotMetric } from "./snapshot-comparisons.ts";
+import { snapshotMembershipSchema, type SnapshotMembership } from "./snapshot-membership.ts";
 import { extractComparisonSummaryData, type ComparisonSummaryData, type SnapshotSummaryInput } from "./summary-export.ts";
 import { orderedWindowBounds } from "./window-observations.ts";
 
@@ -138,9 +139,28 @@ async function storeSnapshotPair(
   const html = await storeReportFile(db, ownerId, brandId, reportHtmlName, "text/html", htmlText, storedOptions);
   if (!html.ok) return html;
   const json = await storeReportFile(db, ownerId, brandId, reportJsonName, "application/json", jsonText, storedOptions);
-  if (!json.ok) return json;
+  if (!json.ok) {
+    await discardSnapshotFiles(db, ownerId, brandId, [html.id], options);
+    return json;
+  }
   if (html.id === json.id) return { ok: false as const, error: "SERVICE_UNAVAILABLE" as ReportError };
   return { ok: true as const, html, json };
+}
+
+async function discardSnapshotFiles(
+  db: QueryConnection, ownerId: string, brandId: string, ids: string[], options: SnapshotStorageOptions,
+) {
+  try {
+    const rows = await loadBrandObjectsByIds(db, ownerId, brandId, ids);
+    const storage = options.storage ?? createObjectStorage(options.env ? { env: options.env } : {});
+    for (const row of rows) {
+      if (row.objectKey && await markObjectFailed(db, row.id, ownerId, "ready")) {
+        await storage.deleteObject({ key: row.objectKey });
+      }
+    }
+  } catch {
+    console.error("report-snapshot-discard-failed", { brandId });
+  }
 }
 
 function inlineSnapshot(row: ReportSnapshotRow) {
@@ -379,6 +399,7 @@ export async function generateReport(
   input: GenerateReportInput,
   clock: Clock = defaultClock,
   options: SnapshotStorageOptions = {},
+  frozenMembership?: SnapshotMembership,
 ) {
   const access = await authorizeReportWrite(db, actorId, input.brandId);
   if ("error" in access) return { error: access.error as ReportError };
@@ -414,6 +435,7 @@ export async function generateReport(
     intent: gate.allowedIntent,
     loopCompleted: gate.loopCompleted,
     metrics,
+    windowObservationIds: frozenMembership,
     windows: {
       before: { start: input.before.start, endExclusive: input.before.endExclusive },
       after: { start: input.after.start, endExclusive: input.after.endExclusive },
@@ -485,6 +507,7 @@ export async function reviseReport(
   input: ReviseReportInput,
   clock: Clock = defaultClock,
   options: SnapshotStorageOptions = {},
+  frozenMembership?: SnapshotMembership,
 ) {
   const access = await authorizeReportWrite(db, actorId, input.brandId);
   if ("error" in access) return { error: access.error as ReportError };
@@ -494,10 +517,13 @@ export async function reviseReport(
 
   const dao = new ReportDao(db);
   const existingOp = await dao.findSnapshotByOperation(input.brandId, input.operationId);
-  if (existingOp) return { snapshot: existingOp, previous: null, reused: true };
+  if (existingOp) return existingOp.predecessorId === input.snapshotId
+    ? { snapshot: existingOp, previous: null, reused: true }
+    : { error: "CONFLICT" as ReportError };
 
   const previous = await dao.findSnapshot(ownerId, input.snapshotId);
   if (!previous || previous.brandId !== input.brandId) return { error: "NOT_FOUND" as ReportError };
+  if (frozenMembership && previous.status !== "created") return { error: "CONFLICT" as ReportError };
   const retest = await dao.findRetest(ownerId, previous.retestId);
   if (!retest || retest.brandId !== input.brandId) return { error: "NOT_FOUND" as ReportError };
   const bounds = orderedWindowBounds(input, previous.timezone);
@@ -519,6 +545,7 @@ export async function reviseReport(
     intent: previous.intent,
     loopCompleted: previous.loopCompleted === 1,
     metrics,
+    windowObservationIds: frozenMembership,
     windows: {
       before: { start: input.before.start, endExclusive: input.before.endExclusive },
       after: { start: input.after.start, endExclusive: input.after.endExclusive },
@@ -537,8 +564,7 @@ export async function reviseReport(
   const htmlText = renderSnapshotHtml(document);
   const stored = await storeSnapshotPair(db, ownerId, input.brandId, jsonText, htmlText, now, options);
   if (!stored.ok) return { error: stored.error };
-  await dao.supersedeSnapshot(ownerId, previous.id);
-  await dao.insertSnapshot({
+  const row: ReportSnapshotRow = {
     id: snapshotId,
     brandId: input.brandId,
     ownerId,
@@ -560,7 +586,30 @@ export async function reviseReport(
     createdAt: now,
     htmlObjectId: stored.html.id,
     jsonObjectId: stored.json.id,
-  });
+  };
+
+  let inserted = false;
+  let writeFailed = false;
+  try {
+    inserted = await db.transaction(async (tx) => {
+      const revision = new ReportDao(tx);
+      const superseded = await revision.supersedeSnapshot(ownerId, previous.id);
+      if (!superseded && frozenMembership) return false;
+      await revision.insertSnapshot(row);
+      return true;
+    });
+  } catch {
+    writeFailed = true;
+    console.error("report-snapshot-revision-write-failed", { brandId: input.brandId });
+  }
+  if (!inserted) {
+    const winner = await dao.findSnapshotByOperation(input.brandId, input.operationId);
+    if (winner?.id !== row.id) {
+      await discardSnapshotFiles(db, ownerId, input.brandId, [stored.html.id, stored.json.id], options);
+    }
+    if (winner?.predecessorId === previous.id) return { snapshot: winner, previous: null, reused: true };
+    return { error: (winner || !writeFailed ? "CONFLICT" : "SERVICE_UNAVAILABLE") as ReportError };
+  }
 
   return {
     snapshot: await dao.findSnapshot(ownerId, snapshotId),
@@ -734,6 +783,10 @@ function collectQueryIds(queries: unknown, ids: Set<string>) {
 export function referencedObservationIds(document: unknown): string[] {
   const ids = new Set<string>();
   if (!document || typeof document !== "object") return [];
+  if ("window_observation_ids" in document) {
+    const manifest = snapshotMembershipSchema.safeParse(document.window_observation_ids);
+    if (manifest.success) return [...new Set([...manifest.data.before, ...manifest.data.after])];
+  }
   if ("queries" in document) collectQueryIds(document.queries, ids);
   if ("comparisons" in document && document.comparisons && typeof document.comparisons === "object") {
     for (const block of Object.values(document.comparisons)) {

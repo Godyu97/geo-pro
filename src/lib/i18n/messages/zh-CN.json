@@ -2168,6 +2168,7 @@
     "BEFORE_WINDOW_AFTER_EFFECTIVE": "所选前窗结束晚于发布核验生效点。请按表单时区将前窗结束日期调至生效点或之前。",
     "AFTER_WINDOW_BEFORE_EFFECTIVE": "所选后窗开始早于发布核验生效点。请按表单时区将后窗开始日期调至生效点或之后。",
     "WINDOWS_MISSING_ANSWERS": "前窗和后窗都需要有当前品牌、所选轨道的已保存回答。调整日期或保存缺少的回答后再试。",
+    "SNAPSHOT_MEMBERSHIP_UNAVAILABLE": "无法还原这份历史快照的完整前后窗样本。请使用下方的同口径对比表单重新发起比较。",
     "LOOP_NOT_READY": "缺少核验生效点，无法创建经营闭环 D+7 待办。",
     "CONFLICT": "操作冲突，请刷新后重试。",
     "SERVICE_UNAVAILABLE": "报告文件暂时无法保存或读取。请稍后重试。",

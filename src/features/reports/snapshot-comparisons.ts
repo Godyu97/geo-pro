@@ -242,6 +242,11 @@ export async function loadSnapshotComparisons(
   }
 
   return {
+    // Unresolved IDs from caller-supplied samples may belong to a different brand.
+    windowObservationIds: before.unavailable + after.unavailable === 0 ? {
+      before: [...new Set(windows.before.samples.map((item) => item.observationId))],
+      after: [...new Set(windows.after.samples.map((item) => item.observationId))],
+    } : undefined,
     comparisons: {
       mention_rate: compare("mention_rate"),
       recommendation_rate: compare("recommendation_rate"),
