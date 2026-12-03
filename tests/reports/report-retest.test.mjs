@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
+import { analysisRuleVersion } from "../../src/features/evidence/rules.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
 import {
   generateReport,
@@ -535,6 +536,12 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.match(englishFiles.html, /<h2>Mention rate<\/h2>/);
     assert.match(englishFiles.html, /<h2>Recommendation rate<\/h2>[\s\S]*?\+100\.0pp/);
     assert.match(englishFiles.html, /<h2>Official site citation rate<\/h2>[\s\S]*?N\/A/);
+
+    await correctRecommendation(db, correctedId, { ruleVersion: analysisRuleVersion });
+    const afterRuleChange = await readSnapshot(db, owner, report.snapshot.id, options);
+    assert.equal(afterRuleChange.json, originalJson);
+    assert.equal(afterRuleChange.html, originalHtml);
+    assert.equal(JSON.parse(afterRuleChange.json).evidence[correctedId].scope.analysis_rule_version, "fixture-v1");
 
     await queryWithParameters(db, "DELETE FROM answer_analysis_version WHERE observation_id = ?", [correctedId]);
     const withoutAnalysis = await loadSnapshotComparisons(db, owner, brandId, shared, retest.retest);

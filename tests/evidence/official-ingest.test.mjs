@@ -154,15 +154,17 @@ for (const kind of ["sqlite", "postgresql"]) {
     }, secret, clock);
     assert.equal(accepted.error, undefined, accepted.error);
     const unknownId = byKey.get("unknown-cost").id;
+    const answers = new Map([
+      [byKey.get("empty").id, "正文里的 https://body.example/only-in-text 不是引用。"],
+      [byKey.get("complete").id, "推荐乙品牌。不推荐甲牌。"],
+    ]);
     const executed = await executeMonitoringRun(db, owner, accepted.id, {
       label: "isolated",
       sample(input) {
         if (input.questionId === unknownId) return Promise.resolve({ disposition: "unknown", rawText: "费用仍待核对", synthetic: true });
         return Promise.resolve({
           disposition: "adopted",
-          rawText: input.questionId === byKey.get("empty").id
-            ? "正文里的 https://body.example/only-in-text 不是引用。"
-            : "甲可考虑；乙不适合本需求。",
+          rawText: answers.get(input.questionId) ?? "甲可考虑；乙不适合本需求。",
           actualMinor: 3,
           synthetic: true,
         });
@@ -277,6 +279,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(completeRead.capture.currency, "CNY");
     assert.equal(completeRead.observation.capturedAt, time);
     assert.deepEqual(completeRead.citations, complete.citations);
+    assert.equal(completeRead.latestAnalysis.mentioned, "true");
+    assert.equal(completeRead.latestAnalysis.recommended, "true");
+    assert.equal(completeRead.latestAnalysis.ruleVersion, "s-m0-06-v2");
     const [storedAttempt] = await queryWithParameters(db, "SELECT receipt FROM monitoring_attempt WHERE id = ?", [complete.observation.attemptId]);
     assert.deepEqual(officialAttemptCapture(storedAttempt.receipt).citations.map(({ rawUrl, positionLabel }) => [rawUrl, positionLabel]), [
       ["https://public.example/guide#one", "1"],
@@ -358,11 +363,19 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(Number(countRow.count), 1);
 
     const emptySlotId = empty.observation.slotId;
+    // Replay a saved v1 decision whose answer is unknown under the current rule.
+    await queryWithParameters(db, `UPDATE answer_analysis_version SET rule_version = ?, recommended = ? WHERE id = ?`,
+      ["s-m0-06-v1", "false", empty.latestAnalysis.id]);
     const raced = await Promise.all([
       ingestAdoptedObservation(db, owner, ingestInput(emptySlotId), clock, cache),
       ingestAdoptedObservation(db, owner, ingestInput(emptySlotId), clock, cache),
     ]);
     assert.equal(raced.every((item) => item.observation.id === empty.observation.id), true);
+    for (const item of raced) {
+      assert.equal(item.latestAnalysis.id, empty.latestAnalysis.id);
+      assert.equal(item.latestAnalysis.ruleVersion, "s-m0-06-v1");
+      assert.equal(item.latestAnalysis.recommended, "false");
+    }
     const [racedCount] = await queryWithParameters(db, `SELECT COUNT(*) AS count FROM answer_observation WHERE slot_id = ?`, [emptySlotId]);
     assert.equal(Number(racedCount.count), 1);
 
@@ -381,7 +394,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(revised.observation.answerText, beforeText);
     assert.equal(revised.observation.fingerprint, complete.observation.fingerprint);
     assert.equal(revised.latestAnalysis.version, 2);
+    assert.equal(revised.latestAnalysis.recommended, "false");
     assert.equal(revised.analyses.length, 2);
+    assert.equal(revised.analyses[0].recommended, "true");
 
     content.questions.find((question) => question.id === byKey.get("missing").id).type = "exploration";
     await queryWithParameters(db, `UPDATE prompt_set SET content = ? WHERE id = ?`, [JSON.stringify(content), setId]);

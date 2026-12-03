@@ -11,7 +11,7 @@ import {
   submitManualEvidence,
 } from "../../src/features/evidence/commands.ts";
 import { EvidenceDao } from "../../src/features/evidence/dao.ts";
-import { citationPoolEligibility } from "../../src/features/evidence/rules.ts";
+import { citationPoolEligibility, classifyLabels } from "../../src/features/evidence/rules.ts";
 import { recordCapability } from "../../src/features/capabilities/commands.ts";
 import { changeMaintenanceGrant } from "../../src/features/maintenance/core.ts";
 import { acceptMonitoringRun, previewMonitoringRun } from "../../src/features/monitoring/commands.ts";
@@ -28,6 +28,72 @@ const fields = {
   name: "乙品牌", description: "Synthetic brand for evidence", website: "https://yi.example.com",
   aliases: ["乙"], region: "CN", language: "zh-CN", competitors: [], questions: [],
 };
+
+test("recommendation cues apply only to the brand or alias they evaluate", () => {
+  const cases = [
+    ["推荐甲牌。不推荐乙牌。", "甲牌", "true"],
+    ["推荐甲牌。不推荐乙牌。", "乙牌", "false"],
+    ["We recommend Alpha. We do not recommend Beta.", "Alpha", "true"],
+    ["We recommend Alpha. We do not recommend Beta.", "Beta", "false"],
+    ["甲可考虑；乙不适合本需求。", "乙品牌", "false", ["乙"]],
+    ["推荐甲牌，乙牌并不适合。", "甲牌", "true"],
+    ["甲牌不适合。甲牌值得推荐。", "甲牌", "unknown"],
+    ["甲牌适合入门但不适合本需求。", "甲牌", "unknown"],
+    ["Alpha is a good choice; avoid Alpha.", "Alpha", "unknown"],
+    ["Alpha is suitable but not recommended.", "Alpha", "unknown"],
+    ["Alpha is suitable but Beta is not recommended.", "Alpha", "true"],
+    ["We recommend Alpha but might recommend Beta.", "Alpha", "true"],
+    ["We recommend Alpha. Alpha isn't recommended.", "Alpha", "unknown"],
+    ["甲牌是其中一个品牌。我一般推荐先问预算。", "甲牌", "unknown"],
+    ["Alpha appears in the list. We recommend asking about the budget.", "Alpha", "unknown"],
+    ["甲牌和乙牌。它值得推荐。", "甲牌", "unknown"],
+    ["Alpha is listed, but we recommend Beta.", "Alpha", "unknown"],
+    ["Alpha is listed and we recommend Beta.", "Alpha", "unknown"],
+    ["Alpha is listed. We recommend Alphamax.", "Alpha", "unknown"],
+    ["Do you recommend Alpha?", "Alpha", "unknown"],
+    ["We used to recommend Alpha.", "Alpha", "unknown"],
+    ["不推荐甲牌。", "甲牌", "false"],
+    ["We don't recommend Alpha.", "Alpha", "false"],
+    ["Alpha is unsuitable.", "Alpha", "false"],
+    ["Alpha is not a good option.", "Alpha", "false"],
+    ["Alpha is not unsuitable.", "Alpha", "unknown"],
+    ["We recommend Might.", "Might", "true"],
+    ["We recommend A+B.", "Alpha", "true", ["A+B"]],
+  ];
+  for (const [answerText, brandName, recommended, aliases] of cases) {
+    const labels = classifyLabels({ answerText, brandName, aliases });
+    assert.equal(labels.mentioned, "true", answerText);
+    assert.equal(labels.recommended, recommended, `${brandName}: ${answerText}`);
+  }
+  assert.equal(classifyLabels({ answerText: "We recommend Beta.", brandName: "Alpha" }).recommended, "unknown");
+});
+
+test("recommendation keeps official citations and explicit verdicts independent", () => {
+  const input = {
+    brandName: "Alpha",
+    officialWebsite: "https://alpha.example.com",
+    citations: [{ rawUrl: "https://alpha.example.com/guide", citationOrigin: "provider_native" }],
+  };
+  for (const [answerText, recommended] of [
+    ["We recommend Alpha.", "true"],
+    ["We don't recommend Alpha.", "false"],
+    ["We recommend Alpha. We don't recommend Alpha.", "unknown"],
+  ]) {
+    const result = classifyLabels({ ...input, answerText });
+    assert.equal(result.recommended, recommended);
+    assert.equal(result.officialSiteCited, "true");
+  }
+  const explicit = classifyLabels({
+    ...input, answerText: "We recommend Alpha.", mentioned: "false", recommended: "true",
+  });
+  assert.equal(explicit.mentioned, "false");
+  assert.equal(explicit.recommended, "true");
+  assert.equal(explicit.officialSiteCited, "true");
+  assert.equal(explicit.status, "needs_review");
+  assert.equal(classifyLabels({
+    ...input, answerText: "We recommend Alpha.", mentioned: "true", recommended: "false", officialSiteCited: "unknown",
+  }).recommended, "false");
+});
 
 function previousTag(kind) {
   const journal = JSON.parse(readFileSync(kind === "sqlite" ? "drizzle/sqlite/meta/_journal.json" : "drizzle/meta/_journal.json", "utf8"));
@@ -91,15 +157,13 @@ for (const kind of ["sqlite", "postgresql"]) {
       brandName: "乙品牌",
       aliases: ["乙"],
       officialWebsite: "https://yi.example.com",
-      mentioned: "true",
-      recommended: "false",
-      officialSiteCited: "true",
-      evidenceSpan: "乙不适合本需求",
     }, clock);
     assert.equal(official.error, undefined);
     assert.equal(official.latestAnalysis.mentioned, "true");
     assert.equal(official.latestAnalysis.recommended, "false");
     assert.equal(official.latestAnalysis.officialSiteCited, "true");
+    assert.equal(official.latestAnalysis.ruleVersion, "s-m0-06-v2");
+    assert.equal(official.latestAnalysis.evidenceSpan, "乙不适合本需求。");
     assert.equal(official.citationPool.inC, true);
     assert.equal(official.citationPool.cited, true);
 
