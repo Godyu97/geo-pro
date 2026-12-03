@@ -22,6 +22,8 @@ import {
   saveCompetitorSetAction,
 } from "./actions";
 import { readCompetitorWorkspace } from "./commands";
+import { supportScopeFromFields } from "./contracts";
+import { AnswerSupportPanel, SupportScopeFields } from "./support-panel";
 
 const actionClass = "h-auto max-w-full whitespace-normal text-left";
 const linkClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 break-words outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
@@ -111,6 +113,8 @@ export default async function CompetitorAnalysisPage({
     ? Number(params.version)
     : undefined;
   const requestedTrack = sourceModes.find((track) => track === params.track);
+  const parsedFilters = supportScopeFromFields(params);
+  const filters = parsedFilters.success ? parsedFilters.data : {};
   const error = typeof params.error === "string" ? params.error : "";
   const reason = typeof params.reason === "string" ? params.reason : "";
   const relatedLabel = t("relatedEntries");
@@ -139,7 +143,7 @@ export default async function CompetitorAnalysisPage({
     );
   }
 
-  const workspace = await readCompetitorWorkspace(connection, session.user.id, brandId, version, requestedTrack);
+  const workspace = await readCompetitorWorkspace(connection, session.user.id, brandId, version, requestedTrack, filters);
   if ("error" in workspace) {
     const recoveryHref = defaultScope ? "/dashboard/monitoring/competitors" : "/dashboard/brands";
     return (
@@ -166,11 +170,18 @@ export default async function CompetitorAnalysisPage({
   const canWrite = Boolean(writeScope);
   const isReadOnly = workspace.role === "read_only";
   const hasCitations = workspace.citationCount > 0;
-  const answerScope = { brandId, sourceMode: workspace.track };
+  const answerScope = {
+    brandId, sourceMode: workspace.track, from: filters.from, to: filters.to,
+    channel: workspace.track === "model_api" ? filters.channel : undefined,
+    channelId: workspace.track === "consumer_ui" ? filters.channel?.split("@")[0] : undefined,
+  };
   const trackLabel = (track: typeof workspace.track) => te(track === "model_api" ? "trackApi" : "trackConsumer");
   const competitorHref = (track: typeof workspace.track, selectedVersion?: number) => {
     const query = new URLSearchParams({ brandId, track });
     if (selectedVersion !== undefined) query.set("version", String(selectedVersion));
+    if (track === workspace.track && filters.channel) query.set("channel", filters.channel);
+    if (filters.from) query.set("from", filters.from);
+    if (filters.to) query.set("to", filters.to);
     return `/dashboard/monitoring/competitors?${query.toString()}`;
   };
   const notice = reason === "copied_replacement"
@@ -227,6 +238,7 @@ export default async function CompetitorAnalysisPage({
           <form action={saveCompetitorSetAction} className="space-y-3">
             <input type="hidden" name="brandId" value={brandId} />
             <input type="hidden" name="track" value={workspace.track} />
+            <SupportScopeFields scope={filters} />
             <label className="block min-w-0 text-sm">
               <span className="mb-1 block text-muted-foreground">{t("labels")}</span>
               <textarea name="labels" rows={3} className={fieldClass} />
@@ -516,6 +528,7 @@ export default async function CompetitorAnalysisPage({
             <form action={recordMentionsAction} className="min-w-0 space-y-3">
               <input type="hidden" name="brandId" value={brandId} />
               <input type="hidden" name="track" value={workspace.track} />
+              <SupportScopeFields scope={filters} />
               <input type="hidden" name="setId" value={workspace.selected.id} />
               <div className="min-w-0 text-sm">
                 <label htmlFor="competitor-observation" className="mb-1 block text-muted-foreground">
@@ -577,6 +590,12 @@ export default async function CompetitorAnalysisPage({
         </section>
       ) : null}
 
+      <section>
+        <AnswerSupportPanel locale={locale} answerScope={answerScope} filters={filters}
+          valid={parsedFilters.success} version={version} options={workspace.channelOptions} summary={workspace.supportSummary} />
+      </section>
+
+      {parsedFilters.success ? (
       <section className="min-w-0 space-y-3">
         <h2 className="text-lg font-semibold">{t("sources")}</h2>
         <Link href={answerListPath("/dashboard/monitoring/answers", answerScope, {})} prefetch={false} className={linkClass}>
@@ -586,42 +605,41 @@ export default async function CompetitorAnalysisPage({
           <p className={emptyClass}>{t("sourcesTruncated")}</p>
         ) : hasCitations ? (
           <div className={panelClass}>
-            <h3 className="text-base font-medium">{t("thirdPartySupportHeading")}</h3>
-            <p className="text-sm leading-6 text-muted-foreground">{t("thirdPartySupportNote")}</p>
+            <h3 className="text-base font-medium">{t("linkReviewHeading")}</h3>
             <p className="text-sm leading-6 text-muted-foreground">{t("referenceOriginNote")}</p>
             <p className="text-sm font-medium tabular-nums">
-              {workspace.supportSummary.supportRate === null
+              {workspace.linkSupportSummary.supportRate === null
                 ? t("supportRateNaLine", { na: t("shareNa") })
                 : t("supportRateLine", {
-                    rate: formatPercent(locale, workspace.supportSummary.supportRate),
-                    numerator: formatNumber(locale, workspace.supportSummary.supportsCount),
-                    denominator: formatNumber(locale, workspace.supportSummary.judgableCount),
+                    rate: formatPercent(locale, workspace.linkSupportSummary.supportRate),
+                    numerator: formatNumber(locale, workspace.linkSupportSummary.supportsCount),
+                    denominator: formatNumber(locale, workspace.linkSupportSummary.judgableCount),
                   })}
             </p>
-            {workspace.supportSummary.unavailableReason === "uninspected_only" ? (
+            {workspace.linkSupportSummary.unavailableReason === "uninspected_only" ? (
               <p className="text-sm leading-6 text-muted-foreground">{t("supportReasonUninspected")}</p>
-            ) : workspace.supportSummary.unavailableReason === "no_judgable_inspections" ? (
+            ) : workspace.linkSupportSummary.unavailableReason === "no_judgable_inspections" ? (
               <p className="text-sm leading-6 text-muted-foreground">{t("supportReasonNoJudgable")}</p>
             ) : null}
             <p className="text-sm leading-6 text-muted-foreground tabular-nums">
               {t("supportJudgableCounts", {
-                judgable: formatNumber(locale, workspace.supportSummary.judgableCount),
-                supports: formatNumber(locale, workspace.supportSummary.supportsCount),
-                doesNotSupport: formatNumber(locale, workspace.supportSummary.doesNotSupportCount),
+                judgable: formatNumber(locale, workspace.linkSupportSummary.judgableCount),
+                supports: formatNumber(locale, workspace.linkSupportSummary.supportsCount),
+                doesNotSupport: formatNumber(locale, workspace.linkSupportSummary.doesNotSupportCount),
               })}
             </p>
             <p className="text-sm leading-6 text-muted-foreground tabular-nums">
               {t("supportUnknownCounts", {
-                unknown: formatNumber(locale, workspace.supportSummary.unknownCount),
+                unknown: formatNumber(locale, workspace.linkSupportSummary.unknownCount),
               })}
             </p>
-            {workspace.supportSummary.unknownCount > 0 ? (
+            {workspace.linkSupportSummary.unknownCount > 0 ? (
               <p className="text-xs leading-6 text-muted-foreground tabular-nums">
                 {t("supportUnknownReasons", {
-                  uninspected: formatNumber(locale, workspace.supportSummary.uninspectedCount),
-                  dead: formatNumber(locale, workspace.supportSummary.deadCount),
-                  limited: formatNumber(locale, workspace.supportSummary.limitedCount),
-                  other: formatNumber(locale, workspace.supportSummary.unknownAuthorOrLegacyCount),
+                  uninspected: formatNumber(locale, workspace.linkSupportSummary.uninspectedCount),
+                  dead: formatNumber(locale, workspace.linkSupportSummary.deadCount),
+                  limited: formatNumber(locale, workspace.linkSupportSummary.limitedCount),
+                  other: formatNumber(locale, workspace.linkSupportSummary.unknownAuthorOrLegacyCount),
                 })}
               </p>
             ) : null}
@@ -698,6 +716,7 @@ export default async function CompetitorAnalysisPage({
             <p className="text-xs leading-6 text-muted-foreground">{t("inspectHint")}</p>
             <input type="hidden" name="brandId" value={brandId} />
             <input type="hidden" name="track" value={workspace.track} />
+            <SupportScopeFields scope={filters} />
             <label className="block min-w-0 text-sm">
               <span className="mb-1 block text-muted-foreground">{t("sources")}</span>
               <span className={selectWrap}>
@@ -734,6 +753,7 @@ export default async function CompetitorAnalysisPage({
           </form>
         ) : null}
       </section>
+      ) : null}
 
       <section className="min-w-0 space-y-3">
         <h2 className="text-lg font-semibold">{t("briefs")}</h2>
@@ -753,6 +773,7 @@ export default async function CompetitorAnalysisPage({
                   <form action={briefStatusAction} className="mt-3 flex flex-wrap gap-2">
                     <input type="hidden" name="brandId" value={brandId} />
                     <input type="hidden" name="track" value={workspace.track} />
+                    <SupportScopeFields scope={filters} />
                     <input type="hidden" name="briefId" value={brief.id} />
                     <Button type="submit" name="status" value="accepted" size="sm" className={actionClass}>{t("accept")}</Button>
                     <Button type="submit" name="status" value="dismissed" size="sm" variant="outline" className={actionClass}>{t("dismiss")}</Button>
@@ -765,12 +786,14 @@ export default async function CompetitorAnalysisPage({
                         <form action={createContentBriefFromResearchAction}>
                           <input type="hidden" name="brandId" value={brandId} />
                           <input type="hidden" name="track" value={workspace.track} />
+                          <SupportScopeFields scope={filters} />
                           <input type="hidden" name="briefId" value={brief.id} />
                           <Button type="submit" size="sm" className={actionClass}>{t("createContentBrief")}</Button>
                         </form>
                         <form action={createOptimizationTaskFromResearchAction}>
                           <input type="hidden" name="brandId" value={brandId} />
                           <input type="hidden" name="track" value={workspace.track} />
+                          <SupportScopeFields scope={filters} />
                           <input type="hidden" name="briefId" value={brief.id} />
                           <Button type="submit" size="sm" variant="outline" className={actionClass}>{t("createOptimizationTask")}</Button>
                         </form>
@@ -796,6 +819,7 @@ export default async function CompetitorAnalysisPage({
           <form action={proposeBriefAction} className={panelClass}>
             <input type="hidden" name="brandId" value={brandId} />
             <input type="hidden" name="track" value={workspace.track} />
+            <SupportScopeFields scope={filters} />
             <label className="block min-w-0 text-sm">
               <span className="mb-1 block text-muted-foreground">{t("questionCluster")}</span>
               <input name="questionCluster" required className={`${fieldClass} h-10`} />

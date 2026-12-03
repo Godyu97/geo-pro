@@ -269,8 +269,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(memberWs.sets.length, 1);
     assert.equal(ownerWs.citations.length, 3);
     assert.equal(memberWs.citations.length, 3);
-    assert.equal(ownerWs.supportSummary.supportRate, 0.5);
-    assert.equal(memberWs.supportSummary.supportRate, 0.5);
+    assert.equal(ownerWs.linkSupportSummary.supportRate, 0.5);
+    assert.equal(memberWs.linkSupportSummary.supportRate, 0.5);
     assert.equal(ownerWs.briefs.length, 1);
     assert.equal(memberWs.briefs.length, 1);
     assert.equal(memberWs.briefs[0].contentBriefId, contentHandoff.contentBriefId);
@@ -294,17 +294,17 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(roWs.rows.find((row) => row.brandId === "竞品甲")?.pooledCount, 1);
     assert.equal(roWs.rank.ranked, true);
     assert.equal(roWs.citationCount, 3);
-    assert.equal(roWs.supportSummary.supportRate, 0.5);
-    assert.equal(roWs.supportSummary.supportsCount, 1);
-    assert.equal(roWs.supportSummary.doesNotSupportCount, 1);
-    assert.equal(roWs.supportSummary.unknownCount, 1);
+    assert.equal(roWs.linkSupportSummary.supportRate, 0.5);
+    assert.equal(roWs.linkSupportSummary.supportsCount, 1);
+    assert.equal(roWs.linkSupportSummary.doesNotSupportCount, 1);
+    assert.equal(roWs.linkSupportSummary.unknownCount, 1);
     assert.deepEqual(roWs.citations, []);
     assert.deepEqual(roWs.hosts, []);
     assert.deepEqual(roWs.observations, []);
     assert.deepEqual(roWs.usableFacts, []);
 
     assert.equal(roSources.citationCount, 3);
-    assert.equal(roSources.supportSummary.supportRate, 0.5);
+    assert.equal(roSources.linkSupportSummary.supportRate, 0.5);
     assert.deepEqual(roSources.citations, []);
     assert.deepEqual(roSources.hosts, []);
 

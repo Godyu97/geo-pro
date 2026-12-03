@@ -403,15 +403,21 @@ function emptyCoverage(reason: CoverageSummary["reason"]): CoverageSummary {
 }
 
 export function answerQuality(answer: CoverageAnswer) {
+  const protocol = answerProtocolQuality(answer);
+  const qualified = protocol.qualified && (answer.frozenOfficial || answer.citationSetState === "complete");
+  return { qualified, valid: protocol.valid && (answer.frozenOfficial || qualified), networkUnknown: protocol.networkUnknown };
+}
+
+export function answerProtocolQuality(answer: Pick<CoverageAnswer,
+  "evidenceState" | "requestedNetworkMode" | "networkTrigger" | "newSession" | "searchRequired" | "newSessionRequired"
+>) {
   const evidenceOk = answer.evidenceState === "complete" || answer.evidenceState === "contested";
   if (!evidenceOk) return { qualified: false, valid: false, networkUnknown: false };
   const networkRequired = answer.searchRequired || answer.requestedNetworkMode === "on";
   const networkUnknown = networkRequired && answer.networkTrigger === "unknown";
   const networkOk = !networkRequired || answer.networkTrigger === "triggered";
   const sessionOk = !answer.newSessionRequired || answer.newSession === "true";
-  const sourcesOk = answer.citationSetState === "complete";
-  const qualified = networkOk && sessionOk && (answer.frozenOfficial || sourcesOk);
-  return { qualified, valid: answer.frozenOfficial || qualified, networkUnknown };
+  return { qualified: networkOk && sessionOk, valid: true, networkUnknown };
 }
 
 function slotInScope(

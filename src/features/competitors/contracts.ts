@@ -1,5 +1,22 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { officialChannelScopeSchema, unknownOfficialChannel } from "../evidence/overview-contracts.ts";
+
+export const supportScopeSchema = z.strictObject({
+  channel: officialChannelScopeSchema.refine((value) => value !== unknownOfficialChannel).optional(),
+  from: z.iso.datetime({ precision: 3 }).optional(),
+  to: z.iso.datetime({ precision: 3 }).optional(),
+}).refine(({ from, to }) => !from || !to || from <= to);
+
+export type SupportScope = z.infer<typeof supportScopeSchema>;
+
+export function supportScopeFromFields(fields: { channel?: unknown; from?: unknown; to?: unknown }) {
+  return supportScopeSchema.safeParse({
+    channel: fields.channel === "" ? undefined : fields.channel,
+    from: fields.from === "" ? undefined : fields.from,
+    to: fields.to === "" ? undefined : fields.to,
+  });
+}
 
 export const competitorErrors = {
   SESSION_REQUIRED: 401,

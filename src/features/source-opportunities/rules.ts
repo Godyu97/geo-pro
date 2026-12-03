@@ -33,9 +33,9 @@ export function inspectSource(input: {
   };
 }
 
-export type ThirdPartySupportUnavailableReason = "no_citations" | "uninspected_only" | "no_judgable_inspections";
+export type LinkSupportUnavailableReason = "no_citations" | "uninspected_only" | "no_judgable_inspections";
 
-export type ThirdPartySupportSummary = {
+export type LinkSupportSummary = {
   totalCount: number;
   supportsCount: number;
   doesNotSupportCount: number;
@@ -46,16 +46,16 @@ export type ThirdPartySupportSummary = {
   limitedCount: number;
   unknownAuthorOrLegacyCount: number;
   supportRate: number | null;
-  unavailableReason: ThirdPartySupportUnavailableReason | null;
+  unavailableReason: LinkSupportUnavailableReason | null;
 };
 
 /**
- * Computes third-party citation support rate over judgable inspections only (Js).
+ * Summarizes link reviews. The denominator counts links with a conclusive review.
  * Uninspected URLs and unknown inspections stay out of both numerator and denominator.
  */
-export function thirdPartySupportSummary(
+export function linkSupportSummary(
   citations: readonly { state: SourceState; support: PageSupport; recorded: boolean }[],
-): ThirdPartySupportSummary {
+): LinkSupportSummary {
   let supportsCount = 0;
   let doesNotSupportCount = 0;
   let unknownCount = 0;
@@ -88,7 +88,7 @@ export function thirdPartySupportSummary(
   const totalCount = citations.length;
   const judgableCount = supportsCount + doesNotSupportCount;
   const supportRate = judgableCount > 0 ? supportsCount / judgableCount : null;
-  const unavailableReason: ThirdPartySupportUnavailableReason | null = judgableCount > 0
+  const unavailableReason: LinkSupportUnavailableReason | null = judgableCount > 0
     ? null
     : totalCount === 0
       ? "no_citations"

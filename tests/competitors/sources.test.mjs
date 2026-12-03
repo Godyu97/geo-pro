@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
 import { inspectCitationSource, readCitationSources, readCompetitorWorkspace } from "../../src/features/competitors/commands.ts";
-import { supportedClaimRecord, thirdPartySupportSummary } from "../../src/features/source-opportunities/rules.ts";
+import { supportedClaimRecord, linkSupportSummary } from "../../src/features/source-opportunities/rules.ts";
 import { submitManualEvidence } from "../../src/features/evidence/commands.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
@@ -236,10 +236,10 @@ for (const kind of ["sqlite", "postgresql"]) {
     const afterMigrate = await readCitationSources(db, owner, brand);
     assert.equal(afterMigrate.citations[0].support, "unknown");
     assert.equal(afterMigrate.citations[0].recorded, true);
-    assert.equal(afterMigrate.supportSummary.supportRate, null);
-    assert.equal(afterMigrate.supportSummary.judgableCount, 0);
-    assert.equal(afterMigrate.supportSummary.unknownCount, 1);
-    assert.equal(afterMigrate.supportSummary.unavailableReason, "no_judgable_inspections");
+    assert.equal(afterMigrate.linkSupportSummary.supportRate, null);
+    assert.equal(afterMigrate.linkSupportSummary.judgableCount, 0);
+    assert.equal(afterMigrate.linkSupportSummary.unknownCount, 1);
+    assert.equal(afterMigrate.linkSupportSummary.unavailableReason, "no_judgable_inspections");
 
     // Second brand with 4 observed citations: URL-only first -> N/A, then 1 positive, 1 non-support, 2 unreadable -> 1/2
     const brand2 = randomUUID();
@@ -278,11 +278,11 @@ for (const kind of ["sqlite", "postgresql"]) {
     const urlOnly = await readCompetitorWorkspace(db, owner2, brand2);
     assert.equal("error" in urlOnly, false);
     if (!("error" in urlOnly)) {
-      assert.equal(urlOnly.supportSummary.supportRate, null);
-      assert.equal(urlOnly.supportSummary.unavailableReason, "uninspected_only");
-      assert.equal(urlOnly.supportSummary.judgableCount, 0);
-      assert.equal(urlOnly.supportSummary.unknownCount, 4);
-      assert.equal(urlOnly.supportSummary.uninspectedCount, 4);
+      assert.equal(urlOnly.linkSupportSummary.supportRate, null);
+      assert.equal(urlOnly.linkSupportSummary.unavailableReason, "uninspected_only");
+      assert.equal(urlOnly.linkSupportSummary.judgableCount, 0);
+      assert.equal(urlOnly.linkSupportSummary.unknownCount, 4);
+      assert.equal(urlOnly.linkSupportSummary.uninspectedCount, 4);
     }
 
     const pos = await inspectCitationSource(db, owner2, {
@@ -314,18 +314,18 @@ for (const kind of ["sqlite", "postgresql"]) {
     if (!("error" in ws)) {
       assert.equal(ws.track, "consumer_ui");
       assert.equal(ws.citations.length, 4);
-      assert.equal(ws.supportSummary.supportsCount, 1);
-      assert.equal(ws.supportSummary.doesNotSupportCount, 1);
-      assert.equal(ws.supportSummary.judgableCount, 2);
-      assert.equal(ws.supportSummary.unknownCount, 2);
-      assert.equal(ws.supportSummary.limitedCount, 2);
-      assert.equal(ws.supportSummary.supportRate, 0.5);
-      assert.equal(ws.supportSummary.unavailableReason, null);
+      assert.equal(ws.linkSupportSummary.supportsCount, 1);
+      assert.equal(ws.linkSupportSummary.doesNotSupportCount, 1);
+      assert.equal(ws.linkSupportSummary.judgableCount, 2);
+      assert.equal(ws.linkSupportSummary.unknownCount, 2);
+      assert.equal(ws.linkSupportSummary.limitedCount, 2);
+      assert.equal(ws.linkSupportSummary.supportRate, 0.5);
+      assert.equal(ws.linkSupportSummary.unavailableReason, null);
     }
     const apiWorkspace = await readCompetitorWorkspace(db, owner2, brand2, undefined, "model_api");
     assert.equal(apiWorkspace.track, "model_api");
     assert.deepEqual(apiWorkspace.citations, []);
-    assert.equal(apiWorkspace.supportSummary.judgableCount, 0);
+    assert.equal(apiWorkspace.linkSupportSummary.judgableCount, 0);
 
     // Unknown authorship stays unknown even if supportsBrand is checked, and outsider is refused
     const unknownAuth = await inspectCitationSource(db, owner2, {
@@ -411,11 +411,11 @@ for (const kind of ["sqlite", "postgresql"]) {
   });
 }
 
-test("thirdPartySupportSummary handles empty, uninspected, and mixed citations", () => {
-  const empty = thirdPartySupportSummary([]);
+test("linkSupportSummary handles empty, uninspected, and mixed citations", () => {
+  const empty = linkSupportSummary([]);
   assert.equal(empty.supportRate, null);
   assert.equal(empty.unavailableReason, "no_citations");
-  const mixed = thirdPartySupportSummary([
+  const mixed = linkSupportSummary([
     { state: "resolved", support: "supports", recorded: true },
     { state: "resolved", support: "does_not_support", recorded: true },
     { state: "limited", support: "unknown", recorded: true },

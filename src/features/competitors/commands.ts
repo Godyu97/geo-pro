@@ -15,7 +15,9 @@ import { ContentDao } from "../content/dao.ts";
 import { coverageFromCluster } from "../content/rules.ts";
 import { clusterForAnswer } from "../evidence/answer-list.ts";
 import { readAnswerClusterSources } from "../evidence/answer-list-context.ts";
-import { officialChannelKey } from "../evidence/overview-contracts.ts";
+import { canReadOriginalAnswer } from "../evidence/commands.ts";
+import { EvidenceDao } from "../evidence/dao.ts";
+import { officialChannelKey, unknownOfficialChannel } from "../evidence/overview-contracts.ts";
 import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { OptimizationDao } from "../optimization/dao.ts";
 import { assertsNoCausalClaim, normalizeTargetPage, priorityBucketOf } from "../optimization/rules.ts";
@@ -25,7 +27,7 @@ import {
   inspectSource,
   matchOwnFactVersions,
   supportedClaimRecord,
-  thirdPartySupportSummary,
+  linkSupportSummary,
 } from "../source-opportunities/rules.ts";
 import { isNativeCitationOrigin, type sourceModes } from "../evidence/contracts.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandReadScope, type BrandScope } from "../team-access/brand-scope.ts";
@@ -37,6 +39,7 @@ import type {
   RecordMentionsInput,
   ResearchHandoffInput,
   SaveCompetitorSetInput,
+  SupportScope,
 } from "./contracts.ts";
 import { normalizeCompetitorLabels } from "./contracts.ts";
 import {
@@ -46,6 +49,7 @@ import {
   type CompetitorSetRow,
   type ResearchBriefRow,
 } from "./dao.ts";
+import { readAnswerSupport } from "./support.ts";
 
 type Clock = () => string;
 type Failure = { error: CompetitorError };
@@ -374,39 +378,42 @@ export async function inspectCitationSource(
     };
     if (existing) await dao.updateInspection(row);
     else await dao.insertInspection(row);
-    const [citation] = await queryCitation(tx, ownerId, input.brandId, input.citationId);
     return {
       inspection: row,
-      citationKept: judged.citationKept && Boolean(citation),
+      citationKept: judged.citationKept && await dao.citationOwned(ownerId, input.brandId, input.citationId),
       support: judged.support,
       state: judged.state,
     };
   });
 }
 
-async function queryCitation(
-  db: QueryConnection,
-  ownerId: string,
-  brandId: string,
-  citationId: string,
+async function readScopedSources(
+  db: DatabaseConnection, access: BrandReadScope, brandId: string, track: (typeof sourceModes)[number], filters: SupportScope,
 ) {
-  const dao = new CompetitorDao(db);
-  const listed = await dao.listCitationSources(ownerId, brandId);
-  return listed.rows.filter((row) => row.citationId === citationId);
+  const scope = { ...filters, ownerId: access.ownerId, brandId, sourceMode: track };
+  const includeAnswers = canReadOriginalAnswer(access.role, access.isPlatformAdmin);
+  const [listed, supportSummary] = await Promise.all([
+    new CompetitorDao(db).listCitationSources(scope),
+    readAnswerSupport(db, scope, includeAnswers),
+  ]);
+  const links = linkSupportSummary(listed.rows.filter((row) => isNativeCitationOrigin(row.citationOrigin)).map(presentCitation));
+  return { listed, supportSummary, linkSupportSummary: links, includeAnswers };
 }
 
-export async function readCitationSources(db: DatabaseConnection, actorId: string, brandId: string) {
+export async function readCitationSources(
+  db: DatabaseConnection, actorId: string, brandId: string, requestedTrack?: (typeof sourceModes)[number], filters: SupportScope = {},
+) {
   const access = await authorizeCompetitorRead(db, actorId, brandId, new Date().toISOString());
   if ("error" in access) return access;
-  const dao = new CompetitorDao(db);
-  const listed = await dao.listCitationSources(access.ownerId, brandId);
+  const track = requestedTrack ?? await new CompetitorDao(db).defaultTrack(access.ownerId, brandId);
+  const { listed, supportSummary, linkSupportSummary, includeAnswers } = await readScopedSources(db, access, brandId, track, filters);
   const allCitations = listed.rows.map(presentCitation);
-  const supportSummary = listed.truncated ? thirdPartySupportSummary([]) : thirdPartySupportSummary(allCitations.filter((item) => isNativeCitationOrigin(item.citationOrigin)));
-  const restricted = access.role === "read_only";
   return {
-    citations: restricted ? [] : allCitations,
-    hosts: restricted ? [] : citationHosts(allCitations),
+    track,
+    citations: includeAnswers ? allCitations : [],
+    hosts: includeAnswers ? citationHosts(allCitations) : [],
     supportSummary,
+    linkSupportSummary,
     citationCount: listed.truncated ? 0 : allCitations.length,
     truncated: listed.truncated,
   };
@@ -496,6 +503,7 @@ export async function readCompetitorWorkspace(
   brandId: string,
   version?: number,
   requestedTrack?: (typeof sourceModes)[number],
+  filters: SupportScope = {},
 ) {
   const access = await authorizeCompetitorRead(db, actorId, brandId, new Date().toISOString());
   if ("error" in access) return access;
@@ -506,13 +514,21 @@ export async function readCompetitorWorkspace(
   const selected = version === undefined ? sets.at(-1) ?? null : sets.find((item) => item.version === version) ?? null;
   if (version !== undefined && !selected) return denied("NOT_FOUND");
   const track = requestedTrack ?? await dao.defaultTrack(ownerId, brandId);
-  const [mentions, observations, sources, briefs, approvedFacts] = await Promise.all([
+  const evidenceDao = new EvidenceDao(db);
+  const [mentions, observations, sourceWorkspace, briefs, approvedFacts, channelRows] = await Promise.all([
     selected ? dao.listMentions(ownerId, brandId, selected.id, track) : Promise.resolve({ truncated: false as const, rows: [] }),
     isReadOnly ? Promise.resolve([]) : dao.listRecentObservations(ownerId, brandId, track),
-    dao.listCitationSources(ownerId, brandId, track),
+    readScopedSources(db, access, brandId, track, filters),
     dao.listBriefs(ownerId, brandId),
     isReadOnly ? Promise.resolve([]) : dao.listApprovedFacts(ownerId, brandId),
+    evidenceDao.listScopedOfficialChannels({ ownerId, brandId, sourceMode: track }),
   ]);
+  const { listed: sources, supportSummary, linkSupportSummary } = sourceWorkspace;
+  const channelNames = await evidenceDao.overviewCapabilities([...new Set(channelRows.flatMap((row) => row.channelId ? [row.channelId] : []))]);
+  const channelOptions = channelRows.flatMap((row) => {
+    const value = officialChannelKey(row.channelId, row.channelVersion);
+    return value === unknownOfficialChannel ? [] : [{ value, displayName: channelNames.get(value)?.displayName ?? null }];
+  });
   const labels = selected ? labelsOf(selected) : [];
   const share = selected && !mentions.truncated
     ? shareFromMentions(labels, mentions.rows)
@@ -527,7 +543,6 @@ export async function readCompetitorWorkspace(
     channelId: track === "consumer_ui" ? row.channelId ?? undefined : undefined,
     channelDisplayName: row.channelDisplayName,
   }));
-  const supportSummary = sources.truncated ? thirdPartySupportSummary([]) : thirdPartySupportSummary(allCitations.filter((item) => isNativeCitationOrigin(item.citationOrigin)));
   return {
     track,
     role: access.role,
@@ -540,6 +555,8 @@ export async function readCompetitorWorkspace(
     hosts: isReadOnly ? [] : citationHosts(sources.rows),
     citationCount: sources.truncated ? 0 : allCitations.length,
     supportSummary,
+    linkSupportSummary,
+    channelOptions,
     sourcesTruncated: sources.truncated,
     briefs: briefs.map((row) => ({
       id: row.id,

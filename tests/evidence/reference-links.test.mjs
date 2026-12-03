@@ -164,8 +164,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     const listed = sources.citations.filter((item) => item.observationId === withNative.observation.id);
     assert.equal(listed.length, 2);
     assert.deepEqual(listed.map((item) => item.citationOrigin).sort(), ["consumer_visible", "search_candidate"]);
-    assert.equal(sources.supportSummary.supportsCount, 1);
-    assert.equal(sources.supportSummary.judgableCount, 1);
+    assert.equal(sources.linkSupportSummary.supportsCount, 1);
+    assert.equal(sources.linkSupportSummary.judgableCount, 1);
 
     const ownedOnly = await submitManualEvidence(db, owner, manual(brand, {
       questionText: "搜索候选不能抬高自有页引用",

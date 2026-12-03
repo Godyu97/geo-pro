@@ -217,7 +217,7 @@ function chunkIds(ids: string[]) {
   return chunks;
 }
 
-function observationScope(input: ScopedObservationInput) {
+export function observationScope(input: ScopedObservationInput) {
   const values: QueryValue[] = [input.ownerId, input.brandId, input.sourceMode, functionalMockMarker];
   const filters = [
     `o.owner_id = ?`,

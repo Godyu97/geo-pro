@@ -4,6 +4,7 @@ import { z } from "zod";
 import { queryWithParameters, type QueryConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { citationOrigins, sourceModes } from "../evidence/contracts.ts";
+import { observationScope, type ScopedObservationInput } from "../evidence/dao.ts";
 
 type SourceMode = (typeof sourceModes)[number];
 
@@ -307,18 +308,8 @@ export class CompetitorDao {
     return rows.map((row) => z.object({ id: brandIdSchema, content: z.string() }).parse(row));
   }
 
-  async listCitationSources(ownerId: string, brandId: string, track?: SourceMode) {
-    const from = `FROM answer_citation c
-       JOIN answer_observation o ON o.id = c.observation_id`;
-    const where = `WHERE c.brand_id = ? AND o.brand_id = ? AND o.owner_id = ?${track ? " AND o.source_mode = ?" : ""}`;
-    const values = track ? [brandId, brandId, ownerId, track] : [brandId, brandId, ownerId];
-    const countRows = await queryWithParameters(
-      this.db,
-      `SELECT COUNT(*) AS "count" ${from} ${where}`,
-      values,
-    );
-    const count = z.object({ count: z.coerce.number().int().nonnegative() }).parse(countRows[0]).count;
-    if (count > 200) return { truncated: true as const, rows: [] as z.infer<typeof citationWorkspaceRow>[] };
+  async listCitationSources(scope: ScopedObservationInput) {
+    const { sql, filters, values } = observationScope(scope);
     const rows = await queryWithParameters(
       this.db,
       `SELECT c.id AS "citationId", c.observation_id AS "observationId", c.raw_url AS "rawUrl",
@@ -331,17 +322,16 @@ export class CompetitorDao {
               CASE WHEN r.id IS NOT NULL THEN s.channel_id END AS "channelId",
               CASE WHEN r.id IS NOT NULL THEN s.channel_version END AS "channelVersion",
               cv.display_name AS "channelDisplayName"
-       ${from}
-       LEFT JOIN source_inspection i ON i.citation_id = c.id AND i.brand_id = c.brand_id
-       LEFT JOIN monitoring_slot s ON s.id = o.slot_id AND s.brand_id = o.brand_id
-       LEFT JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = o.brand_id
-         AND r.owner_id = o.owner_id AND r.track = o.source_mode
+       ${sql}
+       JOIN answer_citation c ON c.observation_id = o.id AND c.brand_id = o.brand_id
+       LEFT JOIN source_inspection i ON i.citation_id = c.id AND i.brand_id = c.brand_id AND i.owner_id = o.owner_id
        LEFT JOIN capability_version cv ON r.id IS NOT NULL AND cv.channel_id = s.channel_id
          AND cv.version = s.channel_version
-       ${where}
-       ORDER BY c.created_at ASC, c.id ASC`,
+       WHERE ${filters.join(" AND ")}
+       ORDER BY c.created_at ASC, c.id ASC LIMIT 201`,
       values,
     );
+    if (rows.length > 200) return { truncated: true as const, rows: [] as z.infer<typeof citationWorkspaceRow>[] };
     return { truncated: false as const, rows: rows.map((row) => citationWorkspaceRow.parse(row)) };
   }
 

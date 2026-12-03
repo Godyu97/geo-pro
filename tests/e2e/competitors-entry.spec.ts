@@ -337,9 +337,8 @@ test("competitor analysis stays readable for long names, citations and a missing
     await outsider.addCookies([{ name: "geo-locale", value: "en", url: origin }]);
     const outsiderPage = await outsider.newPage();
     await outsiderPage.setViewportSize({ width: 375, height: 800 });
-    await outsiderPage.goto(`/dashboard/monitoring/competitors?brandId=${brandId}`);
-    await expect(outsiderPage.getByRole("heading", { name: "Competitors and sources", exact: true })).toBeVisible();
-    await expect(outsiderPage.getByRole("link", { name: "Go to brands", exact: true })).toBeVisible();
+    expect((await outsiderPage.goto(`/dashboard/monitoring/competitors?brandId=${brandId}`))?.status()).toBe(404);
+    await expect(outsiderPage.getByRole("heading", { name: "Page not found", exact: true })).toBeVisible();
     await expect(outsiderPage.getByText(longName)).toHaveCount(0);
     await expect(outsiderPage.getByText(rawUrl)).toHaveCount(0);
     await expectNoOverflow(outsiderPage);
@@ -530,9 +529,9 @@ test("ordered recommendations show appearance, first-place, and conditional mean
     expect(denied.status()).toBe(404);
     await outsider.addCookies([{ name: "geo-locale", value: "en", url: origin }]);
     const outsiderPage = await outsider.newPage();
-    await outsiderPage.goto(`/dashboard/monitoring/competitors?brandId=${brandId}`);
+    expect((await outsiderPage.goto(`/dashboard/monitoring/competitors?brandId=${brandId}`))?.status()).toBe(404);
     const outsiderMain = outsiderPage.getByRole("main");
-    await expect(outsiderMain.getByText("The resource was not found or is not yours.", { exact: true })).toBeVisible();
+    await expect(outsiderMain.getByRole("heading", { name: "Page not found", exact: true })).toBeVisible();
     await expect(outsiderMain.getByRole("region", { name: "Ordered recommendation table", exact: true })).toHaveCount(0);
   } finally {
     await outsider.close();
@@ -545,7 +544,7 @@ test("ordered recommendations show appearance, first-place, and conditional mean
   }
 });
 
-test("citation inspection records explicit non-support and shows third-party support rate", async ({ page, context, browser }) => {
+test("citation inspection records explicit non-support and shows link review counts", async ({ page, context, browser }) => {
   test.setTimeout(240_000);
   const ownerEmail = `support-rate-owner-${randomUUID()}@example.invalid`;
   const outsiderEmail = `support-rate-outsider-${randomUUID()}@example.invalid`;
@@ -613,10 +612,10 @@ test("citation inspection records explicit non-support and shows third-party sup
     const main = page.getByRole("main");
 
     // URL-only before any review: N/A, never 0% or 100%, citation IDs visible
-    await expect(main.getByText("支持率：N/A", { exact: true })).toBeVisible();
+    await expect(main.getByText("支持链接占比 N/A", { exact: true })).toBeVisible();
     await expect(main.getByText(/只出现 URL 不等于支持/)).toBeVisible();
-    await expect(main.getByText("可判断 0 条（正向支持 0 · 非支持 0）", { exact: true })).toBeVisible();
-    await expect(main.getByText("未知 4 条（不进入分子与分母，也不写成不支持）", { exact: true })).toBeVisible();
+    await expect(main.getByText("可判断链接 0 条（支持 0 条 · 非支持 0 条）", { exact: true })).toBeVisible();
+    await expect(main.getByText("支持性未知的链接 4 条", { exact: true })).toBeVisible();
     for (const id of citationIds) {
       await expect(main.getByText(new RegExp(id))).toBeVisible();
     }
@@ -639,34 +638,34 @@ test("citation inspection records explicit non-support and shows third-party sup
 
     // 1 positive, 1 explicit non-support, 2 unreadable
     await submitInspection(citationIds[0], { live: true, readable: true, author: true, supports: true });
-    await expect(main.getByText("支持率：100.0% (1/1)", { exact: true })).toBeVisible();
+    await expect(main.getByText("支持链接占比 100.0%（1/1 条已判断链接）", { exact: true })).toBeVisible();
 
     await submitInspection(citationIds[1], { live: true, readable: true, author: true, supports: false });
-    await expect(main.getByText("支持率：50.0% (1/2)", { exact: true })).toBeVisible();
+    await expect(main.getByText("支持链接占比 50.0%（1/2 条已判断链接）", { exact: true })).toBeVisible();
 
     await submitInspection(citationIds[2], { live: true, readable: false, author: true, supports: false });
-    await expect(main.getByText("未进入分母明细：尚未复核 1 · 页面失效 0 · 正文受限 1 · 归属或历史未知 0", { exact: true })).toBeVisible();
+    await expect(main.getByText("链接未知原因：待复核 1 · 失效 0 · 正文受限 1 · 作者未知或历史未知 0", { exact: true })).toBeVisible();
 
     await submitInspection(citationIds[3], { live: true, readable: false, author: false, supports: true });
-    await expect(main.getByText("未进入分母明细：尚未复核 0 · 页面失效 0 · 正文受限 2 · 归属或历史未知 0", { exact: true })).toBeVisible();
+    await expect(main.getByText("链接未知原因：待复核 0 · 失效 0 · 正文受限 2 · 作者未知或历史未知 0", { exact: true })).toBeVisible();
 
     for (const copy of [
       {
         locale: "zh-CN",
-        rate: "支持率：50.0% (1/2)",
-        judgable: "可判断 2 条（正向支持 1 · 非支持 1）",
-        unknown: "未知 2 条（不进入分子与分母，也不写成不支持）",
-        reasons: "未进入分母明细：尚未复核 0 · 页面失效 0 · 正文受限 2 · 归属或历史未知 0",
+        rate: "支持链接占比 50.0%（1/2 条已判断链接）",
+        judgable: "可判断链接 2 条（支持 1 条 · 非支持 1 条）",
+        unknown: "支持性未知的链接 2 条",
+        reasons: "链接未知原因：待复核 0 · 失效 0 · 正文受限 2 · 作者未知或历史未知 0",
         posLabel: "页面支持品牌",
         negLabel: "页面明确不支持",
         unkLabel: "支持性未知",
       },
       {
         locale: "en",
-        rate: "Support rate: 50.0% (1/2)",
-        judgable: "Judgable: 2 (1 supporting · 1 non-supporting)",
-        unknown: "Unknown: 2 (excluded from numerator and denominator, not counted as non-supporting)",
-        reasons: "Excluded breakdown: 0 unreviewed · 0 dead · 2 text limited · 0 unknown attribution or legacy unknown",
+        rate: "Supporting links: 50.0% (1/2 judged links)",
+        judgable: "Judged links: 2 (1 supporting · 1 non-supporting)",
+        unknown: "Links with unknown support: 2",
+        reasons: "Unknown link reviews: 0 unreviewed · 0 unavailable · 2 text limited · 0 unknown attribution or legacy unknown",
         posLabel: "Page supports the brand",
         negLabel: "Page does not support",
         unkLabel: "Support unknown",
@@ -693,9 +692,9 @@ test("citation inspection records explicit non-support and shows third-party sup
     // Outsider cannot read citations or rate
     await outsider.addCookies([{ name: "geo-locale", value: "en", url: origin }]);
     const outsiderPage = await outsider.newPage();
-    await outsiderPage.goto(`/dashboard/monitoring/competitors?brandId=${brandId}`);
+    expect((await outsiderPage.goto(`/dashboard/monitoring/competitors?brandId=${brandId}`))?.status()).toBe(404);
     const outsiderMain = outsiderPage.getByRole("main");
-    await expect(outsiderMain.getByText("The resource was not found or is not yours.", { exact: true })).toBeVisible();
+    await expect(outsiderMain.getByRole("heading", { name: "Page not found", exact: true })).toBeVisible();
     await expect(outsiderMain.getByText(urls[0])).toHaveCount(0);
     await expect(outsiderMain.getByText("50.0% (1/2)")).toHaveCount(0);
   } finally {

@@ -21,6 +21,7 @@ import {
   recordMentionsSchema,
   researchHandoffSchema,
   saveCompetitorSetSchema,
+  supportScopeFromFields,
 } from "./contracts";
 
 function finish(formData: FormData, brandId: string, error?: string, reason?: string): never {
@@ -28,6 +29,16 @@ function finish(formData: FormData, brandId: string, error?: string, reason?: st
   if (brandId) params.set("brandId", brandId);
   const track = sourceModes.find((mode) => mode === formData.get("track"));
   if (track) params.set("track", track);
+  const filters = supportScopeFromFields({
+    channel: formData.get("channel") ?? undefined,
+    from: formData.get("from") ?? undefined,
+    to: formData.get("to") ?? undefined,
+  });
+  if (filters.success) {
+    for (const [key, value] of Object.entries(filters.data)) {
+      if (value) params.set(key, value);
+    }
+  }
   if (error) params.set("error", error);
   if (reason) params.set("reason", reason);
   revalidatePath("/dashboard/monitoring/competitors");
