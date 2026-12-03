@@ -7,6 +7,7 @@ import type { CacheStore } from "../../lib/cache/store.ts";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import { appendAnalysisRevision, authorizeEvidenceWrite, releaseOverview } from "./commands.ts";
 import {
   analysisDraftCommandSchema,
@@ -74,14 +75,14 @@ async function generate(
   if (access.ownerId !== identity.ownerId) return failed("NOT_FOUND");
 
   const observation = await preview.observationForOwner(access.ownerId, observationId);
-  if (!observation) return failed("NOT_FOUND");
+  if (!observation || observation.brandId !== access.brandId) return failed("NOT_FOUND");
   if (!observation.answerText.trim()) return failed("INVALID_INPUT");
-  const brand = await new BrandDao(db).version(access.ownerId, observation.brandId);
-  if (!brand) return failed("NOT_FOUND");
-  if (brand.status !== "active") return failed("NOT_ENTITLED");
+  const historicalBrand = await new BrandDao(db).version(access.ownerId, observation.brandId, observation.entityVersion);
+  if (!historicalBrand) return failed("ENTITY_VERSION_MISSING");
+  if (historicalBrand.status !== "active") return failed("NOT_ENTITLED");
   const env = options.env ?? process.env;
   if (!isAiConfigured(env)) return failed("AI_UNAVAILABLE");
-  const aliases = brand.fields.aliases;
+  const aliases = historicalBrand.fields.aliases;
   let response;
   try {
     response = await createAiResponse({
@@ -112,20 +113,22 @@ async function generate(
   const savedAt = (options.clock ?? (() => new Date().toISOString()))();
   try {
     return await db.transaction(async (tx) => {
+      const brands = new BrandDao(tx);
+      if (!await brands.lockOwner(access.ownerId)) return failed("NOT_FOUND");
+      await new TeamAccessDao(tx).lockBrandActor(actorId, observation.brandId);
       const currentAccess = await authorizeEvidenceWrite(tx, actorId, observation.brandId, savedAt);
       if ("error" in currentAccess) return currentAccess;
       if (currentAccess.ownerId !== access.ownerId) return failed("NOT_FOUND");
 
-      const brands = new BrandDao(tx);
-      if (!await brands.lockOwner(currentAccess.ownerId)) return failed("NOT_FOUND");
-      const current = await brands.version(currentAccess.ownerId, observation.brandId);
-      if (!current) return failed("NOT_FOUND");
-      if (current.status !== "active") return failed("NOT_ENTITLED");
-      if (JSON.stringify(current.fields.aliases) !== JSON.stringify(aliases)) return failed("OPERATION_CONFLICT");
       const dao = new EvidenceDao(tx);
-      const fresh = await dao.observationForOwner(currentAccess.ownerId, observation.id);
+      const fresh = await dao.lockObservation(currentAccess.ownerId, observation.id);
       if (!fresh || fresh.brandId !== observation.brandId) return failed("NOT_FOUND");
-      if (fresh.answerText !== observation.answerText) return failed("OPERATION_CONFLICT");
+      if (fresh.entityVersion !== observation.entityVersion || fresh.answerText !== observation.answerText) {
+        return failed("OPERATION_CONFLICT");
+      }
+      const boundBrand = await brands.version(currentAccess.ownerId, fresh.brandId, fresh.entityVersion);
+      if (!boundBrand) return failed("ENTITY_VERSION_MISSING");
+      if (JSON.stringify(boundBrand.fields.aliases) !== JSON.stringify(aliases)) return failed("OPERATION_CONFLICT");
       const judgment = modelJudgment.safeParse(parsedPayload);
       if (!judgment.success) throw new DraftAbort(failed("INVALID_MODEL_OUTPUT"));
       const row: AnalysisDraftRow = {

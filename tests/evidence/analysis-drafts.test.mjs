@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
@@ -63,6 +65,123 @@ function watch(db) {
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: analysis drafts use the observation's saved aliases across brand updates`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const owner = await account(db);
+    const brandId = randomUUID();
+    const brands = new BrandDao(db);
+    await brands.insertBrand(owner, brandId, time);
+    const aliasesV1 = ["乙"];
+    const aliasesV2 = ["乙新版"];
+    await brands.insertVersion(brandId, 1, { ...fields, aliases: aliasesV1 }, time);
+
+    const saveObservation = async (entityVersion, aliases, answer) => {
+      const saved = await submitManualEvidence(db, owner, {
+        action: "submit-manual",
+        brandId,
+        operationId: randomUUID(),
+        questionText: "这个品类里该怎么选？",
+        answerText: answer,
+        region: "CN",
+        language: "zh-CN",
+        requestedNetworkMode: "unknown",
+        entityVersion,
+        citationSetState: "complete",
+        citations: [],
+        locatorRef: "fixture://analysis-draft/history",
+        collectorId: owner,
+        brandName: fields.name,
+        aliases,
+        officialWebsite: fields.website,
+      }, clock, memoryCache());
+      assert.equal(saved.observation.entityVersion, entityVersion);
+      return saved.observation;
+    };
+    const advanceBrand = (from, to, aliases) => db.transaction(async (tx) => {
+      const dao = new BrandDao(tx);
+      const current = await dao.version(owner, brandId);
+      assert.equal(current.version, from);
+      assert.equal((await dao.updateBrand(owner, current, "active", to)).entityVersion, to);
+      await dao.insertVersion(brandId, to, { ...fields, aliases }, time);
+    });
+
+    const first = await saveObservation(1, aliasesV1, answerText);
+    await advanceBrand(1, 2, aliasesV2);
+    const second = await saveObservation(2, aliasesV2, "乙新版的回答。");
+    const requests = [];
+    let beforeReply;
+    let serverError;
+    const server = createServer(async (request, response) => {
+      try {
+        let body = "";
+        request.setEncoding("utf8");
+        for await (const part of request) body += part;
+        const payload = JSON.parse(body);
+        requests.push(JSON.parse(payload.input));
+        assert.equal(request.url, "/v1/responses");
+        assert.equal(payload.store, false);
+        await beforeReply?.();
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ status: "completed", model: env.OPENAI_MODEL, output_text: responseText("ok") }));
+      } catch (error) {
+        serverError = error;
+        response.writeHead(500).end();
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+    const loopbackEnv = { ...env, OPENAI_BASE_URL: `http://127.0.0.1:${server.address().port}/v1` };
+    const generate = async (observation) => {
+      const result = await executeAnalysisDraft(db, owner, observation.id, { action: "generate" }, { clock, env: loopbackEnv });
+      assert.ifError(serverError);
+      return result;
+    };
+    const assertSaved = async (observation, draft) => {
+      assert.equal(draft.observationId, observation.id);
+      assert.equal(draft.brandId, brandId);
+      assert.equal(draft.ownerId, owner);
+      const detail = await readObservation(db, owner, observation.id);
+      assert.equal(detail.observation.entityVersion, observation.entityVersion);
+      assert.ok(detail.drafts.some((item) => item.id === draft.id));
+    };
+
+    const oldDraft = await generate(first);
+    assert.deepEqual(requests[0], { answerText: first.answerText, aliases: aliasesV1 });
+    await assertSaved(first, oldDraft.draft);
+    const newDraft = await generate(second);
+    assert.deepEqual(requests[1], { answerText: second.answerText, aliases: aliasesV2 });
+    await assertSaved(second, newDraft.draft);
+    assert.notEqual(oldDraft.draft.id, newDraft.draft.id);
+
+    beforeReply = () => advanceBrand(2, 3, ["乙第三版"]);
+    const afterRename = await generate(first);
+    assert.deepEqual(requests[2], { answerText: first.answerText, aliases: aliasesV1 });
+    await assertSaved(first, afterRename.draft);
+
+    beforeReply = () => queryWithParameters(db, "UPDATE answer_observation SET entity_version = ? WHERE id = ?", [1, second.id]);
+    assert.deepEqual(await generate(second), { error: "OPERATION_CONFLICT" });
+    await queryWithParameters(db, "UPDATE answer_observation SET entity_version = ? WHERE id = ?", [2, second.id]);
+
+    beforeReply = () => queryWithParameters(db, "UPDATE brand_version SET content = replace(content, ?, ?) WHERE brand_id = ? AND version = ?", [
+      JSON.stringify(aliasesV2), JSON.stringify(["改过的别名"]), brandId, 2,
+    ]);
+    assert.deepEqual(await generate(second), { error: "OPERATION_CONFLICT" });
+    assert.deepEqual(requests[4], { answerText: second.answerText, aliases: aliasesV2 });
+
+    beforeReply = () => queryWithParameters(db, "DELETE FROM brand_version WHERE brand_id = ? AND version = ?", [brandId, 1]);
+    assert.deepEqual(await generate(first), { error: "ENTITY_VERSION_MISSING" });
+    assert.deepEqual(requests[5], { answerText: first.answerText, aliases: aliasesV1 });
+    assert.equal(evidenceErrors.ENTITY_VERSION_MISSING, 409);
+    assert.equal(requests.length, 6);
+    assert.deepEqual(await generate(first), { error: "ENTITY_VERSION_MISSING" });
+    assert.equal(requests.length, 6);
+    assert.equal((await readObservation(db, owner, first.id)).drafts.length, 2);
+    assert.equal((await readObservation(db, owner, second.id)).drafts.length, 1);
+  });
+
   test(`${kind}: analysis drafts stay out of saved judgments until applied`, async () => {
     const fixture = await testDatabase(kind);
     const ddl = await testDatabase(kind, { ddl: true });

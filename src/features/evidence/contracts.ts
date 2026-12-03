@@ -93,6 +93,7 @@ export const evidenceErrors = {
   AI_UNAVAILABLE: 503,
   INVALID_MODEL_OUTPUT: 422,
   AI_FAILED: 502,
+  ENTITY_VERSION_MISSING: 409,
   DRAFT_CONFLICT: 409,
 } as const;
 export type EvidenceError = keyof typeof evidenceErrors;

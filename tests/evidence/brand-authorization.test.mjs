@@ -372,9 +372,11 @@ for (const kind of ["sqlite", "postgresql"]) {
 
     // AI analysis drafts: read_only -> FORBIDDEN, outsider -> NOT_FOUND without calling AI.
     let aiCalls = 0;
+    let beforeDraftReply;
     let draftJudgment = { mentioned: "true", recommended: "false", officialSiteCited: "unknown" };
     const fetchImpl = async () => {
       aiCalls += 1;
+      await beforeDraftReply?.();
       return new Response(JSON.stringify({
         id: "resp_auth",
         status: "completed",
@@ -505,8 +507,10 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(consumerAfter.sampleCount, 1);
 
     // Freezing brandA returns NOT_ENTITLED to authorized member/owner, NOT_FOUND to outsider.
-    await queryWithParameters(db, "UPDATE brand SET frozen_at = ?, restore_until = ? WHERE id = ?",
+    const freeze = () => queryWithParameters(db, "UPDATE brand SET frozen_at = ?, restore_until = ? WHERE id = ?",
       [time, "2026-12-29T08:00:00.000Z", brandA]);
+    const unfreeze = () => queryWithParameters(db, "UPDATE brand SET frozen_at = NULL, restore_until = NULL WHERE id = ?", [brandA]);
+    await freeze();
     assert.equal((await appendReferenceLink(db, member.id, {
       ...refInput,
       operationId: randomUUID(),
@@ -517,10 +521,32 @@ for (const kind of ["sqlite", "postgresql"]) {
       operationId: randomUUID(),
       rawUrl: "https://search.example/frozen-outsider",
     }, clock, cache)).error, "NOT_FOUND");
-    await queryWithParameters(db, "UPDATE brand SET frozen_at = NULL, restore_until = NULL WHERE id = ?", [brandA]);
+    const generateForMember = () => executeAnalysisDraft(db, member.id, ingested.observation.id, { action: "generate" }, {
+      clock, env: aiEnv, fetchImpl, cache,
+    });
+    const draftRows = () => queryWithParameters(db, "SELECT id, status FROM answer_analysis_draft WHERE observation_id = ? ORDER BY id",
+      [ingested.observation.id]);
+    const originalDrafts = await draftRows();
+    const previousCalls = aiCalls;
+    assert.equal((await generateForMember()).error, "NOT_ENTITLED");
+    assert.equal(aiCalls, previousCalls);
+    await unfreeze();
+
+    beforeDraftReply = freeze;
+    assert.equal((await generateForMember()).error, "NOT_ENTITLED");
+    assert.equal(aiCalls, previousCalls + 1);
+    assert.deepEqual(await draftRows(), originalDrafts);
+    await unfreeze();
 
     // Revoking member grant immediately revokes both read and write (even replaying prior operationId).
-    await revokeBrandGrant(db, owner.id, memberGrant.grant.id, time);
+    beforeDraftReply = async () => {
+      const revoked = await revokeBrandGrant(db, owner.id, memberGrant.grant.id, time);
+      assert.ok(revoked.grant);
+    };
+    assert.equal((await generateForMember()).error, "NOT_FOUND");
+    assert.equal(aiCalls, previousCalls + 2);
+    assert.deepEqual(await draftRows(), originalDrafts);
+    beforeDraftReply = undefined;
     assert.equal(await readObservation(db, member.id, ingested.observation.id), null);
     assert.equal(await readManualEvidenceContext(db, member.id, brandA), null);
     assert.equal((await ingestAdoptedObservation(db, member.id, ingestInput, clock, cache)).error, "NOT_FOUND");
@@ -528,8 +554,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal((await completeManualEvidence(db, member.id, completeInput, clock, cache)).error, "NOT_FOUND");
     assert.equal((await appendReferenceLink(db, member.id, refInput, clock, cache)).error, "NOT_FOUND");
     assert.equal((await reviseAnalysis(db, member.id, reviseInput, clock, cache)).error, "NOT_FOUND");
-    assert.equal((await executeAnalysisDraft(db, member.id, ingested.observation.id, { action: "generate" }, {
-      clock, env: aiEnv, fetchImpl, cache,
-    })).error, "NOT_FOUND");
+    assert.equal((await generateForMember()).error, "NOT_FOUND");
+    assert.equal(aiCalls, previousCalls + 2);
   });
 }

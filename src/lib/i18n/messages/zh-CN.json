@@ -1319,6 +1319,7 @@
     "AI_UNAVAILABLE": "判定草案暂不可用，请稍后重试。",
     "INVALID_MODEL_OUTPUT": "模型输出无法保存为草案，没有写入新的判定。",
     "AI_FAILED": "生成草案失败，请稍后重试。",
+    "ENTITY_VERSION_MISSING": "找不到这条回答采样时的品牌实体版本，无法生成判定草案。",
     "DRAFT_CONFLICT": "这份草案已经应用或放弃，请刷新后再看。",
     "EVIDENCE_LOCKED": "已完成的观察不能覆盖原文。",
     "manualEntry": "录入消费者人工存证",

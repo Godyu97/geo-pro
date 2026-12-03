@@ -1319,6 +1319,7 @@
     "AI_UNAVAILABLE": "Judgment drafts are temporarily unavailable. Try again later.",
     "INVALID_MODEL_OUTPUT": "The model output could not be saved as a draft, so no new judgment was written.",
     "AI_FAILED": "The draft could not be generated. Try again later.",
+    "ENTITY_VERSION_MISSING": "The brand entity version recorded for this answer is missing, so a judgment draft cannot be generated.",
     "DRAFT_CONFLICT": "This draft was already applied or dismissed. Refresh and review it again.",
     "EVIDENCE_LOCKED": "A completed observation cannot overwrite the original answer.",
     "manualEntry": "Record a consumer answer",
