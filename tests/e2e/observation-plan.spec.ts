@@ -35,6 +35,8 @@ const copy = {
     baselineWindow: "基线窗口 2026-10-18（含）至 2026-11-01（不含），时区 Asia/Shanghai。生效日当天不计入基线。",
     recorded: "检查点已记录",
     progress: "进度",
+    businessDay: "当前业务日期为 2026-11-10（Asia/Shanghai）。",
+    futureDate: "请选择表单所示当前业务日期或更早的日期。",
     exploratory: "探索",
     emptyConclusion: "完整观察结论为空。",
     exploratoryConclusion: "窗口已到期，已保存槽位的覆盖或指标门槛未全部达标。这是探索记录。",
@@ -68,6 +70,8 @@ const copy = {
     baselineWindow: "Baseline window 2026-10-18 inclusive to 2026-11-01 exclusive, time zone Asia/Shanghai. The effective day stays outside the baseline.",
     recorded: "Checkpoint recorded",
     progress: "Progress",
+    businessDay: "Current business date: 2026-11-10 (Asia/Shanghai).",
+    futureDate: "Choose a check date on or before the current business date shown in the form.",
     exploratory: "Exploratory",
     emptyConclusion: "The full observation conclusion is empty.",
     exploratoryConclusion: "The window is due, but saved slots did not pass every coverage or metric threshold. This is an exploratory record.",
@@ -117,6 +121,7 @@ async function readObservations(context: BrowserContext, brandId: string) {
   expect(response.ok(), body).toBeTruthy();
   return JSON.parse(body) as {
     observations: Array<{
+      id: string;
       frozenSetId: string;
       effectiveOn: string;
       frozenNonBrandCount: number;
@@ -163,7 +168,10 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
   try {
     accounts.push({ userId: await register(context, ownerEmail), email: ownerEmail });
     accounts.push({ userId: await register(outsider, outsiderEmail), email: outsiderEmail });
-    await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    await context.addCookies([
+      { name: "geo-locale", value: "zh-CN", url: origin },
+      { name: "geo-observations-clock", value: "2026-11-09T16:00:00.000Z", url: origin },
+    ]);
     const savedBrand = await post(context, "/api/brands", {
       action: "submit", actorId: accounts[0]?.userId, operationId: randomUUID(), target: null, expectedDraft: null,
       acceptedPolicyVersion: publishedRetentionVersion(),
@@ -337,6 +345,10 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
         await expect(main.getByText(locale === "zh-CN" ? `生效日 ${effectiveOn}` : `Effective date ${effectiveOn}`)).toBeVisible();
         await expect(main.getByText(current.baselineWindow, { exact: true })).toBeVisible();
         await expect(main.getByText(current.baselineClear, { exact: true })).toBeVisible();
+        const checkDate = main.locator("input[name='today']");
+        await expect(checkDate).toHaveValue(earlyDay);
+        await expect(checkDate).toHaveAttribute("max", earlyDay);
+        await expect(main.getByText(current.businessDay, { exact: true })).toBeVisible();
         if (width === 375) {
           await expect(request).toBeInViewport();
           const edge = await frozenHeadingLink.evaluate((element) => {
@@ -345,6 +357,19 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
           });
           expect(edge).toBe(true);
           await page.screenshot({ path: `${shots}/observation-plan-pending-${locale}-375.png`, fullPage: false });
+          const future = await context.request.post(`/api/reports/observations/${listed.observations[0].id}/checkpoints`, {
+            headers: { Origin: origin },
+            data: { checkpoint: "d14", today: dueDay, requestedMode: "formal" },
+          });
+          expect(future.status()).toBe(400);
+          expect((await future.json()).error).toEqual({ code: "CHECKPOINT_DATE_IN_FUTURE", message: current.futureDate });
+          await checkDate.fill(dueDay);
+          expect(await checkDate.evaluate((input: HTMLInputElement) => input.validity.rangeOverflow)).toBe(true);
+          // Isolated test only: skip native validation to exercise the normal form's server action.
+          await request.evaluate((button: HTMLButtonElement) => { button.formNoValidate = true; });
+          await activateFromKeyboard(page, request);
+          await expect(main.getByRole("alert").filter({ hasText: current.futureDate })).toBeVisible();
+          expect(await readObservations(context, brandId)).toEqual(listed);
         }
         await expectNoOverflow(page);
       }
@@ -353,7 +378,7 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
     await page.setViewportSize({ width: 375, height: 800 });
     await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
     await page.goto(href);
-    await page.locator("input[name='today']").fill(earlyDay);
+    await expect(page.locator("input[name='today']")).toHaveValue(earlyDay);
     await page.evaluate(() => window.scrollTo(0, 0));
     await activateFromKeyboard(page, page.getByRole("main").getByRole("button", { name: copy["zh-CN"].requestFormal, exact: true }));
     await expect(page.getByText(copy["zh-CN"].progressTask, { exact: true })).toBeVisible();
@@ -450,9 +475,13 @@ test("observation plans keep the next checkpoint readable and recoverable", asyn
     }
 
     await page.setViewportSize({ width: 375, height: 800 });
-    await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    await context.addCookies([
+      { name: "geo-locale", value: "zh-CN", url: origin },
+      { name: "geo-observations-clock", value: "2026-11-19T16:00:00.000Z", url: origin },
+    ]);
     await page.goto(href);
-    await page.locator("input[name='today']").fill(dueDay);
+    await expect(page.locator("input[name='today']")).toHaveValue(dueDay);
+    await expect(page.locator("input[name='today']")).toHaveAttribute("max", dueDay);
     await page.evaluate(() => window.scrollTo(0, 0));
     await activateFromKeyboard(page, page.getByRole("main").getByRole("button", { name: copy["zh-CN"].requestFormal, exact: true }));
     await expect(page.getByText(copy["zh-CN"].exploratoryTask, { exact: true })).toBeVisible();

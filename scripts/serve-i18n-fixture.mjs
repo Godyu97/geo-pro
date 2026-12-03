@@ -253,11 +253,24 @@ await writeFile(reportCommands, (await readFile(reportCommands, "utf8")).replace
 
 const observationCommands = path.join(fixture, "src/features/formal-retest/commands.ts");
 const observationList = "export async function listFormalObservations(db: DatabaseConnection, actorId: string, brandId: string) {";
-assert.ok((await readFile(observationCommands, "utf8")).includes(observationList));
-await writeFile(observationCommands, (await readFile(observationCommands, "utf8")).replace(observationList, `${observationList}
+const observationSource = await readFile(observationCommands, "utf8");
+const checkpointStart = /export async function recordFormalCheckpoint\([\s\S]*?\n\) \{/;
+const observationClock = '(await (await import("next/headers")).cookies()).get("geo-observations-clock")?.value';
+assert.ok(observationSource.includes(observationList));
+assert.match(observationSource, checkpointStart);
+await writeFile(observationCommands, observationSource.replace(observationList, `${observationList}
   if ((await (await import("next/headers")).cookies()).get("geo-observations-unavailable")?.value === "1") {
     throw new Error("Private observation fixture failure");
-  }`));
+  }`).replace(checkpointStart, (start) => `${start}
+  const fixtureInstant = ${observationClock};
+  if (fixtureInstant) clock = () => fixtureInstant;`));
+
+const observationPage = path.join(fixture, "src/features/formal-retest/observations-page.tsx");
+const observationPageSource = await readFile(observationPage, "utf8");
+const observationNow = "const now = new Date().toISOString();";
+assert.ok(observationPageSource.includes(observationNow));
+await writeFile(observationPage, observationPageSource.replace(observationNow,
+  `const now = ${observationClock} ?? new Date().toISOString();`));
 
 const interventionCommands = path.join(fixture, "src/features/formal-retest/intervention-commands.ts");
 const interventionSource = await readFile(interventionCommands, "utf8");

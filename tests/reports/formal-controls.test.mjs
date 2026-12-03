@@ -151,14 +151,14 @@ for (const kind of ["sqlite", "postgresql"]) {
           frozenSetId: coreSetId,
           effectiveOn: "2026-10-01",
           frozenNonBrandCount: 30,
-        }, () => "2026-05-01T00:00:00.000Z");
+        }, () => "2026-11-22T00:00:00.000Z");
         const observationId = created.observation.id;
 
         const writing = watch(db);
         const registered = await registerFormalControl(writing.connection, owner, observationId, {
           pageKey: `  ${pageKey}  `,
           label: "observation",
-        }, () => "2026-05-02T00:00:00.000Z");
+        }, () => "2026-11-23T00:00:00.000Z");
         assert.equal(writing.captured.some((item) => /UPDATE\s+formal_checkpoint|UPDATE\s+formal_observation|INSERT INTO formal_checkpoint/i.test(item.sql)), false);
         assert.equal(writing.captured.filter((item) => item.sql.includes("INSERT INTO formal_control_page")).length, 1);
         assert.equal(registered.controls.length, 1);
@@ -168,7 +168,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         const again = await registerFormalControl(db, owner, observationId, {
           pageKey,
           label: "observation",
-        }, () => "2026-05-03T00:00:00.000Z");
+        }, () => "2026-11-24T00:00:00.000Z");
         assert.equal(again.controls.length, 1);
         assert.equal(again.controls[0].id, registered.controls[0].id);
         assert.deepEqual((await controlRows(db, observationId)).map((row) => ({
@@ -187,7 +187,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           comparableQuestions: 30,
           excluded: [],
           requestedMode: "formal",
-        }, () => "2026-05-04T00:00:00.000Z");
+        }, () => "2026-11-25T00:00:00.000Z");
         assert.equal(progress.checkpoint.mode, "progress");
         assert.equal(progress.checkpoint.conclusion, null);
         assert.equal(progress.observation.controls.length, 1);
@@ -198,7 +198,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         const blocked = await registerFormalControl(blockedWatch.connection, owner, observationId, {
           pageKey: "https://example.invalid/late-control",
           label: "observation",
-        }, () => "2026-05-05T00:00:00.000Z");
+        }, () => "2026-11-26T00:00:00.000Z");
         assert.deepEqual(blocked, { error: "CHECKPOINT_EXISTS" });
         assert.equal(blockedWatch.captured.some((item) => /INSERT INTO formal_control_page|UPDATE\s+formal_/i.test(item.sql)), false);
         assert.equal((await controlRows(db, observationId)).length, 1);
@@ -210,7 +210,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           comparableQuestions: 23,
           excluded: ["q24"],
           requestedMode: "formal",
-        }, () => "2026-05-06T00:00:00.000Z");
+        }, () => "2026-11-27T00:00:00.000Z");
         assert.equal(exploratory.checkpoint.mode, "exploratory");
         assert.equal(exploratory.checkpoint.conclusion.includes("exploratory"), true);
         assert.equal(exploratory.observation.checkpoints[0].mode, "progress");
@@ -244,7 +244,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           frozenSetId: openSetId,
           effectiveOn: "2026-10-02",
           frozenNonBrandCount: 30,
-        }, () => "2026-05-07T00:00:00.000Z");
+        }, () => "2026-11-28T00:00:00.000Z");
         const rejectedLabel = await registerFormalControl(db, owner, fresh.observation.id, {
           pageKey: "https://example.invalid/causal-only",
           label: "causal",

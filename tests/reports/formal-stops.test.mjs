@@ -196,7 +196,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           frozenSetId: stopSetId,
           effectiveOn: "2026-10-01",
           frozenNonBrandCount: 1,
-        }, () => "2026-05-01T00:00:00.000Z");
+        }, () => "2026-11-22T00:00:00.000Z");
         const observationId = created.observation.id;
         assert.equal(created.observation.status, "observing");
         assert.equal(created.observation.stopReason, null);
@@ -208,7 +208,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           comparableQuestions: 1,
           excluded: [],
           requestedMode: "formal",
-        }, () => "2026-05-02T00:00:00.000Z");
+        }, () => "2026-11-23T00:00:00.000Z");
         assert.equal(exploratory.checkpoint.mode, "exploratory");
         assert.deepEqual(exploratory.checkpoint.evaluation.slotIds, [beforeSlot, afterSlot].sort((a, b) => a.localeCompare(b)));
         const beforeCheckpoints = await checkpointRows(db, observationId);
@@ -218,7 +218,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         const writing = watch(db);
         const stopped = await stopFormalObservation(writing.connection, owner, observationId, {
           reason: `  ${reason}  `,
-        }, () => "2026-05-03T00:00:00.000Z");
+        }, () => "2026-11-24T00:00:00.000Z");
         assert.equal(stopped.observation.status, "stopped");
         assert.equal(stopped.observation.stopReason, reason);
         assert.equal(stopped.observation.checkpoints.length, 1);
@@ -238,7 +238,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           comparableQuestions: 1,
           excluded: [],
           requestedMode: "formal",
-        }, () => "2026-05-04T00:00:00.000Z");
+        }, () => "2026-11-25T00:00:00.000Z");
         assert.deepEqual(again, { error: "OBSERVATION_STOPPED" });
         assert.equal(JSON.stringify(again).includes("formal"), false);
         assert.deepEqual(await checkpointRows(db, observationId), beforeCheckpoints);
@@ -253,7 +253,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           frozenSetId: openSetId,
           effectiveOn: "2026-10-02",
           frozenNonBrandCount: 1,
-        }, () => "2026-05-05T00:00:00.000Z");
+        }, () => "2026-11-26T00:00:00.000Z");
         const emptyWatch = watch(db);
         const empty = await stopFormalObservation(emptyWatch.connection, owner, open.observation.id, { reason: "   " });
         assert.deepEqual(empty, { error: "INVALID_INPUT" });

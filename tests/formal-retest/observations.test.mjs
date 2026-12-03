@@ -218,6 +218,75 @@ async function seedBrandWithFrozenSet(db, owner, versionCount = 1) {
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: checkpoints cannot settle before the brand's business day reaches the due date`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const owner = await account(db);
+    const { brand, setIds: [coveredSet, emptySet] } = await seedBrandWithFrozenSet(db, owner, 2);
+    const effectiveOn = "2026-11-17";
+    const asOfNov23 = () => "2026-11-23T04:00:00.000Z";
+    await seedWindowRun(db, { owner, brand, frozenSetId: coveredSet, at: "2026-11-16T04:00:00.000Z" });
+    await seedWindowRun(db, { owner, brand, frozenSetId: coveredSet, at: "2026-11-20T04:00:00.000Z" });
+
+    for (const [checkpoint, lastWindowDay, dueDay, midnight] of [
+      ["d7", "2026-11-24", "2026-11-25", "2026-11-24T16:00:00.000Z"],
+      ["d14", "2026-12-01", "2026-12-02", "2026-12-01T16:00:00.000Z"],
+      ["d28", "2026-12-15", "2026-12-16", "2026-12-15T16:00:00.000Z"],
+    ]) {
+      await t.test(checkpoint, async () => {
+        const { observation } = await createFormalObservation(db, owner, {
+          brandId: brand,
+          frozenSetId: checkpoint === "d7" ? coveredSet : emptySet,
+          effectiveOn,
+          frozenNonBrandCount: 30,
+        }, asOfNov23);
+        assert.equal(observation.baseline.timeZone, "Asia/Shanghai");
+        const record = (today, clock, connection = db) => recordFormalCheckpoint(
+          connection, owner, observation.id, { ...formalRequest(today), checkpoint }, clock,
+        );
+        const read = async () => (await listFormalObservations(db, owner, brand)).observations
+          .find((item) => item.id === observation.id);
+
+        const future = watch(db);
+        assert.deepEqual(await record(dueDay, asOfNov23, future.connection), { error: "CHECKPOINT_DATE_IN_FUTURE" });
+        assert.equal(future.captured.some(({ sql }) => /INSERT\s+INTO|UPDATE\s+|FROM\s+monitoring_slot/i.test(sql)), false);
+        assert.deepEqual(await read(), observation);
+
+        const progress = await record("2026-11-23", asOfNov23);
+        assert.equal(progress.checkpoint.mode, "progress");
+        assert.equal(progress.checkpoint.evaluation, null);
+        assert.equal(progress.checkpoint.conclusion, null);
+        assert.equal(progress.observation.status, "observing");
+        assert.deepEqual((await read()).checkpoints, [progress.checkpoint]);
+
+        const beforeMidnight = () => new Date(Date.parse(midnight) - 1).toISOString();
+        assert.deepEqual(await record(dueDay, beforeMidnight), { error: "CHECKPOINT_DATE_IN_FUTURE" });
+        assert.deepEqual(await read(), progress.observation);
+        const lastDay = await record(lastWindowDay, beforeMidnight);
+        assert.equal(lastDay.checkpoint.mode, "progress");
+        assert.equal(lastDay.observation.status, "observing");
+
+        const atMidnight = () => midnight;
+        const historical = await record("2026-11-23", atMidnight);
+        assert.equal(historical.checkpoint.evaluatedOn, "2026-11-23");
+        assert.equal(historical.checkpoint.mode, "progress");
+        assert.equal(historical.observation.status, "observing");
+
+        const due = await record(dueDay, atMidnight);
+        assert.equal(due.checkpoint.evaluatedOn, dueDay);
+        assert.equal(due.checkpoint.createdAt, midnight);
+        assert.equal(due.observation.status, "checkpoint_due");
+        assert.equal(due.checkpoint.mode, checkpoint === "d7" ? "formal" : "exploratory");
+        assert.equal(due.checkpoint.evaluation.missingSamples, checkpoint !== "d7");
+        assert.equal(due.checkpoint.evaluation.coverage.passed, checkpoint === "d7");
+        const stored = await read();
+        assert.deepEqual(stored, due.observation);
+        assert.equal(stored.checkpoints.length, 4);
+      });
+    }
+  });
+
   test(`${kind}: checkpoints use saved brand+set slots, reject manual override, and never rewrite rows`, async () => {
     const fixture = await testDatabase(kind);
     try {
@@ -229,13 +298,13 @@ for (const kind of ["sqlite", "postgresql"]) {
         const { brand, setIds: [coreSetId, partialSet] } = await seedBrandWithFrozenSet(db, owner, 2);
         const { brand: otherBrand, setIds: [otherSetId] } = await seedBrandWithFrozenSet(db, outsider, 1);
         const clock = clockFrom([
-          "2026-12-31T00:00:00.000Z",
-          "2026-01-01T00:00:00.000Z",
-          "2026-01-02T00:00:00.000Z",
-          "2026-01-03T00:00:00.000Z",
-          "2026-01-04T00:00:00.000Z",
-          "2026-01-05T00:00:00.000Z",
-          "2026-01-06T00:00:00.000Z",
+          "2026-12-01T00:00:00.000Z",
+          "2026-12-02T00:00:00.000Z",
+          "2026-12-03T00:00:00.000Z",
+          "2026-12-04T00:00:00.000Z",
+          "2026-12-05T00:00:00.000Z",
+          "2026-12-06T00:00:00.000Z",
+          "2026-12-07T00:00:00.000Z",
         ]);
 
         const hiddenWatch = watch(db);
@@ -284,7 +353,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.equal(earlyPoint.checkpoint.conclusion, null);
         assert.equal(earlyPoint.checkpoint.evaluation, null);
         assert.equal(earlyPoint.checkpoint.evaluatedOn, "2026-11-22");
-        assert.equal(earlyPoint.checkpoint.createdAt, "2026-01-01T00:00:00.000Z");
+        assert.equal(earlyPoint.checkpoint.createdAt, "2026-12-02T00:00:00.000Z");
         assert.equal(earlyPoint.observation.status, "observing");
 
         const deniedPoint = await recordFormalCheckpoint(
@@ -595,6 +664,17 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(zoned.observation.baseline.timeZone, "America/Los_Angeles");
       assert.equal(zoned.observation.baseline.compliant, false);
       assert.equal(zoned.observation.baseline.rescheduleOn, "2026-12-01");
+      const zonedRequest = { ...formalRequest("2026-11-25"), checkpoint: "d7" };
+      const zonedEarly = await recordFormalCheckpoint(
+        db, zonedOwner, zoned.observation.id, zonedRequest, () => "2026-11-25T07:59:59.999Z",
+      );
+      assert.deepEqual(zonedEarly, { error: "CHECKPOINT_DATE_IN_FUTURE" });
+      assert.deepEqual(await listFormalObservations(db, zonedOwner, zonedBrand), { observations: [zoned.observation] });
+      const zonedDue = await recordFormalCheckpoint(
+        db, zonedOwner, zoned.observation.id, zonedRequest, () => "2026-11-25T08:00:00.000Z",
+      );
+      assert.equal(zonedDue.checkpoint.mode, "exploratory");
+      assert.equal(zonedDue.observation.status, "checkpoint_due");
 
       if (db.kind === "postgresql") {
         await db.query("ANALYZE intervention_batch");

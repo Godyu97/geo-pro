@@ -194,7 +194,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           frozenSetId,
           effectiveOn: "2026-10-01",
           frozenNonBrandCount: 30,
-        }, () => "2026-05-01T00:00:00.000Z");
+        }, () => "2026-11-22T00:00:00.000Z");
         const observationId = created.observation.id;
         const progress = await recordFormalCheckpoint(db, owner, observationId, {
           checkpoint: "d7",
@@ -202,7 +202,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           comparableQuestions: 30,
           excluded: [],
           requestedMode: "formal",
-        }, () => "2026-05-02T00:00:00.000Z");
+        }, () => "2026-11-23T00:00:00.000Z");
         assert.equal(progress.checkpoint.mode, "progress");
         assert.equal(progress.checkpoint.conclusion, null);
         const formal = await recordFormalCheckpoint(db, owner, observationId, {
@@ -211,7 +211,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           comparableQuestions: 24,
           excluded: [],
           requestedMode: "formal",
-        }, () => "2026-05-03T00:00:00.000Z");
+        }, () => "2026-11-24T00:00:00.000Z");
         assert.equal(formal.checkpoint.mode, "formal");
         assert.equal(formal.checkpoint.conclusion.includes("formal"), true);
         const beforeBytes = await checkpointBytes(db, observationId);

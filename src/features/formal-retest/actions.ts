@@ -9,7 +9,7 @@ import { appendFormalConfounder, createFormalObservation, recordFormalCheckpoint
 import { createFormalObservationSchema, recordFormalCheckpointSchema } from "./contracts.ts";
 import { observationsPath, retestHref } from "./workspace.ts";
 
-const pageErrors = new Set(["NOT_FOUND", "FORBIDDEN", "INVALID_INPUT", "THRESHOLD_REJECTED", "CHECKPOINT_EXISTS", "OBSERVATION_STOPPED"]);
+const pageErrors = new Set(["NOT_FOUND", "FORBIDDEN", "INVALID_INPUT", "THRESHOLD_REJECTED", "CHECKPOINT_EXISTS", "OBSERVATION_STOPPED", "CHECKPOINT_DATE_IN_FUTURE", "SERVICE_UNAVAILABLE"]);
 
 function finish(brandId?: string, error?: string): never {
   revalidatePath(observationsPath);

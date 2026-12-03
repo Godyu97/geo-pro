@@ -9,7 +9,7 @@ import { authorizeRetestWrite, type RetestResourceRef } from "./brand-access.ts"
 import { SamplingProtocolDao } from "../monitoring/protocol-dao.ts";
 import { draftContent, primaryTypes } from "../prompts/contracts.ts";
 import { PromptDao } from "../prompts/dao.ts";
-import { isTimeZone } from "../sampling-plans/due-window.ts";
+import { isTimeZone, localWindowId } from "../sampling-plans/due-window.ts";
 import {
   appendFormalConfounderSchema,
   formalCheckpointEvaluationSchema,
@@ -406,6 +406,11 @@ export async function recordFormalCheckpoint(
     if ("error" in resolved) return resolved;
     const { observation, ownerId } = resolved;
     if (observation.status === "stopped") return { error: "OBSERVATION_STOPPED" as const };
+    const now = clock();
+    const baselineContext = await loadBaselineContext(tx, ownerId, observation.brandId);
+    const businessDay = localWindowId(now, baselineContext.timeZone);
+    if (!businessDay) return { error: "SERVICE_UNAVAILABLE" as const };
+    if (input.today > businessDay) return { error: "CHECKPOINT_DATE_IN_FUTURE" as const };
     const due = checkpointDue({
       effectiveOn: observation.effectiveOn,
       today: input.today,
@@ -414,7 +419,7 @@ export async function recordFormalCheckpoint(
     const savedRows = due
       ? await dao.savedSlotsForFrozenSet(ownerId, observation.brandId, observation.frozenSetId)
       : [];
-    const baseline = baselineFor(await loadBaselineContext(tx, ownerId, observation.brandId), observation.effectiveOn);
+    const baseline = baselineFor(baselineContext, observation.effectiveOn);
     const decision = applyBaselineGate(decideFormalCheckpoint({
       effectiveOn: observation.effectiveOn,
       today: input.today,
@@ -424,7 +429,6 @@ export async function recordFormalCheckpoint(
       slots: mapSavedSlots(savedRows),
       excluded: input.excluded,
     }), baseline.compliant);
-    const now = clock();
     const checkpoint: FormalCheckpointInsert = {
       id: randomUUID(),
       observationId: observation.id,

@@ -8,12 +8,13 @@ import { formatNumber } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { primaryTypes } from "../prompts/contracts";
 import { PromptDao } from "../prompts/dao";
+import { localWindowId } from "../sampling-plans/due-window";
 import { appendFormalConfounderAction, createFormalObservationAction, recordFormalCheckpointAction, registerFormalControlAction, stopFormalObservationAction } from "./actions";
 import { listFormalObservations, type FormalObservationView } from "./commands";
 import { ObservationCreateFields, type FrozenPromptSetOption } from "./observation-create-fields";
 import { observationsPath, readRetestWorkspace, reportsPath, retestHref } from "./workspace";
 
-const knownErrors = ["NOT_FOUND", "FORBIDDEN", "INVALID_INPUT", "THRESHOLD_REJECTED", "CHECKPOINT_EXISTS", "OBSERVATION_STOPPED"] as const;
+const knownErrors = ["NOT_FOUND", "FORBIDDEN", "INVALID_INPUT", "THRESHOLD_REJECTED", "CHECKPOINT_EXISTS", "OBSERVATION_STOPPED", "CHECKPOINT_DATE_IN_FUTURE", "SERVICE_UNAVAILABLE"] as const;
 const checkpointOrder = ["d7", "d14", "d28"] as const;
 const createFormId = "observation-create";
 const actionClass = "h-auto max-w-full whitespace-normal";
@@ -142,10 +143,14 @@ function CheckpointFields({
   t,
   form,
   checkpointLabel,
+  businessDay,
+  timeZone,
 }: {
   t: Translate;
   form?: string;
   checkpointLabel: { d7: string; d14: string; d28: string };
+  businessDay: string | null;
+  timeZone: string;
 }) {
   return (
     <>
@@ -160,7 +165,9 @@ function CheckpointFields({
       </label>
       <label className="min-w-0 space-y-2 text-sm break-words">
         <span>{t("today")}</span>
-        <input name="today" type="date" required className={inputClass} {...associated(form)} />
+        <input name="today" type="date" required defaultValue={businessDay ?? undefined} max={businessDay ?? undefined}
+          className={inputClass} {...associated(form)} />
+        {businessDay ? <span className="block text-muted-foreground">{t("todayBusinessDate", { date: businessDay, timeZone })}</span> : null}
         <span className="block text-muted-foreground">{t("todayHint")}</span>
       </label>
     </>
@@ -246,6 +253,7 @@ export default async function FormalObservationsPage({
   }
 
   const { brand, canWrite, observations, frozenSets, frozenSetMap } = result;
+  const now = new Date().toISOString();
   const brandId = brand.id;
   const brandField = <input type="hidden" name="brandId" value={brandId} />;
   const hasFrozenSets = frozenSets.length > 0;
@@ -389,6 +397,8 @@ export default async function FormalObservationsPage({
         const checkpointTarget = recordsCheckpoint && next.observation?.id === observation.id;
         const excludedAnchor = observation.checkpoints.findLast((item) => item.mode === "exploratory")?.id;
         const frozenSet = frozenSetMap.get(observation.frozenSetId);
+        const timeZone = observation.baseline.timeZone;
+        const businessDay = localWindowId(now, timeZone);
         return (
           <section key={observation.id} className={cardClass}>
             <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-3">
@@ -480,13 +490,13 @@ export default async function FormalObservationsPage({
 
             {!canWrite || observation.status === "stopped" ? null : checkpointTarget ? (
               <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-                <CheckpointFields t={t} form={checkpointFormId} checkpointLabel={checkpointLabel} />
+                <CheckpointFields t={t} form={checkpointFormId} checkpointLabel={checkpointLabel} businessDay={businessDay} timeZone={timeZone} />
               </div>
             ) : (
               <form action={recordFormalCheckpointAction} className="grid min-w-0 gap-4 sm:grid-cols-2">
                 {brandField}
                 <input type="hidden" name="observationId" value={observation.id} />
-                <CheckpointFields t={t} checkpointLabel={checkpointLabel} />
+                <CheckpointFields t={t} checkpointLabel={checkpointLabel} businessDay={businessDay} timeZone={timeZone} />
                 <div>
                   <Button type="submit" className={actionClass}>{t("requestFormal")}</Button>
                 </div>
