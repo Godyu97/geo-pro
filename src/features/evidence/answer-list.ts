@@ -1,9 +1,17 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { citationSetStates, triStateSchema, type TriState } from "./contracts.ts";
+import { citationSetStates, observedRegionSchema, triStateSchema, type TriState } from "./contracts.ts";
 import { overviewScopeQuery, type OverviewUrlScope } from "./overview-contracts.ts";
 
 const keywordSchema = z.string().max(500).refine((value) => value.isWellFormed() && !value.includes("\0"));
+export const observedRegionFilterSchema = z.preprocess((value) => {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (trimmed.toLowerCase() === "unknown") return "unknown";
+  return trimmed || undefined;
+}, observedRegionSchema
+  .transform((value) => value === "unknown" ? value : value.toUpperCase())
+  .optional());
 
 export const frozenQuestionSchema = z.object({
   promptSetId: brandIdSchema,
@@ -18,6 +26,7 @@ export const answerListFilterSchema = z.strictObject({
   recommended: triStateSchema.optional(),
   officialSiteCited: triStateSchema.optional(),
   citationSetState: z.enum(citationSetStates).optional(),
+  observedRegion: observedRegionFilterSchema,
 });
 
 export type AnswerListFilter = z.infer<typeof answerListFilterSchema>;
@@ -75,11 +84,12 @@ export function answerListFiltersFromSearch(params: Record<string, string | stri
     ...input,
     ...(frozenQuestion && { frozenQuestion }),
     ...(citationSetState !== undefined && { citationSetState }),
+    ...(params.observedRegion !== undefined && { observedRegion: params.observedRegion }),
   });
 }
 
 export function answerListFilterActive(filter: AnswerListFilter) {
-  return Boolean(filter.q || filter.cluster || filter.frozenQuestion || filter.mentioned || filter.recommended || filter.officialSiteCited || filter.citationSetState);
+  return Boolean(filter.q || filter.cluster || filter.frozenQuestion || filter.mentioned || filter.recommended || filter.officialSiteCited || filter.citationSetState || filter.observedRegion);
 }
 
 export function matchesFrozenQuestion(item: Pick<AnswerListMatch, "frozenQuestion">, selected: NonNullable<AnswerListFilter["frozenQuestion"]>) {
@@ -166,5 +176,6 @@ export function answerListPath(
   if (filter.recommended) params.set("recommended", filter.recommended);
   if (filter.officialSiteCited) params.set("officialSiteCited", filter.officialSiteCited);
   if (filter.citationSetState) params.set("citationSetState", filter.citationSetState);
+  if (filter.observedRegion) params.set("observedRegion", filter.observedRegion);
   return `${pathname}?${params.toString()}`;
 }

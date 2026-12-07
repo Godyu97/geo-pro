@@ -15,6 +15,8 @@ export type ScopeTranslator = ((key:
   | "region"
   | "regionHint"
   | "regionPlaceholder"
+  | "observedRegion"
+  | "observedRegionHint"
   | "requestedNetwork"
   | "scopeAny"
   | "networkOn"
@@ -142,6 +144,23 @@ export function OverviewScopeForm({
           className={`${fieldClass} sm:w-36`}
         />
       </label>
+      {list ? (
+        <label className="min-w-0 max-w-full break-words text-sm" htmlFor="answer-observed-region">
+          <span className="mb-1 block text-muted-foreground">{t("observedRegion")}</span>
+          <input
+            id="answer-observed-region"
+            name="observedRegion"
+            key={list.filter.observedRegion ?? ""}
+            defaultValue={list.filter.observedRegion ?? ""}
+            maxLength={7}
+            placeholder={t("regionPlaceholder")}
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby="answer-observed-region-hint"
+            className={`${fieldClass} sm:w-44`}
+          />
+        </label>
+      ) : null}
       <label className="min-w-0 max-w-full break-words text-sm" htmlFor="overview-network">
         <span className="mb-1 block text-muted-foreground">{t("requestedNetwork")}</span>
         <select
@@ -235,6 +254,7 @@ export function OverviewScopeForm({
       </div>
       {list ? <p id="answer-keyword-hint" className="basis-full break-words text-xs leading-5 text-muted-foreground">{list.labels.keywordHint}</p> : null}
       <p id="overview-region-hint" className="basis-full break-words text-xs leading-5 text-muted-foreground">{t("regionHint")}</p>
+      {list ? <p id="answer-observed-region-hint" className="basis-full break-words text-xs leading-5 text-muted-foreground">{t("observedRegionHint")}</p> : null}
       <p id="overview-time-hint" className="basis-full break-words text-xs leading-5 text-muted-foreground">{t("timeHint")}</p>
     </form>
   );

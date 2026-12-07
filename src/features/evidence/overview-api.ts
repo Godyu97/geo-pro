@@ -6,8 +6,9 @@ import { getSessionState } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { allowsOptionalApiOrigin } from "@/lib/http/web-cors";
 import { getTranslator } from "@/lib/i18n/server";
+import { observedRegionFilterSchema } from "./answer-list";
 import { evidenceErrors, type EvidenceError } from "./contracts";
-import { readEvidenceOverview } from "./overview-commands";
+import { readEvidenceAnswerList, readEvidenceOverview } from "./overview-commands";
 import { overviewScopeFromSearch } from "./overview-contracts";
 
 const privateHeaders = {
@@ -41,18 +42,24 @@ export async function evidenceOverviewResponse(request: Request, view: "overview
     const hasOfficialWebsite = url.searchParams.has("hasOfficialWebsite")
       ? url.searchParams.get("hasOfficialWebsite") === "1"
       : undefined;
-    const result = await readEvidenceOverview(getConnection(), session.session.user.id, {
+    const scope = {
       ...parsed.data,
       ...(hasOfficialWebsite === undefined ? {} : { hasOfficialWebsite }),
-    });
+    };
+    const connection = getConnection();
+    const actorId = session.session.user.id;
+    if (view === "answers") {
+      const regions = url.searchParams.getAll("observedRegion");
+      const observedRegion = observedRegionFilterSchema.safeParse(regions.length > 1 ? regions : regions[0]);
+      if (!observedRegion.success) return failure("INVALID_INPUT");
+      const result = await readEvidenceAnswerList(connection, actorId, scope, observedRegion.data);
+      if ("error" in result) return failure(result.error);
+      const { scope: answerScope, channelOptions, channelSelectionRequired, answers } = result;
+      return Response.json({ scope: answerScope, channelOptions, channelSelectionRequired, answers }, { headers: privateHeaders });
+    }
+    const result = await readEvidenceOverview(connection, actorId, scope);
     if ("error" in result) return failure(result.error);
-    const payload = view === "answers" ? {
-      scope: result.scope,
-      channelOptions: result.channelOptions,
-      channelSelectionRequired: result.channelSelectionRequired,
-      answers: result.answers,
-    } : result;
-    return Response.json(payload, { headers: privateHeaders });
+    return Response.json(result, { headers: privateHeaders });
   } catch {
     const traceId = randomUUID();
     console.error("evidence-overview-unavailable", { traceId });

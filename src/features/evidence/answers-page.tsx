@@ -21,7 +21,7 @@ import {
 import { answerListRows, readAnswerListContext } from "./answer-list-context";
 import { ManualEvidenceForm } from "./manual-evidence-form";
 import { canReadOriginalAnswer, readManualEvidenceContext } from "./commands";
-import { readEvidenceOverview } from "./overview-commands";
+import { readEvidenceAnswerList } from "./overview-commands";
 import { overviewScopeFromSearch, overviewScopePath } from "./overview-contracts";
 import { channelVersionLabel, OverviewScopeForm } from "./scope-form";
 
@@ -164,13 +164,13 @@ export default async function EvidenceAnswersPage({
     );
   }
 
-  const overview = await readEvidenceOverview(connection, session.user.id, parsed.data);
-  if ("error" in overview) {
+  const answerList = await readEvidenceAnswerList(connection, session.user.id, parsed.data, filters.data.observedRegion);
+  if ("error" in answerList) {
     return (
       <AnswerCanvas
         title={title}
-        summary={<p role="alert" className="max-w-2xl break-words text-sm leading-7">{te(overview.error)}</p>}
-        primary={overview.error === "NOT_FOUND" ? brandsAction : undefined}
+        summary={<p role="alert" className="max-w-2xl break-words text-sm leading-7">{te(answerList.error)}</p>}
+        primary={answerList.error === "NOT_FOUND" ? brandsAction : undefined}
         relatedLabel={t("relatedEntries")}
         related={brandRelated}
       />
@@ -181,11 +181,11 @@ export default async function EvidenceAnswersPage({
     connection,
     session.user.id,
     parsed.data.brandId,
-    overview.answers.map((answer) => answer.observationId),
+    answerList.answers.map((answer) => answer.observationId),
     Boolean(filters.data.q),
   );
-  const details = answerListRows(overview.answers, listContext);
-  const rows = overview.answers.map((answer) => {
+  const details = answerListRows(answerList.answers, listContext);
+  const rows = answerList.answers.map((answer) => {
     const detail = details.get(answer.observationId);
     return {
       ...answer,
@@ -218,16 +218,20 @@ export default async function EvidenceAnswersPage({
     channel: undefined,
     channelId: undefined,
   });
-  const selectedChannel = overview.channelOptions.find((option) => option.value === channel);
+  const selectedChannel = answerList.channelOptions.find((option) => option.value === channel);
   const selectedCluster = clusters.find((cluster) => cluster.id === filters.data.cluster);
   const selectedQuestion = filters.data.frozenQuestion;
-  const questionAnswer = selectedQuestion ? overview.answers.find((answer) => matchesFrozenQuestion(answer, selectedQuestion)) : undefined;
+  const questionAnswer = selectedQuestion ? answerList.answers.find((answer) => matchesFrozenQuestion(answer, selectedQuestion)) : undefined;
   const activeFilters = [
     { label: t("track"), value: t(sourceMode === "model_api" ? "trackApi" : "trackConsumer") },
     ...(channel ? [{
       label: t("officialChannelVersion"),
       value: channelVersionLabel(channel, selectedChannel?.displayName ?? null, t),
     }] : channelId ? [{ label: t("channel"), value: channelId }] : []),
+    ...(filters.data.observedRegion ? [{
+      label: t("observedRegion"),
+      value: filters.data.observedRegion === "unknown" ? te("unknown") : filters.data.observedRegion,
+    }] : []),
     ...(selectedCluster ? [{ label: t("cluster"), value: selectedCluster.label }] : []),
     ...(questionAnswer?.frozenQuestion ? [
       { label: t("question"), value: questionAnswer.questionText },
@@ -256,7 +260,7 @@ export default async function EvidenceAnswersPage({
       summary={(
         <>
           <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("answersDescription")}</p>
-          <p className="max-w-full break-words text-sm font-medium">{overview.scope.brandName}</p>
+          <p className="max-w-full break-words text-sm font-medium">{answerList.scope.brandName}</p>
         </>
       )}
       relatedLabel={t("relatedEntries")}
@@ -269,7 +273,7 @@ export default async function EvidenceAnswersPage({
       <OverviewScopeForm
         scope={parsed.data}
         t={t}
-        channelOptions={overview.channelOptions}
+        channelOptions={answerList.channelOptions}
         list={{
           filter: filters.data,
           clusters,
@@ -298,7 +302,7 @@ export default async function EvidenceAnswersPage({
             </li>
           ))}
         </ul>
-        {!overview.channelSelectionRequired ? <p className="break-words text-sm text-muted-foreground">{answerCount}</p> : null}
+        {!answerList.channelSelectionRequired ? <p className="break-words text-sm text-muted-foreground">{answerCount}</p> : null}
         {canClearFilters ? (
           <Button asChild variant="outline" className={actionClass}>
             <Link href={clearScopePath} prefetch={false}>{t("clearListFilters")}</Link>
@@ -321,9 +325,9 @@ export default async function EvidenceAnswersPage({
         </div>
       )}
 
-      {overview.channelSelectionRequired ? (
+      {answerList.channelSelectionRequired ? (
         <p className={emptyClass} role="status">{t("channelSelectionRequired")}</p>
-      ) : overview.answers.length === 0 ? (
+      ) : !answerList.hasScopedAnswers ? (
         <p className={emptyClass}>{t("emptyAnswers")}</p>
       ) : visible.length === 0 ? (
         <p className={emptyClass}>{t("noMatch")}</p>

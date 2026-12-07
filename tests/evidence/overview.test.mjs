@@ -22,7 +22,7 @@ import {
   summarizeCoverage,
   summarizeQuestionClusters,
 } from "../../src/features/evidence/metrics.ts";
-import { readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
+import { readEvidenceAnswerList, readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
 import { invalidateEvidenceOverview, overviewCacheIdentity, readOverviewCache } from "../../src/features/evidence/overview-cache.ts";
 import {
   overviewScopeForReturn,
@@ -782,7 +782,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         language: "zh-CN",
         requestedNetworkMode: partial.requestedNetworkMode,
         targetRegion: "CN",
-        observedRegion: "unknown",
+        observedRegion: partial.observedRegion ?? "unknown",
         newSession: "unknown",
         productMode: "unknown",
         networkTrigger: partial.networkTrigger,
@@ -913,7 +913,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         networkTrigger: "triggered", citationSetState: "missing", ...extras,
       });
     }
-    const positive = await versioned(1, q1, "true", { mentioned: "false", citationSetState: "partial" });
+    const positive = await versioned(1, q1, "true", { mentioned: "false", citationSetState: "partial", observedRegion: "SG" });
     const negative = await versioned(1, q1, "false");
     const q2Ids = [];
     for (let index = 0; index < 3; index++) q2Ids.push(await versioned(1, q2, "true"));
@@ -969,6 +969,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(first.coverage.failed, 1);
     assert.equal(first.coverage.networkUnknown, 1);
     assert.equal(first.collection.capabilityExpired, true);
+    const observed = await readEvidenceAnswerList(db, owner, { ...window, channel: v1 }, "SG", cache, () => now);
+    assert.deepEqual(ids(observed), new Set([positive]));
+    assert.deepEqual((await scopedView(v1)).coverage, first.coverage);
     assert.deepEqual(ids(second), new Set([otherVersion]));
     assert.equal(second.metrics.recommended.equalWeight, 0);
     assert.equal(second.coverage.planned, 1);

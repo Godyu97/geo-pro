@@ -196,6 +196,7 @@ export const evidenceIdChunk = 100;
 
 export type ScopedObservationInput = OverviewUrlScope & {
   ownerId: string;
+  observedRegion?: string;
 };
 
 const scopedColumns = `o.id, o.brand_id AS "brandId", o.owner_id AS "ownerId", o.slot_id AS "slotId", o.attempt_id AS "attemptId",
@@ -231,6 +232,10 @@ export function observationScope(input: ScopedObservationInput) {
     filters.push(`o.target_region = ?`);
     values.push(input.region);
   }
+  if (input.observedRegion) {
+    filters.push("o.observed_region = ?");
+    values.push(input.observedRegion);
+  }
   if (input.requestedNetworkMode) {
     filters.push(`o.requested_network_mode = ?`);
     values.push(input.requestedNetworkMode);
@@ -262,6 +267,11 @@ export function observationScope(input: ScopedObservationInput) {
     filters,
     values,
   };
+}
+
+export function scopedObservationIdsQuery(input: ScopedObservationInput & { observedRegion: string }) {
+  const { sql, filters, values } = observationScope(input);
+  return { sql: `SELECT o.id ${sql} WHERE ${filters.join(" AND ")}`, values };
 }
 
 export function scopedObservationQuery(input: ScopedObservationInput) {
@@ -877,6 +887,12 @@ export class EvidenceDao {
       }
     }
     return refs;
+  }
+
+  async listScopedObservationIds(input: ScopedObservationInput & { observedRegion: string }) {
+    const { sql, values } = scopedObservationIdsQuery(input);
+    const rows = z.array(z.object({ id: brandIdSchema })).parse(await this.query(sql, values));
+    return new Set(rows.map((row) => row.id));
   }
 
   async listScopedObservations(input: ScopedObservationInput) {

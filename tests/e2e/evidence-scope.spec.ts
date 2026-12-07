@@ -203,12 +203,12 @@ test("evidence scope stays on overview, answers and detail in both locales", asy
       ownerId: userId,
       brandId: brandId!,
       rows: [
-        { id: ids.consumer, sourceMode: "consumer_ui", captureMethod: "manual", questionText: "消费者样本", targetRegion: "CN", observedRegion: "CN", requestedNetworkMode: "off", capturedAt: day, recommended: "true" },
-        { id: ids.officialOff, sourceMode: "model_api", captureMethod: "official_api", questionText: "官方关联网", targetRegion: "CN", observedRegion: "US", requestedNetworkMode: "off", capturedAt: day, recommended: "true" },
-        { id: ids.officialOtherRegion, sourceMode: "model_api", captureMethod: "official_api", questionText: "官方其他地区", targetRegion: "US", observedRegion: "CN", requestedNetworkMode: "off", capturedAt: day, recommended: "true" },
+        { id: ids.consumer, sourceMode: "consumer_ui", captureMethod: "manual", questionText: "消费者样本", targetRegion: "CN", observedRegion: "SG", requestedNetworkMode: "off", capturedAt: day, recommended: "true" },
+        { id: ids.officialOff, sourceMode: "model_api", captureMethod: "official_api", questionText: "官方关联网", targetRegion: "CN", observedRegion: "SG", requestedNetworkMode: "off", capturedAt: day, recommended: "true" },
+        { id: ids.officialOtherRegion, sourceMode: "model_api", captureMethod: "official_api", questionText: "官方其他地区", targetRegion: "US", observedRegion: "SG", requestedNetworkMode: "off", capturedAt: day, recommended: "true" },
         { id: ids.officialOn, sourceMode: "model_api", captureMethod: "official_api", questionText: "官方开联网", targetRegion: "CN", observedRegion: "CN", requestedNetworkMode: "on", capturedAt: day, recommended: "false" },
         { id: ids.officialUnknown, sourceMode: "model_api", captureMethod: "official_api", questionText: "官方未知联网", targetRegion: "CN", observedRegion: "CN", requestedNetworkMode: "unknown", capturedAt: day, recommended: "true" },
-        { id: ids.officialLater, sourceMode: "model_api", captureMethod: "official_api", questionText: "官方次日", targetRegion: "CN", observedRegion: "CN", requestedNetworkMode: "off", capturedAt: nextDay, recommended: "true" },
+        { id: ids.officialLater, sourceMode: "model_api", captureMethod: "official_api", questionText: "官方次日", targetRegion: "CN", observedRegion: "SG", requestedNetworkMode: "off", capturedAt: nextDay, recommended: "true" },
       ],
     });
 
@@ -446,6 +446,79 @@ test("evidence scope stays on overview, answers and detail in both locales", asy
       await expect(modelValue(requested)).toHaveCount(0);
       await expect(modelValue(reported)).toHaveCount(0);
     }
+
+    await test.step("Observed region intersects target, track and window across locale and detail navigation", async () => {
+      const actualCN = randomUUID();
+      const actualUnknown = randomUUID();
+      await insertObservations({
+        ownerId: userId!,
+        brandId: brandId!,
+        rows: [
+          { id: actualCN, sourceMode: "model_api", captureMethod: "official_api", questionText: "实际地区 CN", targetRegion: "CN", observedRegion: "CN", requestedNetworkMode: "off", capturedAt: day, recommended: "true" },
+          { id: actualUnknown, sourceMode: "model_api", captureMethod: "official_api", questionText: "实际地区未知", targetRegion: "CN", observedRegion: "unknown", requestedNetworkMode: "off", capturedAt: day, recommended: "true" },
+        ],
+      });
+      const observedScope = new URLSearchParams(scope);
+      observedScope.set("channel", "unknown");
+      const listURL = `/dashboard/monitoring/answers?${observedScope}`;
+      const apiURL = `/api/monitoring/answers?${observedScope}`;
+      const rows = page.locator("li[id^='answer-']");
+      await page.goto(listURL);
+      await expect(rows).toHaveCount(3);
+      const actualEn = page.getByLabel("Observed sampling region", { exact: true });
+      await expect(actualEn).toHaveAccessibleDescription(/planned-slot denominator/);
+      await actualEn.fill("sg");
+      await page.getByRole("button", { name: "Apply filters", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await expect(actualEn).toHaveValue("SG");
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toHaveAttribute("id", `answer-${ids.officialOff}`);
+      await page.reload();
+      await expect(actualEn).toHaveValue("SG");
+      await expect(rows.first()).toHaveAttribute("id", `answer-${ids.officialOff}`);
+      await page.getByRole("link", { name: "View evidence", exact: true }).click();
+      await expect(modelValue("Target region")).toHaveText("CN");
+      await expect(modelValue("Observed region")).toHaveText("SG");
+      await page.getByLabel("Interface language", { exact: true }).selectOption("zh-CN");
+      await expect(modelValue("目标地区")).toHaveText("CN");
+      await expect(modelValue("实际地区")).toHaveText("SG");
+      await page.getByRole("link", { name: "返回回答列表", exact: true }).click();
+      const actualZh = page.getByLabel("实际采样地区", { exact: true });
+      await expect(actualZh).toHaveValue("SG");
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toHaveAttribute("id", `answer-${ids.officialOff}`);
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expectNoOverflow(page);
+        if (width === 375) {
+          await actualZh.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: test.info().outputPath("zh-CN-observed-region-375.png") });
+        }
+      }
+      await actualZh.fill("unknown");
+      await page.getByRole("button", { name: "应用筛选", exact: true }).click();
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toHaveAttribute("id", `answer-${actualUnknown}`);
+      await page.getByLabel("界面语言", { exact: true }).selectOption("en");
+      await expect(actualEn).toHaveValue("unknown");
+      await expect(rows.first()).toHaveAttribute("id", `answer-${actualUnknown}`);
+      await page.getByRole("link", { name: "Clear list filters", exact: true }).click();
+      await expect(actualEn).toHaveValue("");
+      await expect(page.locator("#overview-region")).toHaveValue("CN");
+      await expect(rows).toHaveCount(3);
+      await actualEn.fill("JP");
+      await page.getByRole("button", { name: "Apply filters", exact: true }).click();
+      await expect(page.getByText("0 matching answers", { exact: true })).toBeVisible();
+      for (const [actual, id] of [["SG", ids.officialOff], ["unknown", actualUnknown], ["CN", actualCN]]) {
+        const response = await context.request.get(`${apiURL}&observedRegion=${actual}`);
+        expect(response.status()).toBe(200);
+        const result = await response.json();
+        expect(result.scope).toMatchObject({ region: "CN", observedRegion: actual });
+        expect(result.answers.map((answer: { observationId: string }) => answer.observationId)).toEqual([id]);
+      }
+      expect((await context.request.get(`${apiURL}&observedRegion=SG&observedRegion=CN`)).status()).toBe(400);
+      expect((await context.request.get(`${apiURL}&observedRegion=Singapore`)).status()).toBe(400);
+    });
   } finally {
     if (userId) cleanupAccount(userId, email, [channelId]);
   }

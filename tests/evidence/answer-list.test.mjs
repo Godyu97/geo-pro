@@ -10,13 +10,14 @@ import {
   filterAnswerList,
 } from "../../src/features/evidence/answer-list.ts";
 import { answerListRows, readAnswerListContext } from "../../src/features/evidence/answer-list-context.ts";
-import { answerListContextQuery } from "../../src/features/evidence/dao.ts";
-import { readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
+import { answerListContextQuery, scopedObservationIdsQuery } from "../../src/features/evidence/dao.ts";
+import { readEvidenceAnswerList, readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
+import { invalidateEvidenceOverview } from "../../src/features/evidence/overview-cache.ts";
 import { analysisRuleVersion } from "../../src/features/evidence/rules.ts";
 import { overviewScopeFromSearch } from "../../src/features/evidence/overview-contracts.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { PromptDao } from "../../src/features/prompts/dao.ts";
-import { memoryCache } from "../../src/lib/cache/store.ts";
+import { memoryCache, openCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { testDatabase } from "../maintenance/helpers.mjs";
 import { seedFrozenQuestions } from "./frozen-question-fixture.mjs";
@@ -99,7 +100,7 @@ test("return query keeps list filters and the original scope", () => {
     to: "2026-11-20T23:59:59.999Z",
   };
   const frozenQuestion = { promptSetId: randomUUID(), questionId: randomUUID() };
-  const filter = { q: "安装&维护", cluster: clusterId, frozenQuestion, mentioned: "true", recommended: "unknown", officialSiteCited: "false", citationSetState: "complete" };
+  const filter = { q: "安装&维护", cluster: clusterId, frozenQuestion, mentioned: "true", recommended: "unknown", officialSiteCited: "false", citationSetState: "complete", observedRegion: "SG" };
   const href = answerListPath("/dashboard/monitoring/answers", scope, filter);
   const params = Object.fromEntries(new URL(href, "http://localhost").searchParams.entries());
   assert.equal(params.track, "model_api");
@@ -123,6 +124,13 @@ test("return query keeps list filters and the original scope", () => {
   assert.equal(answerListFiltersFromSearch({ citationSetState: "unknown" }).success, false);
   assert.equal(answerListFiltersFromSearch({ citationSetState: ["complete", "partial"] }).success, false);
   assert.equal(answerListFilterActive({ citationSetState: "partial" }), true);
+  assert.equal(answerListFilterActive({ observedRegion: "unknown" }), true);
+  for (const [raw, expected] of [[" sg ", "SG"], ["Unknown", "unknown"], ["", undefined]]) {
+    assert.equal(answerListFiltersFromSearch({ observedRegion: raw }).data.observedRegion, expected);
+  }
+  for (const invalid of ["Singapore", "S1", "ß", ["SG", "CN"]]) {
+    assert.equal(answerListFiltersFromSearch({ observedRegion: invalid }).success, false);
+  }
   assert.equal(answerListFiltersFromSearch({ promptSetId: frozenQuestion.promptSetId }).success, false);
   assert.equal(answerListFiltersFromSearch({ questionId: frozenQuestion.questionId }).success, false);
   assert.equal(answerListFiltersFromSearch({ ...params, questionId: [frozenQuestion.questionId, randomUUID()] }).success, false);
@@ -189,24 +197,102 @@ async function account(db) {
 async function insertObservation(db, row) {
   const sourceMode = row.sourceMode ?? "model_api";
   const captureMethod = sourceMode === "model_api" ? "official_api" : "manual";
+  const targetRegion = row.targetRegion ?? "CN";
+  const time = row.capturedAt ?? capturedAt;
   await queryWithParameters(db, `INSERT INTO answer_observation (
     id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
     fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state,
     evidence_state, locator_ref, collector_id, missing_reason, created_at,
     target_region, observed_region, new_session, product_mode, network_trigger
-  ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, 'CN', 'zh-CN', 'off', 1, ?, 'complete', NULL, NULL, NULL, ?, 'CN', 'CN', 'unknown', 'unknown', 'unknown')`, [
+  ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 'zh-CN', 'off', 1, ?, 'complete', NULL, NULL, NULL, ?, ?, ?, 'unknown', 'unknown', 'unknown')`, [
     row.id, row.brandId, row.ownerId, sourceMode, captureMethod, row.questionText, row.answerText, row.fingerprint,
-    capturedAt, row.citationSetState ?? "complete", capturedAt,
+    time, targetRegion, row.citationSetState ?? "complete", time, targetRegion, row.observedRegion ?? "CN",
   ]);
   await queryWithParameters(db, `INSERT INTO answer_analysis_version (
     id, observation_id, brand_id, version, entity_version, rule_version, mentioned, recommended,
     official_site_cited, evidence_span, status, revised_from, reason, reviewer_id, created_at
   ) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?, NULL, 'classified', NULL, NULL, NULL, ?)`, [
-    randomUUID(), row.id, row.brandId, analysisRuleVersion, row.mentioned, row.recommended, row.officialSiteCited, capturedAt,
+    randomUUID(), row.id, row.brandId, analysisRuleVersion, row.mentioned, row.recommended, row.officialSiteCited, time,
   ]);
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: observed region narrows only captured answers inside the authorized scope`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const ownerId = await account(db);
+    const outsider = await account(db);
+    const brandId = randomUUID();
+    const otherBrand = randomUUID();
+    const brands = new BrandDao(db);
+    for (const [id, owner] of [[brandId, ownerId], [otherBrand, outsider]]) {
+      await brands.insertBrand(owner, id, capturedAt);
+      await brands.insertVersion(id, 1, fields, capturedAt);
+    }
+    async function save(observedRegion, overrides = {}) {
+      const id = randomUUID();
+      await insertObservation(db, {
+        ...item({ questionText: `Question ${id}` }),
+        id, ownerId, brandId, fingerprint: sha(id), observedRegion, ...overrides,
+      });
+      return id;
+    }
+    const cn = await save("CN");
+    const sg = await save("SG");
+    const unknown = await save("unknown");
+    await save("SG", { sourceMode: "consumer_ui" });
+    await save("SG", { ownerId: outsider, brandId: otherBrand });
+    await save("SG", { targetRegion: "US" });
+    await save("SG", { capturedAt: "2026-11-19T08:00:00.000Z" });
+    await save("SG", { capturedAt: "2026-11-21T08:00:00.000Z" });
+
+    const scope = { brandId, sourceMode: "model_api", region: "CN", from: capturedAt, to: capturedAt };
+    const built = scopedObservationIdsQuery({ ...scope, ownerId, observedRegion: "SG" });
+    const matches = await queryWithParameters(db, built.sql, built.values);
+    assert.deepEqual(matches.map((row) => row.id), [sg]);
+    const explain = kind === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN (ANALYZE, COSTS OFF) ";
+    const plan = await queryWithParameters(db, explain + built.sql, built.values);
+    assert.match(JSON.stringify(plan), /answer_observation.*_idx/);
+    console.log(`${kind} observed region query plan: ${JSON.stringify(plan)}`);
+
+    for (const driver of process.env.REDIS_URL ? ["memory", "redis"] : ["memory"]) {
+      const cache = driver === "memory" ? memoryCache() : openCache({ ...process.env, GEO_CACHE_DRIVER: "redis" });
+      try {
+        const clock = () => capturedAt;
+        const statements = [];
+        const watched = {
+          ...db,
+          query(sql, values) {
+            statements.push(sql);
+            return db.query(sql, values);
+          },
+        };
+        const ids = (view) => view.answers.map((answer) => answer.observationId).sort();
+        const baseline = await readEvidenceOverview(db, ownerId, scope, cache, clock);
+        const select = (value) => readEvidenceAnswerList(watched, ownerId, scope, value, cache, clock);
+        for (const [region, expected] of [
+          ["SG", [sg]], ["unknown", [unknown]], ["CN", [cn]], ["JP", []], [undefined, [cn, sg, unknown].sort()],
+        ]) {
+          statements.length = 0;
+          const start = performance.now();
+          const list = await select(region);
+          assert.deepEqual(ids(list), expected);
+          assert.equal(list.scope.observedRegion, region);
+          assert.equal(list.hasScopedAnswers, true);
+          assert.deepEqual(list.channelOptions, baseline.channelOptions);
+          assert.equal(statements.filter((sql) => sql.includes("o.observed_region =")).length, region ? 1 : 0);
+          assert.ok(statements.every((sql) => !sql.includes('AS "naturalQuestion"')));
+          console.log(`${kind}/${driver} warm list ${region ?? "any"}: ${statements.length} SQL, ${(performance.now() - start).toFixed(1)} ms`);
+        }
+        assert.deepEqual(await readEvidenceOverview(db, ownerId, scope, cache, clock), baseline);
+        assert.deepEqual(await readEvidenceAnswerList(db, outsider, scope, "SG", cache, clock), { error: "NOT_FOUND" });
+      } finally {
+        await invalidateEvidenceOverview(ownerId, brandId, cache);
+      }
+    }
+  });
+
   test(`${kind}: saved citation states intersect the authorized brand, track and channel without changing C/Jc`, async (t) => {
     const fixture = await testDatabase(kind);
     t.after(() => fixture.cleanup());

@@ -34,6 +34,8 @@ import { officialChannelKey, overviewScopePath, unknownOfficialChannel, type Ove
 import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 
 type Failure = { error: EvidenceError };
+type Clock = () => string;
+const systemClock: Clock = () => new Date().toISOString();
 
 function denied(error: EvidenceError): Failure {
   return { error };
@@ -63,11 +65,46 @@ export async function readEvidenceOverview(
   ownerId: string,
   scope: OverviewScope,
   cache: CacheStore = openCache(),
-  now: () => string = () => new Date().toISOString(),
+  now: Clock = systemClock,
 ): Promise<OverviewPayload | Failure> {
   const adopted = await authorizeBrandViewer(db, ownerId, scope.brandId, now());
   if (!adopted) return denied("NOT_FOUND");
-  ownerId = adopted.ownerId;
+  return readOverviewForOwner(db, adopted.ownerId, scope, cache, now);
+}
+
+export async function readEvidenceAnswerList(
+  db: DatabaseConnection,
+  actorId: string,
+  scope: OverviewScope,
+  observedRegion?: string,
+  cache: CacheStore = openCache(),
+  now: Clock = systemClock,
+) {
+  const adopted = await authorizeBrandViewer(db, actorId, scope.brandId, now());
+  if (!adopted) return denied("NOT_FOUND");
+  const overview = await readOverviewForOwner(db, adopted.ownerId, scope, cache, now);
+  if ("error" in overview) return overview;
+
+  const { answers, channelOptions, channelSelectionRequired } = overview;
+  const matchingIds = observedRegion && answers.length > 0
+    ? await new EvidenceDao(db).listScopedObservationIds({ ...scope, ownerId: adopted.ownerId, observedRegion })
+    : null;
+  return {
+    scope: { ...overview.scope, ...(observedRegion && { observedRegion }) },
+    channelOptions,
+    channelSelectionRequired,
+    hasScopedAnswers: answers.length > 0,
+    answers: matchingIds ? answers.filter((answer) => matchingIds.has(answer.observationId)) : answers,
+  };
+}
+
+async function readOverviewForOwner(
+  db: DatabaseConnection,
+  ownerId: string,
+  scope: OverviewScope,
+  cache: CacheStore,
+  now: Clock,
+): Promise<OverviewPayload | Failure> {
   const dao = new EvidenceDao(db);
   const context = await dao.overviewReadContext(ownerId, scope.brandId);
   if (!context) return denied("NOT_FOUND");

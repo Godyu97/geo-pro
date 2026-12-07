@@ -7,6 +7,8 @@ import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { readObservation, submitManualEvidence } from "../../src/features/evidence/commands.ts";
 import { resolveSamplingConditions } from "../../src/features/evidence/contracts.ts";
+import { readEvidenceAnswerList } from "../../src/features/evidence/overview-commands.ts";
+import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -139,6 +141,12 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(row.newSession, "unknown");
     assert.equal(row.productMode, "unknown");
     assert.notEqual(row.observedRegion, row.targetRegion);
+    const scope = { brandId, sourceMode: "consumer_ui", region: "CN" };
+    const cache = memoryCache();
+    const unknown = await readEvidenceAnswerList(db, ownerId, scope, "unknown", cache, clock);
+    assert.deepEqual(unknown.answers.map((answer) => answer.observationId), [observationId]);
+    const cn = await readEvidenceAnswerList(db, ownerId, scope, "CN", cache, clock);
+    assert.deepEqual(cn.answers, []);
   });
 
   test(`${kind}: new evidence stores unknown actual region separately and hides it from another user`, async (t) => {
