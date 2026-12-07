@@ -1342,6 +1342,7 @@
     "manualNetworkUnknown": "未知",
     "manualObservedHint": "填写两位地区码，或 unknown。",
     "manualCitationState": "引用集合状态",
+    "nativeCitationCompleteness": "原生引用完整性",
     "citationPartial": "部分可见",
     "citationUnsupported": "不支持",
     "citationMissing": "字段缺失",

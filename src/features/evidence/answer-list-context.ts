@@ -2,13 +2,14 @@ import "server-only";
 
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { PromptDao } from "../prompts/dao.ts";
-import { clusterForAnswer, type AnswerCluster } from "./answer-list.ts";
+import { clusterForAnswer, type AnswerCluster, type AnswerListMatch } from "./answer-list.ts";
 import { canReadOriginalAnswer } from "./commands.ts";
 import { EvidenceDao } from "./dao.ts";
 import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 
 export type AnswerListRow = {
   answerText: string;
+  citationSetState: AnswerListMatch["citationSetState"];
   cluster: AnswerCluster | null;
 };
 
@@ -55,11 +56,12 @@ export function answerListRows(
   for (const answer of answers) {
     const row = context.rows.get(answer.observationId);
     if (!row) {
-      detailed.set(answer.observationId, { answerText: "", cluster: null });
+      detailed.set(answer.observationId, { answerText: "", citationSetState: null, cluster: null });
       continue;
     }
     detailed.set(answer.observationId, {
       answerText: row.answerText,
+      citationSetState: row.citationSetState,
       cluster: clusterForAnswer({
         questionText: answer.questionText,
         questionId: row.questionId,

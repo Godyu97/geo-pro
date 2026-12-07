@@ -42,7 +42,7 @@ async function insertListFixture(input: {
   brandId: string;
   installCluster: string;
   budgetCluster: string;
-  ids: { install: string; maintain: string; budget: string; parts: string; unassigned: string };
+  ids: { install: string; maintain: string; budget: string; parts: string; unassigned: string; consumer: string };
 }) {
   const sql = postgres(localDatabaseURL(), { max: 1 });
   try {
@@ -68,13 +68,15 @@ async function insertListFixture(input: {
         ${JSON.stringify(content)}, ${day}
       )`;
     const rows = [
-      { id: input.ids.install, questionText: "如何安装这个设备", answerText: installAnswer, mentioned: "true", recommended: "true", officialSiteCited: "false" },
-      { id: input.ids.maintain, questionText: "日常维护怎么做", answerText: "定期清洁", mentioned: "true", recommended: "false", officialSiteCited: "true" },
-      { id: input.ids.budget, questionText: "预算大概多少", answerText: "暂无明确报价", mentioned: "true", recommended: "unknown", officialSiteCited: "false" },
-      { id: input.ids.parts, questionText: "配件是否通用", answerText: "需要核对密封圈型号", mentioned: "unknown", recommended: "true", officialSiteCited: "unknown" },
-      { id: input.ids.unassigned, questionText: "是否支持户外使用", answerText: "可选户外型号", mentioned: "unknown", recommended: "false", officialSiteCited: "true" },
+      { id: input.ids.install, questionText: "如何安装这个设备", answerText: installAnswer, mentioned: "true", recommended: "true", officialSiteCited: "false", citationSetState: "complete" },
+      { id: input.ids.maintain, questionText: "日常维护怎么做", answerText: "定期清洁", mentioned: "true", recommended: "false", officialSiteCited: "true", citationSetState: "partial" },
+      { id: input.ids.budget, questionText: "预算大概多少", answerText: "暂无明确报价", mentioned: "true", recommended: "unknown", officialSiteCited: "false", citationSetState: "missing" },
+      { id: input.ids.parts, questionText: "配件是否通用", answerText: "需要核对密封圈型号", mentioned: "unknown", recommended: "true", officialSiteCited: "unknown", citationSetState: "unsupported" },
+      { id: input.ids.unassigned, questionText: "是否支持户外使用", answerText: "可选户外型号", mentioned: "unknown", recommended: "false", officialSiteCited: "true", citationSetState: "complete" },
+      { id: input.ids.consumer, questionText: "消费者轨道的回答", answerText: "浏览器回归使用原文", mentioned: "unknown", recommended: "unknown", officialSiteCited: "unknown", citationSetState: "partial" },
     ];
     for (const row of rows) {
+      const consumer = row.id === input.ids.consumer;
       await sql`
         insert into answer_observation (
           id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
@@ -82,9 +84,9 @@ async function insertListFixture(input: {
           evidence_state, locator_ref, collector_id, missing_reason, created_at,
           target_region, observed_region, new_session, product_mode, network_trigger
         ) values (
-          ${row.id}, ${input.brandId}, ${input.ownerId}, null, null, ${"model_api"}, ${"official_api"},
+          ${row.id}, ${input.brandId}, ${input.ownerId}, null, null, ${consumer ? "consumer_ui" : "model_api"}, ${consumer ? "manual" : "official_api"},
           ${row.questionText}, ${row.answerText}, ${sha(row.id)}, ${day}, ${"CN"}, ${"zh-CN"}, ${"off"},
-          ${brand.entity_version}, ${"complete"}, ${"complete"}, null, null, null, ${day},
+          ${brand.entity_version}, ${row.citationSetState}, ${"complete"}, null, null, null, ${day},
           ${"CN"}, ${"CN"}, ${"unknown"}, ${"unknown"}, ${"unknown"}
         )`;
       await sql`
@@ -130,6 +132,7 @@ test("answer list filters and evidence detail recovery work in both locales", as
     budget: randomUUID(),
     parts: randomUUID(),
     unassigned: randomUUID(),
+    consumer: randomUUID(),
   };
   try {
     const policyVersion = publishedRetentionVersion();
@@ -208,13 +211,13 @@ test("answer list filters and evidence detail recovery work in both locales", as
       await expect(table.getByRole("row")).toHaveCount(4);
       const openCluster = table.getByRole("link", { name: view.open, exact: true });
       const installRow = table.getByRole("row").filter({ has: page.getByRole("link", { name: view.open, exact: true }) });
-      for (const [index, rate] of ["100.0%", "50.0%", "50.0%"].entries()) {
+      for (const [index, rate] of ["100.0%", "50.0%", "0.0%"].entries()) {
         await expect(installRow.getByRole("cell").nth(index)).toContainText(rate);
       }
       const budgetRow = table.getByRole("row").filter({ hasText: "预算用户 · 比较价格" });
-      for (const [index, rate] of ["100.0%", "100.0%", "0.0%"].entries()) {
+      for (const [index, rate] of ["100.0%", "100.0%", "N/A"].entries()) {
         await expect(budgetRow.getByRole("cell").nth(index)).toContainText(rate);
-        await expect(budgetRow.getByRole("cell").nth(index)).toContainText(view.covered);
+        if (index < 2) await expect(budgetRow.getByRole("cell").nth(index)).toContainText(view.covered);
       }
       const missingRow = table.getByRole("row").filter({ hasText: view.missing });
       for (const [index, rate] of ["N/A", "0.0%", "100.0%"].entries()) {
@@ -225,7 +228,7 @@ test("answer list filters and evidence detail recovery work in both locales", as
       })).toContainText("50.0%");
       const budgetQuestion = page.locator("#overview-question-table tr").filter({ hasText: "预算大概多少" });
       await expect(budgetQuestion.getByRole("cell").nth(1)).toContainText("N/A");
-      await expect(budgetQuestion.getByRole("cell").last()).toContainText("预算用户 · 比较价格");
+      await expect(budgetQuestion.getByRole("cell", { name: "预算用户 · 比较价格", exact: true })).toBeVisible();
 
       for (const width of [1440, 768, 375]) {
         await page.setViewportSize({ width, height: 900 });
@@ -269,11 +272,12 @@ test("answer list filters and evidence detail recovery work in both locales", as
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    await page.goto(`/dashboard/monitoring/answers?${scope.toString()}&q=${encodeURIComponent("安装")}`);
+    await page.goto(`/dashboard/monitoring/answers?${scope.toString()}&q=${encodeURIComponent("安装")}&citationSetState=complete`);
     await expect(page.getByRole("link", { name: "查看证据", exact: true })).toHaveAttribute("href", new RegExp(ids.install));
     await page.getByRole("link", { name: "查看证据", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/evidence/${ids.install}`));
     await expect(page).toHaveURL(/q=/);
+    await expect(page).toHaveURL(/citationSetState=complete/);
     await expect(page).toHaveURL(/region=CN/);
     const detailURL = page.url();
     const main = page.locator("main#main-content");
@@ -347,6 +351,7 @@ test("answer list filters and evidence detail recovery work in both locales", as
       expect(await back.evaluate((link) => link.matches(":focus-visible"))).toBe(true);
       await page.keyboard.press("Enter");
       await expect(page).toHaveURL(new RegExp(`#answer-${ids.install}$`));
+      await expect(page).toHaveURL(/citationSetState=complete/);
       if (view.locale === "zh-CN") {
         await main.getByRole("link", { name: "查看证据", exact: true }).click();
       }
@@ -453,6 +458,83 @@ test("answer list filters and evidence detail recovery work in both locales", as
         await expect(keyword).toBeFocused();
       }
     }
+
+    const channelScope = new URLSearchParams(scope);
+    channelScope.set("channel", "unknown");
+    const channelList = `/dashboard/monitoring/answers?${channelScope}`;
+    const clearedChannelList = (url: URL) => [...channelScope].every(([key, value]) => url.searchParams.get(key) === value)
+      && !url.searchParams.has("citationSetState");
+    await page.goto(channelList);
+    for (const view of [
+      {
+        locale: "en", label: "Native citation completeness", partial: "Partial", apply: "Apply filters",
+        count: "1 matching answer", zero: "0 matching answers", clear: "Clear list filters", keyword: "Question or answer text",
+        invalid: "These list filters are invalid.", empty: "No answers match these conditions.",
+      },
+      {
+        locale: "zh-CN", label: "原生引用完整性", partial: "部分可见", apply: "应用筛选",
+        count: "当前结果 1 条回答", zero: "当前结果 0 条回答", clear: "清除列表筛选", keyword: "题目或原文",
+        invalid: "列表筛选无效。", empty: "没有符合这些条件的回答。",
+      },
+    ]) {
+      const citation = page.getByRole("combobox", { name: view.label, exact: true });
+      const apply = page.getByRole("button", { name: view.apply, exact: true });
+      if (view.locale === "zh-CN") {
+        await page.getByLabel("Interface language", { exact: true }).selectOption("zh-CN");
+        await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+        await expect(page).toHaveURL(/citationSetState=partial/);
+      } else {
+        await citation.selectOption("partial");
+        await citation.focus();
+        await page.keyboard.press("Tab");
+        await expect(apply).toBeFocused();
+        await page.keyboard.press("Enter");
+      }
+      await expect(page).toHaveURL(/channel=unknown.*citationSetState=partial/);
+      await expect(citation).toHaveValue("partial");
+      await expect(page.getByText(view.count, { exact: true })).toBeVisible();
+      await expect(answerRows).toHaveCount(1);
+      await expect(answerRows.first()).toHaveAttribute("id", `answer-${ids.maintain}`);
+      await expect(answerRows.getByText(view.partial, { exact: true })).toBeVisible();
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(citation).toBeVisible();
+        await expectNoOverflow(page);
+      }
+
+      await page.getByRole("textbox", { name: view.keyword, exact: true }).fill("无法匹配的关键词");
+      await apply.click();
+      await expect(page.getByText(view.zero, { exact: true })).toBeVisible();
+      await expect(page.getByText(view.empty, { exact: false })).toBeVisible();
+      await expect(answerRows).toHaveCount(0);
+
+      await page.goto(`${channelList}&citationSetState=invalid`);
+      await expect(main.getByRole("alert")).toContainText(view.invalid);
+      await expect(answerRows).toHaveCount(0);
+      await page.getByRole("link", { name: view.clear, exact: true }).click();
+      await expect(page).toHaveURL(clearedChannelList);
+      await expect(citation).toHaveValue("");
+      await expect(answerRows).toHaveCount(5);
+      await citation.selectOption("partial");
+      await apply.click();
+      await expect(answerRows).toHaveCount(1);
+      if (view.locale === "zh-CN") {
+        await page.getByRole("link", { name: view.clear, exact: true }).click();
+        await expect(page).toHaveURL(clearedChannelList);
+        await expect(answerRows).toHaveCount(5);
+      }
+    }
+
+    const consumerScope = new URLSearchParams(scope);
+    consumerScope.set("sourceMode", "consumer_ui");
+    consumerScope.set("citationSetState", "partial");
+    await page.goto(`/dashboard/monitoring/answers?${consumerScope}`);
+    await expect(answerRows).toHaveCount(1);
+    await expect(answerRows.first()).toHaveAttribute("id", `answer-${ids.consumer}`);
+    await page.getByRole("link", { name: "清除列表筛选", exact: true }).click();
+    await expect(page).toHaveURL((url) => url.searchParams.get("sourceMode") === "consumer_ui"
+      && !url.searchParams.has("citationSetState"));
+    await expect(answerRows).toHaveCount(1);
   } finally {
     if (userId) cleanupAccount(userId, email);
   }

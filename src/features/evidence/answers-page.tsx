@@ -190,6 +190,7 @@ export default async function EvidenceAnswersPage({
     return {
       ...answer,
       answerText: detail?.answerText ?? "",
+      citationSetState: detail?.citationSetState ?? null,
       clusterId: detail?.cluster?.id ?? null,
       cluster: detail?.cluster ?? null,
     };
@@ -204,8 +205,14 @@ export default async function EvidenceAnswersPage({
   const { sourceMode, channel, channelId } = parsed.data;
   const trackFiltered = sourceMode === "consumer_ui";
   const listFiltered = answerListFilterActive(filters.data);
+  const citationStateLabels = {
+    complete: te("complete"),
+    partial: te("citationPartial"),
+    missing: te("citationMissing"),
+    unsupported: te("citationUnsupported"),
+  };
   const canClearFilters = Boolean(channel || channelId || trackFiltered || listFiltered);
-  const clearScopePath = overviewScopePath("/dashboard/monitoring/answers", {
+  const clearScopePath = listFiltered ? scopePath : overviewScopePath("/dashboard/monitoring/answers", {
     ...parsed.data,
     sourceMode: "model_api",
     channel: undefined,
@@ -231,6 +238,10 @@ export default async function EvidenceAnswersPage({
       const value = filters.data[key];
       return value ? [{ label: te(key), value: te(value) }] : [];
     }),
+    ...(filters.data.citationSetState ? [{
+      label: te("nativeCitationCompleteness"),
+      value: citationStateLabels[filters.data.citationSetState],
+    }] : []),
   ];
   const canWrite = scope.role !== null && scope.role !== "read_only";
   const canOpenOriginal = canReadOriginalAnswer(scope.role, scope.isPlatformAdmin);
@@ -270,6 +281,8 @@ export default async function EvidenceAnswersPage({
             mentioned: te("mentioned"),
             recommended: te("recommended"),
             officialSiteCited: te("officialSiteCited"),
+            citationSetState: te("nativeCitationCompleteness"),
+            citationStates: citationStateLabels,
             any: t("scopeAny"),
             yes: te("true"),
             no: te("false"),
@@ -319,7 +332,7 @@ export default async function EvidenceAnswersPage({
           {visible.map((answer) => (
             <li key={answer.observationId} id={`answer-${answer.observationId}`} className={itemClass}>
               <p className="text-sm font-medium break-words wrap-anywhere">{answer.questionText}</p>
-              <dl className="mt-3 grid min-w-0 gap-2 text-xs text-muted-foreground sm:grid-cols-3">
+              <dl className="mt-3 grid min-w-0 gap-2 text-xs text-muted-foreground sm:grid-cols-2 lg:grid-cols-4">
                 <div className="min-w-0">
                   <dt className="break-words">{te("mentioned")}</dt>
                   <dd className="break-words">{te(answer.mentioned)}</dd>
@@ -332,6 +345,12 @@ export default async function EvidenceAnswersPage({
                   <dt className="break-words">{te("officialSiteCited")}</dt>
                   <dd className="break-words">{te(answer.officialSiteCited)}</dd>
                 </div>
+                {answer.citationSetState ? (
+                  <div className="min-w-0">
+                    <dt className="break-words">{te("nativeCitationCompleteness")}</dt>
+                    <dd className="break-words">{citationStateLabels[answer.citationSetState]}</dd>
+                  </div>
+                ) : null}
               </dl>
               {canOpenOriginal ? (
                 <div className="mt-4">

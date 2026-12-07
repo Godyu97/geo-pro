@@ -317,6 +317,7 @@ export function adoptedPromptQuery(brandId: string, ownerId: string, slotIds: st
 const answerListContextRow = z.object({
   observationId: brandIdSchema,
   answerText: z.string(),
+  citationSetState: z.enum(citationSetStates),
   questionId: brandIdSchema.nullable(),
   promptSetId: brandIdSchema.nullable(),
 });
@@ -324,6 +325,7 @@ const answerListContextRow = z.object({
 export function answerListContextQuery(ownerId: string, brandId: string, observationIds: readonly string[], includeOriginal = true) {
   return {
     sql: `SELECT o.id AS "observationId", ${includeOriginal ? "o.answer_text" : "''"} AS "answerText",
+            o.citation_set_state AS "citationSetState",
             CASE WHEN s.brand_id = o.brand_id THEN s.question_id ELSE NULL END AS "questionId",
             CASE WHEN s.brand_id = o.brand_id AND r.brand_id = o.brand_id AND r.owner_id = o.owner_id
               THEN r.prompt_set_id ELSE NULL END AS "promptSetId"

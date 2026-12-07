@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import type { AnswerListFilter } from "./answer-list";
+import { citationSetStates } from "./contracts";
 import { KeywordField } from "./keyword-field";
 import type { OverviewPayload } from "./overview-cache";
 import { unknownOfficialChannel, type OverviewUrlScope } from "./overview-contracts";
@@ -44,6 +45,8 @@ export type AnswerListForm = {
     mentioned: string;
     recommended: string;
     officialSiteCited: string;
+    citationSetState: string;
+    citationStates: Record<(typeof citationSetStates)[number], string>;
     any: string;
     yes: string;
     no: string;
@@ -210,6 +213,21 @@ export function OverviewScopeForm({
           <JudgmentField id="answer-mentioned" name="mentioned" label={list.labels.mentioned} value={list.filter.mentioned ?? ""} labels={list.labels} />
           <JudgmentField id="answer-recommended" name="recommended" label={list.labels.recommended} value={list.filter.recommended ?? ""} labels={list.labels} />
           <JudgmentField id="answer-cited" name="officialSiteCited" label={list.labels.officialSiteCited} value={list.filter.officialSiteCited ?? ""} labels={list.labels} />
+          <label className="min-w-0 max-w-full break-words text-sm" htmlFor="answer-citation-set-state">
+            <span className="mb-1 block text-muted-foreground">{list.labels.citationSetState}</span>
+            <select
+              id="answer-citation-set-state"
+              name="citationSetState"
+              key={list.filter.citationSetState ?? "any"}
+              defaultValue={list.filter.citationSetState ?? ""}
+              className={fieldClass}
+            >
+              <option value="">{list.labels.any}</option>
+              {citationSetStates.map((state) => (
+                <option key={state} value={state}>{list.labels.citationStates[state]}</option>
+              ))}
+            </select>
+          </label>
         </>
       ) : null}
       <div className="flex items-end">

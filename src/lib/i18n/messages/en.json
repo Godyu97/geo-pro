@@ -1342,6 +1342,7 @@
     "manualNetworkUnknown": "Unknown",
     "manualObservedHint": "Use a two-letter region code, or unknown.",
     "manualCitationState": "Citation set",
+    "nativeCitationCompleteness": "Native citation completeness",
     "citationPartial": "Partial",
     "citationUnsupported": "Unsupported",
     "citationMissing": "Fields missing",

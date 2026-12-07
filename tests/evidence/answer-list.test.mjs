@@ -9,7 +9,7 @@ import {
   clusterOptions,
   filterAnswerList,
 } from "../../src/features/evidence/answer-list.ts";
-import { readAnswerListContext } from "../../src/features/evidence/answer-list-context.ts";
+import { answerListRows, readAnswerListContext } from "../../src/features/evidence/answer-list-context.ts";
 import { answerListContextQuery } from "../../src/features/evidence/dao.ts";
 import { readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
 import { analysisRuleVersion } from "../../src/features/evidence/rules.ts";
@@ -19,6 +19,7 @@ import { PromptDao } from "../../src/features/prompts/dao.ts";
 import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { testDatabase } from "../maintenance/helpers.mjs";
+import { seedFrozenQuestions } from "./frozen-question-fixture.mjs";
 
 const capturedAt = "2026-11-20T08:00:00.000Z";
 const fields = {
@@ -35,6 +36,7 @@ function item(partial) {
     mentioned: "true",
     recommended: "true",
     officialSiteCited: "false",
+    citationSetState: "complete",
     ...partial,
   };
 }
@@ -97,7 +99,7 @@ test("return query keeps list filters and the original scope", () => {
     to: "2026-11-20T23:59:59.999Z",
   };
   const frozenQuestion = { promptSetId: randomUUID(), questionId: randomUUID() };
-  const filter = { q: "安装&维护", cluster: clusterId, frozenQuestion, mentioned: "true", recommended: "unknown", officialSiteCited: "false" };
+  const filter = { q: "安装&维护", cluster: clusterId, frozenQuestion, mentioned: "true", recommended: "unknown", officialSiteCited: "false", citationSetState: "complete" };
   const href = answerListPath("/dashboard/monitoring/answers", scope, filter);
   const params = Object.fromEntries(new URL(href, "http://localhost").searchParams.entries());
   assert.equal(params.track, "model_api");
@@ -117,6 +119,10 @@ test("return query keeps list filters and the original scope", () => {
   assert.equal(parsedScope.data.from, scope.from);
   assert.equal(parsedScope.data.to, scope.to);
   assert.deepEqual(parsedFilter.data, filter);
+  assert.deepEqual(answerListFiltersFromSearch({ citationSetState: "" }).data, {});
+  assert.equal(answerListFiltersFromSearch({ citationSetState: "unknown" }).success, false);
+  assert.equal(answerListFiltersFromSearch({ citationSetState: ["complete", "partial"] }).success, false);
+  assert.equal(answerListFilterActive({ citationSetState: "partial" }), true);
   assert.equal(answerListFiltersFromSearch({ promptSetId: frozenQuestion.promptSetId }).success, false);
   assert.equal(answerListFiltersFromSearch({ questionId: frozenQuestion.questionId }).success, false);
   assert.equal(answerListFiltersFromSearch({ ...params, questionId: [frozenQuestion.questionId, randomUUID()] }).success, false);
@@ -181,13 +187,16 @@ async function account(db) {
 }
 
 async function insertObservation(db, row) {
+  const sourceMode = row.sourceMode ?? "model_api";
+  const captureMethod = sourceMode === "model_api" ? "official_api" : "manual";
   await queryWithParameters(db, `INSERT INTO answer_observation (
     id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
     fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state,
     evidence_state, locator_ref, collector_id, missing_reason, created_at,
     target_region, observed_region, new_session, product_mode, network_trigger
-  ) VALUES (?, ?, ?, NULL, NULL, 'model_api', 'official_api', ?, ?, ?, ?, 'CN', 'zh-CN', 'off', 1, 'complete', 'complete', NULL, NULL, NULL, ?, 'CN', 'CN', 'unknown', 'unknown', 'unknown')`, [
-    row.id, row.brandId, row.ownerId, row.questionText, row.answerText, row.fingerprint, capturedAt, capturedAt,
+  ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, 'CN', 'zh-CN', 'off', 1, ?, 'complete', NULL, NULL, NULL, ?, 'CN', 'CN', 'unknown', 'unknown', 'unknown')`, [
+    row.id, row.brandId, row.ownerId, sourceMode, captureMethod, row.questionText, row.answerText, row.fingerprint,
+    capturedAt, row.citationSetState ?? "complete", capturedAt,
   ]);
   await queryWithParameters(db, `INSERT INTO answer_analysis_version (
     id, observation_id, brand_id, version, entity_version, rule_version, mentioned, recommended,
@@ -198,6 +207,72 @@ async function insertObservation(db, row) {
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: saved citation states intersect the authorized brand, track and channel without changing C/Jc`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const ownerId = await account(db);
+    const brandId = randomUUID();
+    const brands = new BrandDao(db);
+    await brands.insertBrand(ownerId, brandId, capturedAt);
+    await brands.insertVersion(brandId, 1, fields, capturedAt);
+    const query = (sql, values) => queryWithParameters(db, sql, values);
+    const ids = new Map();
+    async function save(citationSetState, sourceMode) {
+      const id = randomUUID();
+      await insertObservation(db, {
+        ...item({ questionText: `Saved state ${citationSetState}` }),
+        id, ownerId, brandId, fingerprint: sha(id), citationSetState, sourceMode,
+      });
+      return id;
+    }
+    for (const state of ["complete", "partial", "missing", "unsupported"]) {
+      ids.set(state, await save(state, "model_api"));
+    }
+    const consumerPartial = await save("partial", "consumer_ui");
+    const frozen = await seedFrozenQuestions(query, { ownerId, brandId, entityVersion: 1 });
+    await query("UPDATE answer_observation SET citation_set_state = 'partial' WHERE id = ?", [frozen.other]);
+
+    const scope = { brandId, sourceMode: "model_api", channel: "unknown" };
+    const clock = () => capturedAt;
+    const snapshot = () => Promise.all([
+      query("SELECT * FROM answer_observation WHERE brand_id = ? ORDER BY id", [brandId]),
+      query("SELECT * FROM answer_analysis_version WHERE brand_id = ? ORDER BY id", [brandId]),
+      query("SELECT * FROM answer_citation WHERE brand_id = ? ORDER BY id", [brandId]),
+    ]);
+    const before = await snapshot();
+    const overview = await readEvidenceOverview(db, ownerId, scope, memoryCache(), clock);
+    assert.equal(overview.answers.length, 4);
+    const rowsFor = async (answers) => {
+      const context = await readAnswerListContext(db, ownerId, brandId, answers.map((answer) => answer.observationId), false);
+      const details = answerListRows(answers, context);
+      return answers.map((answer) => {
+        const { answerText, citationSetState, cluster } = details.get(answer.observationId);
+        assert.equal(answerText, "");
+        return { ...answer, answerText, citationSetState, clusterId: cluster?.id ?? null };
+      });
+    };
+    const rows = await rowsFor(overview.answers);
+    for (const [state, id] of ids) {
+      assert.deepEqual(filterAnswerList(rows, { citationSetState: state }).map((row) => row.observationId), [id]);
+    }
+    assert.deepEqual(filterAnswerList(rows, { citationSetState: "partial", q: "unsupported" }), []);
+    const selected = async (otherScope) => {
+      const view = await readEvidenceOverview(db, ownerId, otherScope, memoryCache(), clock);
+      return filterAnswerList(await rowsFor(view.answers), { citationSetState: "partial" }).map((row) => row.observationId);
+    };
+    assert.deepEqual(await selected({ ...scope, channel: frozen.channel }), [frozen.other]);
+    assert.deepEqual(await selected({ ...scope, sourceMode: "consumer_ui", channel: undefined }), [consumerPartial]);
+    assert.deepEqual(before[2], []);
+    const citation = overview.metrics.officialSiteCited;
+    assert.deepEqual([citation.citationComplete, citation.citationJudged], [1, 1]);
+    assert.deepEqual(
+      (await readEvidenceOverview(db, ownerId, scope, memoryCache(), clock)).metrics,
+      overview.metrics,
+    );
+    assert.deepEqual(await snapshot(), before);
+  });
+
   test(`${kind}: answer list filters stay inside the brand and do not change overview metrics`, async (t) => {
     const fixture = await testDatabase(kind);
     t.after(() => fixture.cleanup());

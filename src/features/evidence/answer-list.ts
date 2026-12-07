@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { triStateSchema, type TriState } from "./contracts.ts";
+import { citationSetStates, triStateSchema, type TriState } from "./contracts.ts";
 import { overviewScopeQuery, type OverviewUrlScope } from "./overview-contracts.ts";
 
 const keywordSchema = z.string().max(500).refine((value) => value.isWellFormed() && !value.includes("\0"));
@@ -17,6 +17,7 @@ export const answerListFilterSchema = z.strictObject({
   mentioned: triStateSchema.optional(),
   recommended: triStateSchema.optional(),
   officialSiteCited: triStateSchema.optional(),
+  citationSetState: z.enum(citationSetStates).optional(),
 });
 
 export type AnswerListFilter = z.infer<typeof answerListFilterSchema>;
@@ -40,6 +41,7 @@ export type AnswerListMatch = {
   mentioned: TriState;
   recommended: TriState;
   officialSiteCited: TriState;
+  citationSetState: (typeof citationSetStates)[number] | null;
 };
 
 const filterKeys = ["q", "cluster", "mentioned", "recommended", "officialSiteCited"] as const;
@@ -66,11 +68,18 @@ export function answerListFiltersFromSearch(params: Record<string, string | stri
   const frozenQuestion = promptSetId === undefined && questionId === undefined
     ? undefined
     : { promptSetId, questionId };
-  return answerListFilterSchema.safeParse({ ...input, ...(frozenQuestion && { frozenQuestion }) });
+  const citationSetState = Array.isArray(params.citationSetState)
+    ? params.citationSetState
+    : searchValue(params, "citationSetState");
+  return answerListFilterSchema.safeParse({
+    ...input,
+    ...(frozenQuestion && { frozenQuestion }),
+    ...(citationSetState !== undefined && { citationSetState }),
+  });
 }
 
 export function answerListFilterActive(filter: AnswerListFilter) {
-  return Boolean(filter.q || filter.cluster || filter.frozenQuestion || filter.mentioned || filter.recommended || filter.officialSiteCited);
+  return Boolean(filter.q || filter.cluster || filter.frozenQuestion || filter.mentioned || filter.recommended || filter.officialSiteCited || filter.citationSetState);
 }
 
 export function matchesFrozenQuestion(item: Pick<AnswerListMatch, "frozenQuestion">, selected: NonNullable<AnswerListFilter["frozenQuestion"]>) {
@@ -81,6 +90,7 @@ export function filterAnswerList<T extends AnswerListMatch>(items: readonly T[],
   const keyword = filter.q ? fold(filter.q) : "";
   return items.filter((item) => {
     if (filter.frozenQuestion && !matchesFrozenQuestion(item, filter.frozenQuestion)) return false;
+    if (filter.citationSetState && item.citationSetState !== filter.citationSetState) return false;
     if (keyword) {
       const inQuestion = fold(item.questionText).includes(keyword);
       const inAnswer = fold(item.answerText).includes(keyword);
@@ -155,5 +165,6 @@ export function answerListPath(
   if (filter.mentioned) params.set("mentioned", filter.mentioned);
   if (filter.recommended) params.set("recommended", filter.recommended);
   if (filter.officialSiteCited) params.set("officialSiteCited", filter.officialSiteCited);
+  if (filter.citationSetState) params.set("citationSetState", filter.citationSetState);
   return `${pathname}?${params.toString()}`;
 }
