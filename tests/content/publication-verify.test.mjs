@@ -166,7 +166,8 @@ async function setup(t, kind, beforeUpgrade) {
   return { db, owner, outsider, brandId, factId, claimText, ...await approveVersion(db, owner, brandId, factId) };
 }
 
-const pageUrl = "https://wu.example.com/pricing";
+const pageUrl = "https://wu.example.com/guide?sku=1";
+const trackedPageUrl = `${pageUrl}&utm_source=x#intro`;
 const publicPage = { accessClass: "public", httpStatus: 200, title: "Pricing", bodyText: claimText };
 
 function publicationInput(ctx, input = {}) {
@@ -212,9 +213,13 @@ test("pure AC helpers: draft / public / manual", () => {
 for (const kind of ["sqlite", "postgresql"]) {
   test(`${kind}: an independent publication leaves the verified page in place`, async (t) => {
     const ctx = await setup(t, kind);
-    const first = await submitPublication(ctx.db, ctx.owner, publicationInput(ctx, { fixturePage: publicPage }), clock);
+    const first = await submitPublication(ctx.db, ctx.owner, publicationInput(ctx, { pageUrl: trackedPageUrl, fixturePage: publicPage }), clock);
     assert.equal(first.status, "verified_public");
-    for (const target of [{ pageUrl: `${pageUrl}-copy` }, { targetAccount: "another-account" }]) {
+    for (const target of [
+      { pageUrl: "https://wu.example.com/guide?sku=2" },
+      { pageUrl: "https://wu.example.com/other?sku=1" },
+      { targetAccount: "another-account" },
+    ]) {
       const independent = await submitPublication(ctx.db, ctx.owner, publicationInput(ctx, target), laterClock);
       assert.equal(independent.status, "submitted");
       assert.equal((await readPublication(ctx.db, ctx.owner, independent.publicationId)).publication.predecessorId, null);
@@ -228,13 +233,14 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(original.effectiveAt, time);
   });
 
-  test(`${kind}: a selected predecessor is replaced only by a first successful verified update`, async (t) => {
+  test(`${kind}: a normalized predecessor is replaced only by a first successful verified update`, async (t) => {
     const ctx = await setup(t, kind);
     const { db, owner, brandId, factId } = ctx;
     const newer = await approveVersion(db, owner, brandId, factId, "更新版公开报价");
-    const first = await submitPublication(db, owner, publicationInput(ctx, { fixturePage: publicPage }), clock);
+    const first = await submitPublication(db, owner, publicationInput(ctx, { pageUrl: trackedPageUrl, fixturePage: publicPage }), clock);
     const detail = (id) => readPublication(db, owner, id);
     const current = (id) => detail(id).then((item) => item.publication);
+    const initialChecks = (await detail(first.publicationId)).checks;
     const recordUpdate = (options = {}) => publicationInput(ctx, {
       versionId: newer.versionId, predecessorId: first.publicationId, ...options,
     });
@@ -243,12 +249,17 @@ for (const kind of ["sqlite", "postgresql"]) {
     }, checkClock);
 
     assert.deepEqual(await submitPublication(db, ctx.outsider, recordUpdate(), laterClock), { error: "NOT_FOUND" });
-    assert.deepEqual((await readContentVersion(db, owner, newer.versionId)).publicationPredecessors.map(({ id }) => id), [first.publicationId]);
+    assert.deepEqual((await readContentVersion(db, owner, newer.versionId)).publicationPredecessors, [{
+      id: first.publicationId, targetAccount: "site", pageUrl: trackedPageUrl, effectiveAt: time,
+    }]);
 
     const input = recordUpdate();
     const update = await submitPublication(db, owner, input, clock);
     assert.equal(update.status, "submitted");
     assert.equal((await current(update.publicationId)).predecessorId, first.publicationId);
+    assert.deepEqual(await submitPublication(db, owner, recordUpdate({
+      predecessorId: update.publicationId,
+    }), laterClock), { error: "PUBLICATION_PREDECESSOR_CONFLICT" });
     assert.equal((await current(first.publicationId)).supersededBy, null);
     const contenderInput = recordUpdate();
     const contender = await submitPublication(db, owner, contenderInput, clock);
@@ -287,13 +298,24 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal((await current(loserId)).effectiveAt, null);
     const original = await current(first.publicationId);
     const winner = await current(winnerId);
+    const eligible = (await readContentVersion(db, owner, newer.versionId)).publicationPredecessors;
+    assert.deepEqual(eligible.map(({ id }) => id), [winnerId]);
     assert.deepEqual([original.supersededBy, original.effectiveAt, original.evidenceGrade, original.approvalId],
       [winnerId, time, "public", ctx.approvalId]);
     assert.deepEqual([winner.predecessorId, winner.effectiveAt, winner.evidenceGrade, winner.approvalId, winner.contentVersionId],
       [first.publicationId, later, "public", newer.approvalId, newer.versionId]);
-    assert.equal((await detail(first.publicationId)).checks.length, 1);
+    assert.equal(original.pageUrl, trackedPageUrl);
+    assert.equal(winner.pageUrl, pageUrl);
+    assert.equal(initialChecks.length, 1);
+    assert.deepEqual((await detail(first.publicationId)).checks, initialChecks);
+    const loserChecks = (await detail(loserId)).checks;
+    assert.equal(loserChecks.length, loserId === update.publicationId ? 3 : 0);
     const repeatTime = "2026-11-20T14:00:00.000Z";
     assert.equal((await verify(winnerId, publicPage, () => repeatTime)).effectiveAt, later);
+    assert.deepEqual(await verify(loserId, publicPage, () => repeatTime), { error: "PUBLICATION_PREDECESSOR_CONFLICT" });
+    assert.deepEqual((await detail(loserId)).checks, loserChecks);
+    assert.deepEqual(await current(first.publicationId), original);
+    assert.deepEqual((await detail(first.publicationId)).checks, initialChecks);
     const winnerInput = [input, contenderInput][won];
     const replay = await submitPublication(db, owner, winnerInput, () => repeatTime);
     assert.deepEqual([replay.publicationId, replay.effectiveAt, replay.replayed], [winnerId, later, true]);
@@ -310,9 +332,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     await brands.insertVersion(anotherBrand, 1, brandFields, time);
     const otherVersion = await approveVersion(db, owner, anotherBrand, await approveFact(db, owner, anotherBrand));
     assert.deepEqual(await submitPublication(db, owner, recordUpdate({
-      brandId: anotherBrand, versionId: otherVersion.versionId, predecessorId: winnerId,
+      brandId: anotherBrand, versionId: otherVersion.versionId, predecessorId: winnerId, pageUrl: trackedPageUrl,
     }), laterClock), { error: "PUBLICATION_PREDECESSOR_CONFLICT" });
-    console.log(`${kind} #171 public fixture`, JSON.stringify({
+    console.log(`${kind} #279 public fixture`, JSON.stringify({
       previous: original.id.slice(0, 8), previousApproval: original.approvalId.slice(0, 8),
       successor: winner.id.slice(0, 8), successorApproval: winner.approvalId.slice(0, 8),
       before: { successor: null, effectiveAt: time }, after: { previousEffectiveAt: time, successorEffectiveAt: later },

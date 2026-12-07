@@ -21,6 +21,7 @@ import { exportUiError, MAX_VERSION_IMAGES, type ContentVersionImageOption, type
 import { ExternalActionPreview } from "./external-action-preview";
 import { ImageExportBlockers } from "./image-export-blockers";
 import { MediaExportBlockers, VersionMediaReviews } from "./version-media-reviews";
+import { PublicationTargetFields } from "./publication-target-fields";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
 import { formatContentActor } from "./rules";
 import { VersionImagePicker, type VersionImagePickerItem } from "./version-image-picker";
@@ -577,35 +578,22 @@ export default async function ContentVersionPage({
             {publicationError ? (
               <p role="alert" className="break-words text-sm text-destructive sm:col-span-2">{t(publicationError)}</p>
             ) : null}
-            <label className="block min-w-0 text-sm sm:col-span-2">
-              <span className="mb-1 block text-muted-foreground">{t("pageUrl")}</span>
-              <input id="publication-backfill-url" name="pageUrl" required placeholder="https://example.com/published" className={inputClass} />
-            </label>
-            <label className="block min-w-0 text-sm">
-              <span className="mb-1 block text-muted-foreground">{t("targetAccount")}</span>
-              <input name="targetAccount" required className={inputClass} />
-            </label>
-            <label className="block min-w-0 text-sm">
-              <span className="mb-1 block text-muted-foreground">{t("claimedPublishedAt")}</span>
-              <input name="claimedPublishedAt" required placeholder="2026-11-20T10:00:00.000Z" className={inputClass} />
-            </label>
-            <div className="min-w-0 space-y-1 text-sm sm:col-span-2">
-              <label htmlFor="publication-predecessor" className="block text-muted-foreground">{t("publicationPredecessorField")}</label>
-              <input
-                id="publication-predecessor"
-                name="predecessorId"
-                list="publication-predecessors"
-                maxLength={36}
-                aria-describedby="publication-predecessor-hint"
-                className={inputClass}
-              />
-              <datalist id="publication-predecessors">
-                {publicationPredecessors.map((item) => (
-                  <option key={item.id} value={item.id} label={`${item.targetAccount} · ${item.pageUrl} · ${item.effectiveAt}`} />
-                ))}
-              </datalist>
-              <p id="publication-predecessor-hint" className="break-words text-muted-foreground">{t("publicationPredecessorHint")}</p>
-            </div>
+            <PublicationTargetFields
+              candidates={publicationPredecessors}
+              inputClass={inputClass}
+              labels={{
+                pageUrl: t("pageUrl"),
+                targetAccount: t("targetAccount"),
+                predecessor: t("publicationPredecessorField"),
+                hint: t("publicationPredecessorHint"),
+                empty: t("publicationPredecessorEmpty"),
+              }}
+            >
+              <label className="block min-w-0 text-sm">
+                <span className="mb-1 block text-muted-foreground">{t("claimedPublishedAt")}</span>
+                <input name="claimedPublishedAt" required placeholder="2026-11-20T10:00:00.000Z" className={inputClass} />
+              </label>
+            </PublicationTargetFields>
             <label className="block min-w-0 text-sm sm:col-span-2">
               <span className="mb-1 block text-muted-foreground">{t("channelDeclaration")}</span>
               <input name="channelDeclaration" required className={inputClass} />

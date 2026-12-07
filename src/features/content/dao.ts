@@ -1249,14 +1249,19 @@ export class ContentDao {
     );
   }
 
-  async markPublicationSuperseded(publication: PublicationRow, predecessorId: string, updatedAt: string) {
+  async markPublicationSuperseded(
+    publication: PublicationRow,
+    predecessor: Pick<PublicationRow, "id" | "pageUrl">,
+    updatedAt: string,
+  ) {
+    // Guard the raw predecessor URL that passed the normalized comparison in this transaction.
     const [row] = await this.query(
       `UPDATE content_publication SET superseded_by = ?, updated_at = ?
        WHERE owner_id = ? AND brand_id = ? AND id = ? AND target_account = ? AND page_url = ?
          AND effective_at IS NOT NULL AND superseded_by IS NULL
        RETURNING id`,
-      [publication.id, updatedAt, publication.ownerId, publication.brandId, predecessorId,
-        publication.targetAccount, publication.pageUrl],
+      [publication.id, updatedAt, publication.ownerId, publication.brandId, predecessor.id,
+        publication.targetAccount, predecessor.pageUrl],
     );
     if (!row) throw new Error("Publication predecessor changed within the owner transaction");
   }

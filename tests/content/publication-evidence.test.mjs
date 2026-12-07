@@ -237,7 +237,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const ctx = await setup(t, kind);
     const storage = memoryStorage();
     const options = { storage, env: storageEnv, now: new Date(time) };
-    const submitted = await submitPublication(ctx.db, ctx.owner, {
+    const input = {
       action: "submit-publication",
       brandId: ctx.brandId,
       operationId: randomUUID(),
@@ -247,6 +247,16 @@ for (const kind of ["sqlite", "postgresql"]) {
       publisherId: ctx.owner,
       claimedPublishedAt: "2026-11-19T10:00:00.000Z",
       channelDeclaration: "portal",
+    };
+    const previousUrl = `${input.pageUrl}?utm_source=x#intro`;
+    const previous = await submitPublication(ctx.db, ctx.owner, {
+      ...input, operationId: randomUUID(), pageUrl: previousUrl,
+      fixturePage: { accessClass: "public", httpStatus: 200, title: "Portal", bodyText: claimText },
+    }, () => "2026-11-20T11:00:00.000Z");
+    assert.equal(previous.status, "verified_public");
+
+    const submitted = await submitPublication(ctx.db, ctx.owner, {
+      ...input, predecessorId: previous.publicationId,
       fixturePage: {
         accessClass: "login_wall",
         httpStatus: 401,
@@ -283,6 +293,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       [ctx.brandId],
     )).length, 0);
 
+    assert.equal((await readPublication(ctx.db, ctx.owner, previous.publicationId)).publication.supersededBy, null);
     const manual = await submitManualEvidence(ctx.db, ctx.owner, evidenceInput(ctx.brandId, submitted.publicationId), clock, {
       ...options,
       file: { fileName: "shot.jpg", contentType: "image/jpeg", body: jpeg },
@@ -304,6 +315,13 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(detail.publication.evidenceGrade, "manual");
     assert.equal(detail.publication.pageUrl, "https://portal.example.com/login-wall");
     assert.equal(detail.publication.effectiveAt, time);
+    assert.equal(detail.publication.predecessorId, previous.publicationId);
+    const replacedPublication = await readPublication(ctx.db, ctx.owner, previous.publicationId);
+    assert.deepEqual(
+      [replacedPublication.publication.supersededBy, replacedPublication.publication.pageUrl,
+        replacedPublication.publication.effectiveAt, replacedPublication.publication.evidenceGrade],
+      [submitted.publicationId, previousUrl, previous.effectiveAt, "public"],
+    );
     const storedCheck = detail.checks.find((check) => check.method === "manual_evidence");
     const evidence = JSON.parse(storedCheck.evidenceJson);
     assert.equal(evidence.screenshotObjectId, manual.screenshot.objectId);

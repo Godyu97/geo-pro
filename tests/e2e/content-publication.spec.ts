@@ -7,7 +7,8 @@ import { publishedRetentionVersion } from "./retention-version";
 
 const origin = "http://localhost:3100";
 const versionTitle = `合成发布标题${"w".repeat(160)}`;
-const longUrl = `https://content-publication.example.com/${"w".repeat(180)}`;
+const updatedUrl = `https://content-publication.example.com/${"w".repeat(180)}?sku=1`;
+const longUrl = `${updatedUrl}&utm_source=x#intro`;
 const claimedAt = "2026-11-20T10:00:00.000Z";
 
 const copy = {
@@ -26,6 +27,8 @@ const copy = {
     reload: "重新载入",
     missing: "找不到这个页面",
     predecessorField: "前一条发布记录（选填）",
+    predecessorEmpty: "最近的已核验发布中没有匹配的前版。",
+    targetAccount: "目标账号 / 页面归属",
     predecessorPending: "查看选定的前版发布（待核验后替代）",
     predecessor: "查看已核验的前版发布",
     successor: "查看已登记的替代记录",
@@ -46,6 +49,8 @@ const copy = {
     reload: "Reload",
     missing: "Page not found",
     predecessorField: "Previous publication (optional)",
+    predecessorEmpty: "No matching previous version among recent verified publications.",
+    targetAccount: "Target account / page ownership",
     predecessorPending: "View the selected previous publication (replacement pending)",
     predecessor: "View the previous verified publication",
     successor: "View the recorded replacement",
@@ -320,15 +325,29 @@ test("publication backfill keeps the next check readable and recoverable", async
         await expect(predecessor).toHaveValue("");
         const previousOption = page.getByRole("main").locator(`#publication-predecessors option[value="${publicationId}"]`);
         await expect(previousOption).toHaveCount(1);
-        await expect(previousOption).toHaveAttribute("label", /合成账号/);
+        await expect(previousOption).toHaveAttribute("label", `合成账号 · ${longUrl} · ${original.effectiveAt}`);
+        const form = page.getByRole("main").locator("#publication-backfill");
+        const url = form.getByRole("textbox", { name: copy[locale].url, exact: true });
+        const account = form.getByRole("textbox", { name: copy[locale].targetAccount, exact: true });
+        await url.fill(updatedUrl);
+        await account.fill("合成账号");
+        await expect(previousOption).toHaveCount(1);
+        await url.fill(updatedUrl.replace("sku=1", "sku=2"));
+        await expect(previousOption).toHaveCount(0);
+        await expect(form.getByText(copy[locale].predecessorEmpty)).toBeVisible();
+        await url.fill(updatedUrl);
+        await account.fill("different-account");
+        await expect(previousOption).toHaveCount(0);
+        await account.fill("合成账号");
+        await expect(previousOption).toHaveCount(1);
         await expectNoOverflow(page);
       }
     }
     await page.setViewportSize({ width: 375, height: 800 });
     const backfill = page.getByRole("main").locator("#publication-backfill");
     await expect(backfill.locator('[name="fixtureBody"], [name="accessClass"]')).toHaveCount(0);
-    await backfill.getByLabel(copy.en.url, { exact: true }).fill(longUrl);
-    await backfill.getByLabel("Target account / page ownership").fill("合成账号");
+    await backfill.getByRole("textbox", { name: copy.en.url, exact: true }).fill(updatedUrl);
+    await backfill.getByRole("textbox", { name: copy.en.targetAccount, exact: true }).fill("合成账号");
     await backfill.getByLabel("User-claimed publish time").fill(claimedAt);
     await backfill.getByLabel("Channel declaration").fill("合成渠道，仅隔离验收");
     const predecessor = backfill.getByRole("combobox", { name: copy.en.predecessorField });
@@ -351,14 +370,14 @@ test("publication backfill keeps the next check readable and recoverable", async
     expect(await readRecord(publicationId)).toMatchObject({ supersededBy: null, effectiveAt: original.effectiveAt });
     const manual = await contentCommand({
       action: "submit-manual-evidence", brandId, publicationId: updateId, operationId: randomUUID(),
-      screenshotRef: "isolated-evidence", pageMarker: longUrl, observedAt: claimedAt, bodyExcerpt: factFields.claim,
+      screenshotRef: "isolated-evidence", pageMarker: updatedUrl, observedAt: claimedAt, bodyExcerpt: factFields.claim,
     });
     expect(manual.ok(), manual.ok() ? "" : await manual.text()).toBeTruthy();
     const replacement = await readRecord(updateId);
-    expect(replacement).toMatchObject({ predecessorId: publicationId, status: "verified_manual", evidenceGrade: "manual" });
+    expect(replacement).toMatchObject({ predecessorId: publicationId, status: "verified_manual", evidenceGrade: "manual", pageUrl: updatedUrl });
     expect(replacement.effectiveAt).toEqual(expect.any(String));
     expect(replacement.approvalId).toBe(original.approvalId);
-    expect(await readRecord(publicationId)).toMatchObject({ supersededBy: updateId, effectiveAt: original.effectiveAt, evidenceGrade: "public" });
+    expect(await readRecord(publicationId)).toMatchObject({ supersededBy: updateId, effectiveAt: original.effectiveAt, evidenceGrade: "public", pageUrl: longUrl });
     for (const locale of ["zh-CN", "en"] as const) {
       await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
       for (const width of [375, 768, 1440]) {
@@ -383,7 +402,7 @@ test("publication backfill keeps the next check readable and recoverable", async
         }
       }
     }
-    console.log("#171 browser/API fixture", JSON.stringify({
+    console.log("#279 browser/API fixture", JSON.stringify({
       previous: publicationId.slice(0, 8), successor: updateId.slice(0, 8), approval: original.approvalId.slice(0, 8),
       before: { supersededBy: null, successorStatus: "submitted", successorEffectiveAt: null },
       after: { previousEffectiveAt: original.effectiveAt, successorEffectiveAt: replacement.effectiveAt, grades: ["public", "manual"] },

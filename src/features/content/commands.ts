@@ -20,6 +20,7 @@ import { BrandDao } from "../brands/dao.ts";
 import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import type { BrandAccessAction } from "../team-access/rules.ts";
+import { normalizeUrl } from "../evidence/normalize-url.ts";
 import { FactDao } from "../brand-facts/dao.ts";
 import { MediaReviewDao } from "../local-presence/media-dao.ts";
 import {
@@ -2680,13 +2681,16 @@ async function observePublicationPage(
 async function eligiblePublicationPredecessor(
   dao: ContentDao,
   ownerId: string,
-  predecessorId: string,
+  predecessorId: string | null,
   target: Pick<PublicationRow, "brandId" | "targetAccount" | "pageUrl">,
 ) {
+  if (!predecessorId) return null;
   const previous = await dao.getPublication(ownerId, predecessorId);
-  return Boolean(previous?.effectiveAt && previous.supersededBy === null
+  return previous?.effectiveAt && previous.supersededBy === null
     && previous.brandId === target.brandId && previous.targetAccount === target.targetAccount
-    && previous.pageUrl === target.pageUrl);
+    && normalizeUrl(previous.pageUrl) === normalizeUrl(target.pageUrl)
+      ? previous
+      : null;
 }
 
 async function publicationApprovalCurrent(dao: ContentDao, publication: PublicationRow, version: ContentVersionRow) {
@@ -2703,6 +2707,7 @@ async function applyPublicCheck(
   checkedAt: string,
   fetchPage: PublicPageFetcher,
   actorId: string,
+  predecessor: PublicationRow | null,
 ) {
   const { id: publicationId, brandId, ownerId } = publication;
   const observed = await observePublicationPage(fixture, publication.pageUrl, fetchPage);
@@ -2787,8 +2792,8 @@ async function applyPublicCheck(
     evidenceGrade,
     updatedAt: checkedAt,
   });
-  if (result.setsEffectiveAt && publication.predecessorId) {
-    await dao.markPublicationSuperseded(publication, publication.predecessorId, checkedAt);
+  if (result.setsEffectiveAt && predecessor) {
+    await dao.markPublicationSuperseded(publication, predecessor, checkedAt);
   }
   if (result.status === "mismatch") {
     await dao.insertPublicationAction({
@@ -2855,7 +2860,8 @@ export async function submitPublication(
     const approval = (await dao.listApprovals(ownerId, version.id))
       .find((item) => item.decision === "approved" && item.contentFingerprint === fingerprint);
     if (!approval) return denied("APPROVAL_INVALID");
-    if (predecessorId && !await eligiblePublicationPredecessor(dao, ownerId, predecessorId, input)) {
+    const predecessor = await eligiblePublicationPredecessor(dao, ownerId, predecessorId, input);
+    if (predecessorId && !predecessor) {
       return denied("PUBLICATION_PREDECESSOR_CONFLICT");
     }
 
@@ -2896,7 +2902,7 @@ export async function submitPublication(
     }
 
     const checked = await applyPublicCheck(
-      dao, transaction, publication, version, input.fixturePage, recordedAt, fetchPublicPage, actorId,
+      dao, transaction, publication, version, input.fixturePage, recordedAt, fetchPublicPage, actorId, predecessor,
     );
     return { ...checked, replayed: false };
   }));
@@ -2926,13 +2932,14 @@ export async function verifyPublication(
     if (!version) return denied("NOT_FOUND");
     if (version.status !== "approved") return denied("APPROVAL_REQUIRED");
     if (!await publicationApprovalCurrent(dao, publication, version)) return denied("APPROVAL_INVALID");
-    if (!publication.effectiveAt && publication.predecessorId
-      && !await eligiblePublicationPredecessor(dao, ownerId, publication.predecessorId, publication)) {
+    const predecessorId = publication.effectiveAt ? null : publication.predecessorId;
+    const predecessor = await eligiblePublicationPredecessor(dao, ownerId, predecessorId, publication);
+    if (predecessorId && !predecessor) {
       return denied("PUBLICATION_PREDECESSOR_CONFLICT");
     }
 
     const checked = await applyPublicCheck(
-      dao, transaction, publication, version, input.fixturePage, clock(), fetchPage, actorId,
+      dao, transaction, publication, version, input.fixturePage, clock(), fetchPage, actorId, predecessor,
     );
     return { ...checked, replayed: false };
   }));
@@ -2972,8 +2979,9 @@ export async function submitManualEvidence(
     if (!version) return denied("NOT_FOUND");
     if (version.status !== "approved") return denied("APPROVAL_REQUIRED");
     if (!await publicationApprovalCurrent(dao, publication, version)) return denied("APPROVAL_INVALID");
-    if (!publication.effectiveAt && publication.predecessorId
-      && !await eligiblePublicationPredecessor(dao, ownerId, publication.predecessorId, publication)) {
+    const predecessorId = publication.effectiveAt ? null : publication.predecessorId;
+    const predecessor = await eligiblePublicationPredecessor(dao, ownerId, predecessorId, publication);
+    if (predecessorId && !predecessor) {
       return denied("PUBLICATION_PREDECESSOR_CONFLICT");
     }
 
@@ -3090,8 +3098,8 @@ export async function submitManualEvidence(
       evidenceGrade: result.evidenceGrade,
       updatedAt: now,
     });
-    if (result.setsEffectiveAt && publication.predecessorId) {
-      await dao.markPublicationSuperseded(publication, publication.predecessorId, now);
+    if (result.setsEffectiveAt && predecessor) {
+      await dao.markPublicationSuperseded(publication, predecessor, now);
     }
     if (result.status === "mismatch") {
       await dao.insertPublicationAction({
