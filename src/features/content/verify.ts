@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { PublicationStatus } from "./contracts.ts";
 
 export const pageAccessClasses = ["public", "login_wall", "draft_box", "removed"] as const;
@@ -15,6 +16,68 @@ export type ClaimMatch = {
   claim: string;
   matched: boolean;
 };
+
+const checkReason = z.enum([
+  "public_match", "claim_mismatch", "manual_complete", "manual_claim_mismatch",
+  "login_wall", "draft_box", "removed", "incomplete_evidence", "unclassified_access",
+  "public_fetch_disabled", "unsupported_url", "blocked_non_public_address", "too_many_redirects",
+  "response_too_large", "timeout", "fetch_error", "unsupported_content", "name_not_resolved",
+]);
+const savedEvidence = z.object({
+  reason: checkReason.nullable().catch(null),
+  matches: z.unknown().optional(),
+  containsExecutableInstructions: z.literal(true).optional().catch(undefined),
+});
+const savedMatches = z.array(z.object({ claim: z.string().min(1), matched: z.boolean() }));
+
+type CheckComparison =
+  | { kind: "compared"; matches: ClaimMatch[] }
+  | { kind: "not_run" | "no_claims" | "legacy_missing" | "unavailable" };
+
+function readSavedEvidence(evidenceJson: string): unknown {
+  try {
+    return JSON.parse(evidenceJson);
+  } catch {
+    return null;
+  }
+}
+
+function historicalComparison(
+  resultStatus: PublicationStatus,
+  matches: unknown,
+  approvedClaims: ReadonlySet<string> | null,
+): CheckComparison {
+  if (resultStatus !== "verified_public" && resultStatus !== "verified_manual" && resultStatus !== "mismatch") {
+    return { kind: "not_run" };
+  }
+  if (matches === undefined) return { kind: "legacy_missing" };
+  const parsed = savedMatches.safeParse(matches);
+  if (!parsed.success) return { kind: "unavailable" };
+  if (parsed.data.length === 0) return { kind: "no_claims" };
+  if (!approvedClaims || parsed.data.length !== approvedClaims.size
+    || new Set(parsed.data.map(({ claim }) => claim)).size !== approvedClaims.size
+    || parsed.data.some(({ claim }) => !approvedClaims.has(claim))
+    || parsed.data.every(({ matched }) => matched) !== (resultStatus !== "mismatch")) {
+    return { kind: "unavailable" };
+  }
+  return { kind: "compared", matches: parsed.data };
+}
+
+export function publicationCheckEvidence(
+  evidenceJson: string,
+  resultStatus: PublicationStatus,
+  approvedClaims: ReadonlySet<string> | null,
+) {
+  const parsed = savedEvidence.safeParse(readSavedEvidence(evidenceJson));
+  const evidence = parsed.success ? parsed.data : null;
+  const comparison = historicalComparison(resultStatus, evidence ? evidence.matches : null, approvedClaims);
+  const reason = evidence?.reason ?? null;
+  return {
+    reason: comparison.kind !== "compared" && (reason === "public_match" || reason === "manual_complete") ? null : reason,
+    instructionMarked: evidence?.containsExecutableInstructions === true,
+    comparison,
+  };
+}
 
 export type PublicCheckResult = {
   status: Extract<
@@ -170,12 +233,7 @@ const screenshotTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 /** Object summary stored with a manual check. Storage keys and URLs are not part of this view. */
 export function manualScreenshotSummary(evidenceJson: string) {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(evidenceJson);
-  } catch {
-    return null;
-  }
+  const parsed = readSavedEvidence(evidenceJson);
   if (!parsed || typeof parsed !== "object") return null;
   const record = parsed as Record<string, unknown>;
   const objectId = record.screenshotObjectId;

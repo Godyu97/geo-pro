@@ -201,7 +201,14 @@ export async function fetchPublicPage(rawUrl: string, options?: FetchOptions): P
   const url = new URL(rawUrl);
   if (url.origin === "https://content-publication.example.com") {
     const { cookies } = await import("next/headers");
-    const httpStatus = (await cookies()).get("geo-publication-restricted")?.value === "1" ? 401 : 200;
+    const fixtureCookies = await cookies();
+    const restricted = fixtureCookies.get("geo-publication-restricted")?.value === "1";
+    const port = fixtureCookies.get("geo-publication-fixture-port")?.value;
+    if (port && /^[0-9]{1,5}$/.test(port)) {
+      const mode = restricted ? "restricted" : fixtureCookies.get("geo-publication-partial")?.value === "1" ? "partial" : "full";
+      return fetchFromNetwork("http://127.0.0.1:" + port + "/" + mode, { allowLoopback: true });
+    }
+    const httpStatus = restricted ? 401 : 200;
     const body = "<title>合成报价</title><p>合成说明售价 100 CNY</p>";
     return { ok: true, ...classifyFetchedDocument({ pathname: url.pathname, httpStatus, body }) };
   }

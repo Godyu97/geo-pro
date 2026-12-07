@@ -21,6 +21,7 @@ import {
 import { evaluatePublicCheck } from "../../src/features/content/verify.ts";
 import { presignStoredObject, saveStoredObject } from "../../src/features/stored-objects/commands.ts";
 import { MAX_STORED_OBJECT_BYTES } from "../../src/features/stored-objects/contracts.ts";
+import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -323,11 +324,10 @@ for (const kind of ["sqlite", "postgresql"]) {
       [submitted.publicationId, previousUrl, previous.effectiveAt, "public"],
     );
     const storedCheck = detail.checks.find((check) => check.method === "manual_evidence");
-    const evidence = JSON.parse(storedCheck.evidenceJson);
-    assert.equal(evidence.screenshotObjectId, manual.screenshot.objectId);
-    assert.equal(evidence.screenshotRef, manual.screenshot.objectId);
-    assert.equal(evidence.evidenceGrade, "manual");
-    assert.equal(evidence.objectKey, undefined);
+    assert.equal(storedCheck.screenshotObjectId, manual.screenshot.objectId);
+    assert.equal(storedCheck.reason, "manual_complete");
+    assert.deepEqual(storedCheck.comparison, { kind: "compared", matches: [{ claim: claimText, matched: true }] });
+    assert.equal("evidenceJson" in storedCheck, false);
 
     const [row] = await queryWithParameters(
       ctx.db,
@@ -357,6 +357,23 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(outsider.error, "NOT_FOUND");
     assert.equal(JSON.stringify(outsider).includes(digest(jpeg)), false);
     assert.equal("body" in outsider, false);
+
+    const granted = await grantBrandMember(ctx.db, ctx.owner, {
+      brandId: ctx.brandId, userId: ctx.outsider, role: "read_only",
+    }, time);
+    assert.equal(granted.grant.role, "read_only");
+    const readonly = await readPublication(ctx.db, ctx.outsider, submitted.publicationId);
+    assert.equal(readonly.readOnly, true);
+    const readonlyCheck = readonly.checks.find(({ id }) => id === storedCheck.id);
+    assert.equal(readonlyCheck.screenshotObjectId, null);
+    assert.deepEqual(readonlyCheck.comparison, storedCheck.comparison);
+    const readonlyJson = JSON.stringify(readonly);
+    for (const privateValue of [manual.screenshot.objectId, "shot.jpg", "bodyExcerpt", "screenshotRef", "evidenceJson"]) {
+      assert.equal(readonlyJson.includes(privateValue), false);
+    }
+    assert.equal((await readPublicationEvidence(
+      ctx.db, ctx.outsider, submitted.publicationId, manual.screenshot.objectId, options,
+    )).error, "FORBIDDEN");
 
     const signed = await presignStoredObject(ctx.db, {
       actorId: ctx.owner,

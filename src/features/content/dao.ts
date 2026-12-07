@@ -991,14 +991,15 @@ export class ContentDao {
     return rows.map((row) => approvalRow.parse(row));
   }
 
-  async hasPinnedPublicationApproval(publication: PublicationRow) {
+  async getPinnedPublicationApproval(publication: PublicationRow) {
     const [row] = await this.query(
-      `SELECT id FROM content_approval WHERE id = ? AND owner_id = ? AND brand_id = ?
+      `SELECT fact_version_ids_json AS "factVersionIdsJson" FROM content_approval
+       WHERE id = ? AND owner_id = ? AND brand_id = ?
          AND content_version_id = ? AND content_fingerprint = ? AND decision = 'approved'`,
       [publication.approvalId, publication.ownerId, publication.brandId,
         publication.contentVersionId, publication.contentFingerprint],
     );
-    return Boolean(row);
+    return row ? approvalRow.pick({ factVersionIdsJson: true }).parse(row) : null;
   }
 
   async listApprovalsForVersions(ownerId: string, versionIds: string[]) {

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { registerTestAccount } from "./auth-helpers";
 import { publishedRetentionVersion } from "./retention-version";
@@ -10,6 +11,9 @@ const versionTitle = `合成发布标题${"w".repeat(160)}`;
 const updatedUrl = `https://content-publication.example.com/${"w".repeat(180)}?sku=1`;
 const longUrl = `${updatedUrl}&utm_source=x#intro`;
 const claimedAt = "2026-11-20T10:00:00.000Z";
+const claimA = "合成说明售价 100 CNY";
+const claimB = `合成支持范围 ${"W".repeat(110)}`;
+const privateExcerpt = "Unapproved private fixture excerpt";
 
 const copy = {
   "zh-CN": {
@@ -33,6 +37,14 @@ const copy = {
     predecessor: "查看已核验的前版发布",
     successor: "查看已登记的替代记录",
     submitBackfill: "提交发布回填",
+    partialCounts: "主张命中 1 项，未命中 1 项",
+    successCounts: "主张命中 2 项，未命中 0 项",
+    mismatchReason: "公开页面未能核对全部批准主张。",
+    unmatched: "未命中",
+    restrictedReason: "页面访问受限，需要登录或额外权限。",
+    notRun: "这条记录没有完成主张比对。",
+    legacy: "这条历史记录未保存逐条主张结果。",
+    noClaims: "这次核验没有可比较的主张。",
   },
   en: {
     title: "Publication verification",
@@ -55,6 +67,14 @@ const copy = {
     predecessor: "View the previous verified publication",
     successor: "View the recorded replacement",
     submitBackfill: "Submit publication backfill",
+    partialCounts: "Claims matched: 1 · Unmatched: 1",
+    successCounts: "Claims matched: 2 · Unmatched: 0",
+    mismatchReason: "The public page could not confirm all approved claims.",
+    unmatched: "Unmatched",
+    restrictedReason: "Page access was restricted by a sign-in or permission requirement.",
+    notRun: "This record has no completed claim comparison.",
+    legacy: "This historical check did not save individual claim results.",
+    noClaims: "There were no comparable claims for this check.",
   },
 } as const;
 
@@ -94,11 +114,24 @@ test("publication backfill keeps the next check readable and recoverable", async
   const outsiderEmail = `content-publication-other-${randomUUID()}@example.invalid`;
   const outsider = await browser.newContext({ baseURL: origin, viewport: { width: 375, height: 800 } });
   const accounts: Array<{ userId: string; email: string; brandId?: string }> = [];
+  const observedPages: string[] = [];
+  const publicPages = createServer((request, response) => {
+    const url = request.url ?? "";
+    observedPages.push(url);
+    const body = `<title>合成报价</title><p>${claimA}</p><p>${privateExcerpt}</p>${url === "/full" ? `<p>${claimB}</p>` : ""}`;
+    response.writeHead(url === "/restricted" ? 401 : 200, { "Content-Type": "text/html" }).end(body);
+  });
+  await new Promise<void>((resolve) => publicPages.listen(0, "127.0.0.1", resolve));
   try {
+    const address = publicPages.address();
+    if (!address || typeof address === "string") throw new Error("Missing fixture listener");
     const ownerAccount: typeof accounts[number] = { userId: await register(context, ownerEmail), email: ownerEmail };
     accounts.push(ownerAccount);
     accounts.push({ userId: await register(outsider, outsiderEmail), email: outsiderEmail });
-    await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    await context.addCookies([
+      { name: "geo-locale", value: "zh-CN", url: origin },
+      { name: "geo-publication-fixture-port", value: String(address.port), url: origin },
+    ]);
     const savedBrand = await context.request.post("/api/brands", {
       headers: { Origin: origin },
       data: {
@@ -115,22 +148,28 @@ test("publication backfill keeps the next check readable and recoverable", async
     const brandId = (await savedBrand.json()).id as string;
     ownerAccount.brandId = brandId;
     const factId = randomUUID();
+    const secondFactId = randomUUID();
     const factFields = {
-      category: "price", title: "合成报价", claim: "合成说明售价 100 CNY",
+      category: "price", title: "合成报价", claim: claimA,
       sourceType: "internal", sourceReference: "合成附件说明", sourceLocator: "第 1 节",
       sourceExcerpt: "仅用于隔离验收的报价摘录", sourceDate: "2026-11-20",
       permission: "public", validity: "dated", validThrough: "2027-06-30",
       pasteId: null, pasteSpan: null,
     };
-    for (const command of [
-      { action: "create", id: factId, previousId: null, fields: factFields },
-      { action: "submit", id: factId, revision: 1 },
-      { action: "approve", id: factId, revision: 2, confirmed: true, conflictId: null, revokeConflict: false },
-    ]) {
-      const saved = await context.request.post(`/api/brands/${brandId}/facts`, {
-        headers: { Origin: origin }, data: command,
-      });
-      expect(saved.ok(), saved.ok() ? "" : await saved.text()).toBeTruthy();
+    for (const [id, fields] of [
+      [factId, factFields],
+      [secondFactId, { ...factFields, category: "boundary", title: "合成支持范围", claim: claimB }],
+    ] as const) {
+      for (const command of [
+        { action: "create", id, previousId: null, fields },
+        { action: "submit", id, revision: 1 },
+        { action: "approve", id, revision: 2, confirmed: true, conflictId: null, revokeConflict: false },
+      ]) {
+        const saved = await context.request.post(`/api/brands/${brandId}/facts`, {
+          headers: { Origin: origin }, data: command,
+        });
+        expect(saved.ok(), saved.ok() ? "" : await saved.text()).toBeTruthy();
+      }
     }
     const brief = await context.request.post("/api/content", {
       headers: { Origin: origin },
@@ -140,7 +179,7 @@ test("publication backfill keeps the next check readable and recoverable", async
           audience: "连锁门店设备负责人", targetGap: "FAQ 缺少可核验说明",
           applicableBoundary: "仅合成验收，不用于真实营销", primaryPage: "https://content-publication.example.com/faq",
           conversionAction: "阅读合成说明", templateKind: "fact_faq",
-          titleCandidates: [versionTitle], factVersionIds: [factId], competitorSource: null,
+          titleCandidates: [versionTitle], factVersionIds: [factId, secondFactId], competitorSource: null,
         },
       },
     });
@@ -305,12 +344,86 @@ test("publication backfill keeps the next check readable and recoverable", async
       return (await result.json()).publication;
     };
     await context.clearCookies({ name: "geo-publication-restricted" });
+    await context.addCookies([{ name: "geo-publication-partial", value: "1", url: origin }]);
+    const partial = await contentCommand(verifyInput(publicationId));
+    expect(partial.ok(), partial.ok() ? "" : await partial.text()).toBeTruthy();
+    const partialResult = await partial.json();
+    expect(partialResult.status).toBe("mismatch");
+    await context.clearCookies({ name: "geo-publication-partial" });
     const verified = await contentCommand(verifyInput(publicationId));
     expect(verified.ok(), verified.ok() ? "" : await verified.text()).toBeTruthy();
-    const checked = await context.request.get(`/api/content/publications/${publicationId}`);
-    const { checks } = await checked.json();
-    const publicCheck = checks.find((check: { resultStatus: string }) => check.resultStatus === "verified_public");
-    expect(JSON.parse(publicCheck.evidenceJson)).toMatchObject({ source: "public_fetch" });
+    const verifiedResult = await verified.json();
+    expect(verifiedResult.status).toBe("verified_public");
+    expect(observedPages).toEqual(["/restricted", "/partial", "/full"]);
+    const fixtures = JSON.parse(execFileSync(process.execPath, [
+      "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "publication-history",
+      JSON.stringify({ ownerId, brandId, publicationId }),
+    ], { encoding: "utf8" }));
+    const api = `/api/content/publications/${publicationId}`;
+    const checked = await context.request.get(api);
+    const beforeHistory = await checked.json();
+    const restrictedCheck = beforeHistory.checks.find((check: { resultStatus: string }) => check.resultStatus === "access_limited");
+    expect(restrictedCheck.comparison).toEqual({ kind: "not_run" });
+    const historyGrant = await context.request.post("/api/settings/team/grants", {
+      headers: { Origin: origin }, data: { brandId, email: outsiderEmail, role: "read_only" },
+    });
+    expect(historyGrant.ok(), historyGrant.ok() ? "" : await historyGrant.text()).toBeTruthy();
+    const readonlyResponse = await outsider.request.get(api);
+    expect(readonlyResponse.status()).toBe(200);
+    const readonlyText = await readonlyResponse.text();
+    expect(JSON.parse(readonlyText)).toMatchObject({ readOnly: true });
+    for (const privateValue of [fixtures.screenshot, "private-history.png", privateExcerpt, "evidenceJson", "screenshotRef"]) {
+      expect(readonlyText).not.toContain(privateValue);
+    }
+    expect((await outsider.request.get(`${api}?evidence=${fixtures.screenshot}`)).status()).toBe(403);
+
+    for (const locale of ["zh-CN", "en"] as const) {
+      const labels = copy[locale];
+      await outsider.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      for (const width of [375, 768, 1440]) {
+        await stranger.setViewportSize({ width, height: 800 });
+        const pageResponse = await stranger.goto(href);
+        expect(pageResponse?.status()).toBe(200);
+        const html = await pageResponse?.text();
+        for (const privateValue of [fixtures.screenshot, privateExcerpt, "private-history.png"]) {
+          expect(html).not.toContain(privateValue);
+        }
+        await expect(stranger.locator("html")).toHaveAttribute("lang", locale);
+        const main = stranger.getByRole("main");
+        const check = (id: string) => main.locator(`#publication-check-${id}`);
+        const partialRow = check(partialResult.checkId);
+        const matchedRow = check(verifiedResult.checkId);
+        await expect(partialRow.locator("summary")).toHaveText(labels.partialCounts);
+        await expect(matchedRow.locator("summary")).toHaveText(labels.successCounts);
+        await expect(partialRow.getByText(claimB, { exact: true })).toBeHidden();
+        await activateFromKeyboard(stranger, partialRow.locator("summary"));
+        const omitted = partialRow.locator("details li").filter({ hasText: claimB });
+        await expect(omitted.getByText(labels.unmatched, { exact: true })).toBeVisible();
+        await expect(partialRow.getByText(labels.mismatchReason, { exact: true })).toBeVisible();
+        await expect(matchedRow.getByText(claimB, { exact: true })).toBeHidden();
+        await expectNoOverflow(stranger);
+        if (width === 375) {
+          await partialRow.screenshot({ path: `${replacementShots}/history-partial-${locale}-375.png` });
+          await matchedRow.locator("summary").click();
+          await expect(matchedRow.getByText(claimB, { exact: true })).toBeVisible();
+          for (const [id, messages] of [
+            [restrictedCheck.id, [labels.restrictedReason, labels.notRun]],
+            [fixtures.legacy, [labels.legacy]],
+            [fixtures.empty, [labels.noClaims]],
+          ] as const) {
+            const row = check(id);
+            await row.locator("summary").click();
+            for (const message of messages) await expect(row.getByText(message, { exact: true })).toBeVisible();
+            await expect(row.locator("details li")).toHaveCount(0);
+          }
+          await stranger.reload();
+          await expect(partialRow.getByText(claimB, { exact: true })).toBeHidden();
+        }
+      }
+    }
+    const afterHistory = await context.request.get(api);
+    expect(await afterHistory.json()).toEqual(beforeHistory);
+    expect(observedPages).toEqual(["/restricted", "/partial", "/full"]);
     const original = await readRecord(publicationId);
     expect(original).toMatchObject({ status: "verified_public", evidenceGrade: "public", supersededBy: null });
     expect(original.effectiveAt).toEqual(expect.any(String));
@@ -370,7 +483,7 @@ test("publication backfill keeps the next check readable and recoverable", async
     expect(await readRecord(publicationId)).toMatchObject({ supersededBy: null, effectiveAt: original.effectiveAt });
     const manual = await contentCommand({
       action: "submit-manual-evidence", brandId, publicationId: updateId, operationId: randomUUID(),
-      screenshotRef: "isolated-evidence", pageMarker: updatedUrl, observedAt: claimedAt, bodyExcerpt: factFields.claim,
+      screenshotRef: "isolated-evidence", pageMarker: updatedUrl, observedAt: claimedAt, bodyExcerpt: `${claimA}\n${claimB}`,
     });
     expect(manual.ok(), manual.ok() ? "" : await manual.text()).toBeTruthy();
     const replacement = await readRecord(updateId);
@@ -408,6 +521,7 @@ test("publication backfill keeps the next check readable and recoverable", async
       after: { previousEffectiveAt: original.effectiveAt, successorEffectiveAt: replacement.effectiveAt, grades: ["public", "manual"] },
     }));
   } finally {
+    await new Promise<void>((resolve) => publicPages.close(() => resolve()));
     await outsider.close();
     for (const account of accounts) {
       execFileSync(process.execPath, [

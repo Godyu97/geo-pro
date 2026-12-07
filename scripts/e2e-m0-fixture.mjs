@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PurgeDao } from "../src/features/brands/purge-dao.ts";
 import { recordCapability } from "../src/features/capabilities/commands.ts";
+import { ContentDao } from "../src/features/content/dao.ts";
 import { changeMaintenanceGrant } from "../src/features/maintenance/core.ts";
 import { executeMonitoringRun } from "../src/features/monitoring/execution.ts";
 import { updateQuota } from "../src/features/quotas/commands.ts";
@@ -347,6 +348,29 @@ try {
     });
     if (due.error || !due.alert) throw new Error("Failed to repeat alert window fixture");
     process.stdout.write(JSON.stringify({ alertId: due.alert.id }));
+  } else if (command === "publication-history") {
+    const dao = new ContentDao(db);
+    const publication = await dao.getPublication(payload.ownerId, payload.publicationId);
+    if (!publication || publication.brandId !== payload.brandId) throw new Error("Fixture publication not found");
+    const ids = { legacy: randomUUID(), empty: randomUUID(), screenshot: randomUUID() };
+    const common = {
+      publicationId: publication.id, brandId: publication.brandId,
+      ownerId: publication.ownerId, actorId: publication.ownerId,
+      method: "manual_evidence", checkedAt: "2026-11-20T12:00:00.000Z", notes: null,
+    };
+    await dao.insertPublicationCheck({
+      ...common, id: ids.legacy, resultStatus: "verified_manual",
+      evidenceJson: JSON.stringify({
+        reason: "manual_complete", screenshotRef: ids.screenshot, screenshotObjectId: ids.screenshot,
+        fileName: "private-history.png", contentType: "image/png", byteSize: 10, sha256: "a".repeat(64),
+        bodyExcerpt: "Unapproved private fixture excerpt",
+      }),
+    });
+    await dao.insertPublicationCheck({
+      ...common, id: ids.empty, resultStatus: "mismatch",
+      evidenceJson: JSON.stringify({ reason: "manual_claim_mismatch", matches: [] }),
+    });
+    process.stdout.write(JSON.stringify(ids));
   } else if (command === "cleanup") {
     for (const channelId of payload.channelIds ?? []) {
       await queryWithParameters(db, `DELETE FROM sampling_answer_network WHERE channel_id = ?`, [channelId]);

@@ -129,6 +129,7 @@ import {
   evaluatePublicCheck,
   manualScreenshotSummary,
   nextEffectiveAt,
+  publicationCheckEvidence,
   type FixturePage,
 } from "./verify.ts";
 
@@ -2695,7 +2696,7 @@ async function eligiblePublicationPredecessor(
 
 async function publicationApprovalCurrent(dao: ContentDao, publication: PublicationRow, version: ContentVersionRow) {
   return versionFingerprint(version) === publication.contentFingerprint
-    && await dao.hasPinnedPublicationApproval(publication);
+    && Boolean(await dao.getPinnedPublicationApproval(publication));
 }
 
 async function applyPublicCheck(
@@ -3259,23 +3260,40 @@ export async function readPublication(
   const ownerId = publication.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, publication.brandId);
   if (!brand) return denied("NOT_FOUND");
-  const [checks, actions, version] = await Promise.all([
+  const [checks, actions, version, approval] = await Promise.all([
     dao.listPublicationChecks(ownerId, publication.id),
     dao.listPublicationActions(ownerId, publication.id),
     dao.getContentVersion(ownerId, publication.contentVersionId),
+    dao.getPinnedPublicationApproval(publication),
   ]);
-  if (!version) return denied("NOT_FOUND");
+  if (!version || version.brandId !== publication.brandId) return denied("NOT_FOUND");
   const readOnly = brand.status !== "active"
     || Boolean(viewerScope?.isPlatformAdmin)
     || viewerScope?.role === "read_only";
+  const canDownloadScreenshot = !readOnly && viewerScope
+    && (!viewerScope.delegated || viewerScope.allowedActions?.includes("download"));
+  // Claim bindings are set when a version is created. The pinned approval proves
+  // which fact versions were eligible then, even if the body or fact state has since changed.
+  const approvedFacts = new Set(approval ? parseIds(approval.factVersionIdsJson) : []);
+  const approvedClaims = approval ? new Set(Object.entries(claimsRecord(version.claimsJson))
+    .filter(([, factVersionId]) => approvedFacts.has(factVersionId))
+    .map(([claim]) => claim.trim())
+    .filter(Boolean)) : null;
   const actors = await resolveActorLabels(db, [
     publication.publisherId,
     ...checks.map((item) => item.actorId),
   ]);
   return {
     publication,
-    checks,
-    actions,
+    checks: checks.map(({ evidenceJson, notes, ...check }) => ({
+      ...check,
+      ...publicationCheckEvidence(evidenceJson, check.resultStatus, approvedClaims),
+      screenshotObjectId: canDownloadScreenshot && check.method === "manual_evidence"
+        ? manualScreenshotSummary(evidenceJson)?.objectId ?? null
+        : null,
+      notes: readOnly ? null : notes,
+    })),
+    actions: actions.map((item) => readOnly && item.kind === "confirm_removal" ? { ...item, reason: null } : item),
     actors,
     version: { id: version.id, title: version.title, status: version.status },
     readOnly,

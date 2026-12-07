@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
@@ -27,6 +28,7 @@ import {
   nextEffectiveAt,
 } from "../../src/features/content/verify.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
+import { fetchPublicPage } from "../../src/lib/http/public-page-fetch.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
 
 const time = "2026-11-20T12:00:00.000Z";
@@ -79,10 +81,10 @@ async function account(db) {
   return id;
 }
 
-async function approveFact(db, ownerId, brandId) {
+async function approveFact(db, ownerId, brandId, fields = usableFact) {
   const id = randomUUID();
   const run = (command) => executeFactCommand(db, { ownerId, brandId }, command, factClock);
-  assert.deepEqual(await run({ action: "create", id, previousId: null, fields: usableFact }), { id });
+  assert.deepEqual(await run({ action: "create", id, previousId: null, fields }), { id });
   assert.deepEqual(await run({ action: "submit", id, revision: 1 }), { id });
   assert.deepEqual(await run({
     action: "approve", id, revision: 2, confirmed: true, conflictId: null, revokeConflict: false,
@@ -104,13 +106,13 @@ function completeFields(factVersionIds) {
   };
 }
 
-async function approveVersion(db, owner, brandId, factId, title = "公开报价怎么看") {
+async function approveVersion(db, owner, brandId, factId, title = "公开报价怎么看", factVersionIds = [factId]) {
   const saved = await saveBriefDraft(db, owner, {
     action: "save-brief-draft",
     brandId,
     operationId: randomUUID(),
     questionCluster: `cluster-${randomUUID()}`,
-    fields: { ...completeFields([factId]), titleCandidates: [title] },
+    fields: { ...completeFields(factVersionIds), titleCandidates: [title] },
   }, clock);
   assert.equal(saved.error, undefined);
   assert.equal((await confirmBrief(db, owner, {
@@ -211,6 +213,89 @@ test("pure AC helpers: draft / public / manual", () => {
 });
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: history projects each stored check against the pinned approved claims`, async (t) => {
+    const ctx = await setup(t, kind);
+    const { db, owner, brandId, factId } = ctx;
+    const claimB = "Support runs Monday through Friday";
+    const secondFactId = await approveFact(db, owner, brandId, {
+      ...usableFact, category: "boundary", title: "Synthetic support hours", claim: claimB,
+    });
+    const { versionId } = await approveVersion(db, owner, brandId, factId, "Two approved claims", [factId, secondFactId]);
+    const publication = await submitPublication(db, owner, publicationInput(ctx, { versionId }), clock);
+    assert.equal(publication.status, "submitted");
+
+    const privateExcerpt = "Only present in the observed page body";
+    let calls = 0;
+    let body = `<p>${claimText}</p><p>${privateExcerpt}</p>`;
+    let httpStatus = 200;
+    const server = createServer((request, response) => {
+      assert.equal(request.url, "/");
+      calls++;
+      response.writeHead(httpStatus, { "Content-Type": "text/html" }).end(body);
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const previousFetch = process.env.GEO_PUBLIC_PAGE_FETCH;
+    process.env.GEO_PUBLIC_PAGE_FETCH = "true";
+    t.after(() => {
+      if (previousFetch === undefined) delete process.env.GEO_PUBLIC_PAGE_FETCH;
+      else process.env.GEO_PUBLIC_PAGE_FETCH = previousFetch;
+    });
+    const verify = (checkClock) => verifyPublication(db, owner, {
+      action: "verify-publication", brandId, publicationId: publication.publicationId, operationId: randomUUID(),
+    }, checkClock, () => fetchPublicPage(`http://127.0.0.1:${server.address().port}/`, { allowLoopback: true }));
+    const partial = await verify(clock);
+    assert.equal(partial.status, "mismatch");
+    body += `<p>${claimB}</p>`;
+    const passed = await verify(laterClock);
+    assert.equal(passed.status, "verified_public");
+    httpStatus = 401;
+    const restricted = await verify(() => "2026-11-20T14:00:00.000Z");
+    assert.equal(restricted.status, "access_limited");
+
+    const dao = new ContentDao(db);
+    const storedCheck = async (evidence, resultStatus) => {
+      const id = randomUUID();
+      await dao.insertPublicationCheck({
+        id, publicationId: publication.publicationId, brandId, ownerId: owner, actorId: owner,
+        method: "public_fetch", resultStatus, evidenceJson: JSON.stringify(evidence),
+        checkedAt: later, notes: null,
+      });
+      return id;
+    };
+    const legacy = await storedCheck({ reason: "public_match" }, "verified_public");
+    const empty = await storedCheck({ reason: "claim_mismatch", matches: [] }, "mismatch");
+    const unrelated = await storedCheck({
+      reason: "public_match",
+      matches: [{ claim: claimText, matched: true }, { claim: privateExcerpt, matched: true }],
+    }, "verified_public");
+    const detail = () => readPublication(db, owner, publication.publicationId);
+    const first = await detail();
+    const checks = new Map(first.checks.map((item) => [item.id, item]));
+    assert.deepEqual(checks.get(partial.checkId).comparison, {
+      kind: "compared", matches: [{ claim: claimText, matched: true }, { claim: claimB, matched: false }],
+    });
+    assert.equal(checks.get(partial.checkId).reason, "claim_mismatch");
+    assert.deepEqual(checks.get(passed.checkId).comparison, {
+      kind: "compared", matches: [{ claim: claimText, matched: true }, { claim: claimB, matched: true }],
+    });
+    assert.deepEqual(checks.get(restricted.checkId).comparison, { kind: "not_run" });
+    assert.equal(checks.get(restricted.checkId).reason, "login_wall");
+    assert.deepEqual(checks.get(legacy).comparison, { kind: "legacy_missing" });
+    assert.equal(checks.get(legacy).reason, null);
+    assert.deepEqual(checks.get(empty).comparison, { kind: "no_claims" });
+    assert.deepEqual(checks.get(unrelated).comparison, { kind: "unavailable" });
+    assert.equal(JSON.stringify(first).includes(privateExcerpt), false);
+    assert.deepEqual(await detail(), first);
+    assert.equal(calls, 3);
+
+    const edit = await updateVariant(db, owner, {
+      action: "update-variant", brandId, versionId, operationId: randomUUID(), title: "Later title",
+    }, laterClock);
+    assert.equal(edit.invalidated, true);
+    assert.deepEqual((await detail()).checks, first.checks);
+  });
+
   test(`${kind}: an independent publication leaves the verified page in place`, async (t) => {
     const ctx = await setup(t, kind);
     const first = await submitPublication(ctx.db, ctx.owner, publicationInput(ctx, { pageUrl: trackedPageUrl, fixturePage: publicPage }), clock);

@@ -4,14 +4,16 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { isPublicPageFetchEnabled } from "@/lib/http/public-page-fetch";
-import { getTranslator } from "@/lib/i18n/server";
+import { formatNumber } from "@/lib/i18n/format";
+import type { Locale } from "@/lib/i18n/locale";
+import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { submitManualEvidenceAction, verifyPublicationAction } from "./actions";
 import { readPublication } from "./commands";
 import type { PublicationStatus } from "./contracts";
 import { formatContentActor } from "./rules";
-import { manualScreenshotSummary } from "./verify";
+import type { publicationCheckEvidence } from "./verify";
 
 export async function generateMetadata() {
   const t = await getTranslator("content");
@@ -42,6 +44,51 @@ const evidenceErrorCodes = [
 
 type Translate = Awaited<ReturnType<typeof getTranslator<"content">>>;
 type HeaderAction = "check" | "manual";
+
+const comparisonMessages = {
+  not_run: "publicationComparisonNotRun",
+  no_claims: "publicationComparisonNoClaims",
+  legacy_missing: "publicationComparisonLegacyMissing",
+  unavailable: "publicationComparisonUnavailable",
+} as const;
+
+function PublicationCheckDetails({
+  t,
+  locale,
+  reason,
+  comparison,
+  instructionMarked,
+  removalNote,
+}: ReturnType<typeof publicationCheckEvidence> & { t: Translate; locale: Locale; removalNote: string | null }) {
+  const matched = comparison.kind === "compared" ? comparison.matches.filter((item) => item.matched).length : 0;
+  return (
+    <details className="mt-2 min-w-0 border-t pt-1">
+      <summary className="min-h-10 cursor-pointer rounded py-2 font-medium text-primary [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-ring/50">
+        {comparison.kind === "compared"
+          ? t("publicationComparisonCounts", {
+            matched: formatNumber(locale, matched),
+            unmatched: formatNumber(locale, comparison.matches.length - matched),
+          })
+          : t("publicationComparisonDetails")}
+      </summary>
+      <div className="space-y-2 pb-2 [overflow-wrap:anywhere]">
+        {reason ? <p className="text-muted-foreground">{t(`publicationReason_${reason}`)}</p> : null}
+        {removalNote ? <p className="text-muted-foreground">{removalNote}</p> : null}
+        {instructionMarked ? <p className="text-muted-foreground">{t("publicationCheckInstructionMarked")}</p> : null}
+        {comparison.kind === "compared" ? (
+          <ul className="space-y-2">
+            {comparison.matches.map(({ claim, matched }) => (
+              <li key={claim} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                <Badge variant={matched ? "secondary" : "outline"}>{t(matched ? "publicationClaimMatched" : "publicationClaimUnmatched")}</Badge>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{claim}</span>
+              </li>
+            ))}
+          </ul>
+        ) : <p>{t(comparisonMessages[comparison.kind])}</p>}
+      </div>
+    </details>
+  );
+}
 
 function evidenceErrorCode(value: string | string[] | undefined) {
   const code = Array.isArray(value) ? value[0] : value;
@@ -183,7 +230,7 @@ export default async function ContentPublicationPage({
   const query = await searchParams;
   const evidenceError = evidenceErrorCode(query.evidenceError);
   const verificationError = evidenceErrorCode(query.verificationError);
-  const t = await getTranslator("content");
+  const [t, locale] = await Promise.all([getTranslator("content"), getLocale()]);
   const liveFetchEnabled = isPublicPageFetchEnabled();
   const href = `/dashboard/content/publications/${publicationId}`;
   const back = [{ href: "/dashboard/content", label: t("backToList") }];
@@ -272,29 +319,33 @@ export default async function ContentPublicationPage({
         <h2 className="text-lg font-semibold">{t("checkHistory")}</h2>
         {checks.length === 0 ? <p className="text-sm text-muted-foreground">{t("checksEmpty")}</p> : (
           <ul className="space-y-2 text-sm">
-            {checks.map((check) => {
-              const screenshot = manualScreenshotSummary(check.evidenceJson);
-              return (
-                <li key={check.id} className="min-w-0 rounded-md border px-3 py-2">
-                  <p className="[overflow-wrap:anywhere]">{check.checkedAt} · {check.method} · {check.resultStatus}</p>
-                  <p className="[overflow-wrap:anywhere] text-xs text-muted-foreground">
-                    {t("checkedBy")}: {formatContentActor(actors, check.actorId)}
+            {checks.map((check) => (
+              <li id={`publication-check-${check.id}`} key={check.id} className="min-w-0 rounded-md border px-3 py-2">
+                <p className="[overflow-wrap:anywhere]">{check.checkedAt} · {check.method} · {check.resultStatus}</p>
+                <p className="[overflow-wrap:anywhere] text-xs text-muted-foreground">
+                  {t("checkedBy")}: {formatContentActor(actors, check.actorId)}
+                </p>
+                <PublicationCheckDetails
+                  t={t}
+                  locale={locale}
+                  reason={check.reason}
+                  comparison={check.comparison}
+                  instructionMarked={check.instructionMarked}
+                  removalNote={check.resultStatus === "removed" && !check.reason ? check.notes : null}
+                />
+                {check.screenshotObjectId ? (
+                  <p className="mt-1 break-words">
+                    <a
+                      href={`/api/content/publications/${publication.id}?evidence=${check.screenshotObjectId}`}
+                      className="underline-offset-4 hover:underline"
+                    >
+                      {t("downloadScreenshot")}
+                    </a>
+                    <span className="text-muted-foreground"> · {t("manualScreenshotNote")}</span>
                   </p>
-                  {check.notes ? <p className="break-words text-muted-foreground">{check.notes}</p> : null}
-                  {screenshot && canEdit ? (
-                    <p className="mt-1 break-words">
-                      <a
-                        href={`/api/content/publications/${publication.id}?evidence=${screenshot.objectId}`}
-                        className="underline-offset-4 hover:underline"
-                      >
-                        {t("downloadScreenshot")}
-                      </a>
-                      <span className="text-muted-foreground"> · {t("manualScreenshotNote")}</span>
-                    </p>
-                  ) : null}
-                </li>
-              );
-            })}
+                ) : null}
+              </li>
+            ))}
           </ul>
         )}
       </section>
