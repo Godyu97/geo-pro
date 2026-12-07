@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { reviseAnalysis, submitManualEvidence } from "../../src/features/evidence/commands.ts";
+import { filterAnswerList } from "../../src/features/evidence/answer-list.ts";
 import {
   capabilityExpiryQuery,
   citationOwnershipQuery,
@@ -33,6 +34,7 @@ import { memoryCache, openCache } from "../../src/lib/cache/store.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { frozenQuestionText, seedFrozenQuestions } from "./frozen-question-fixture.mjs";
 
 const time = "2026-11-20T08:00:00.000Z";
 const clock = () => time;
@@ -72,6 +74,52 @@ function sample(partial) {
     hasOfficialWebsite: true,
     ...partial,
   };
+}
+
+for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: frozen question drilldown isolates the exact version, question and observation scope`, async (t) => {
+    const dbFixture = await testDatabase(kind);
+    t.after(() => dbFixture.cleanup());
+    const db = dbFixture.connection;
+    const ownerId = await account(db);
+    const brandId = randomUUID();
+    const brands = new BrandDao(db);
+    await brands.insertBrand(ownerId, brandId, time);
+    await brands.insertVersion(brandId, 1, fields, time);
+    const seeded = await seedFrozenQuestions((sql, values) => queryWithParameters(db, sql, values), {
+      ownerId, brandId, entityVersion: 1,
+    });
+    const scope = {
+      brandId, sourceMode: "model_api", channel: seeded.channel, region: "CN", requestedNetworkMode: "off",
+      from: "2026-11-20T00:00:00.000Z", to: "2026-11-20T23:59:59.999Z",
+    };
+    const cache = memoryCache();
+    const overview = await readEvidenceOverview(db, ownerId, scope, cache, clock);
+    assert.equal("error" in overview, false);
+    const answers = overview.answers.map((answer) => ({ ...answer, answerText: "", clusterId: seeded.clusterId }));
+    const selection = { promptSetId: seeded.firstSet, questionId: seeded.questionId };
+    const ids = (items, frozenQuestion) => filterAnswerList(items, { frozenQuestion }).map((answer) => answer.observationId).sort();
+    assert.deepEqual(ids(answers, selection), [...seeded.first].sort());
+    assert.deepEqual(ids(answers, { ...selection, promptSetId: seeded.secondSet }), [seeded.second]);
+    assert.deepEqual(ids(answers, { ...selection, questionId: seeded.otherQuestionId }), [seeded.other]);
+    assert.deepEqual(ids(answers, { ...selection, promptSetId: randomUUID() }), []);
+    assert.equal(answers.find((answer) => answer.observationId === seeded.unverified).frozenQuestion, null);
+    const questionRows = overview.metrics.mentioned.perQuestion.filter((row) => row.questionText === frozenQuestionText);
+    assert.equal(questionRows.length, 1);
+    assert.deepEqual(questionRows[0].sampleIds.sort(), [...seeded.first, seeded.second].sort());
+    assert.deepEqual(new Set(answers.filter((answer) => answer.questionKey === questionRows[0].questionKey)
+      .map((answer) => answer.frozenQuestion.version)), new Set([1, 2]));
+    const cached = await readEvidenceOverview(db, ownerId, scope, cache, clock);
+    assert.deepEqual(cached.answers, overview.answers);
+
+    const consumer = await readEvidenceOverview(db, ownerId, {
+      ...scope, sourceMode: "consumer_ui", channel: undefined,
+    }, cache, clock);
+    assert.equal(consumer.answers[0].observationId, seeded.legacy);
+    assert.equal(consumer.answers[0].questionText, frozenQuestionText);
+    assert.equal(consumer.answers[0].frozenQuestion, null);
+    assert.deepEqual(ids(consumer.answers, selection), []);
+  });
 }
 
 function answer(partial) {

@@ -263,7 +263,13 @@ export async function readEvidenceOverview(
   const metrics = aggregateOverviewMetrics(samples, hasOfficialWebsite);
   const primaryIds = new Set(metrics.sampleIds);
   const clusters = new Map<string, AnswerCluster | null>();
+  const frozenQuestions = new Map<string, OverviewPayload["answers"][number]["frozenQuestion"]>();
   for (const row of rows) {
+    const { promptSetId, questionId } = row;
+    const source = promptSetId ? sources.linked.get(promptSetId) : undefined;
+    if (promptSetId && questionId && source?.questions.some((question) => question.id === questionId)) {
+      frozenQuestions.set(row.observation.id, { promptSetId, questionId, version: source.version });
+    }
     if (!primaryIds.has(row.observation.id)) continue;
     clusters.set(row.observation.id, clusterForAnswer({
       questionText: row.observation.questionText,
@@ -277,6 +283,7 @@ export async function readEvidenceOverview(
       observationId: item.observationId,
       questionKey: item.questionKey,
       questionText: item.questionText,
+      frozenQuestion: frozenQuestions.get(item.observationId) ?? null,
       sourceMode: item.sourceMode,
       region: item.region,
       requestedNetworkMode: item.requestedNetworkMode,

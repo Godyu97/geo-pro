@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import postgres from "postgres";
 import { registerTestAccount } from "./auth-helpers";
 import { publishedRetentionVersion } from "./retention-version";
+import { frozenQuestionText, otherQuestionText, seedFrozenQuestions } from "../evidence/frozen-question-fixture.mjs";
 
 const baseURL = "http://localhost:3100";
 const day = "2026-11-20T08:00:00.000Z";
@@ -18,10 +19,10 @@ function localDatabaseURL() {
   return databaseURL;
 }
 
-function cleanupAccount(userId: string, email: string) {
+function cleanupAccount(userId: string, email: string, channelIds: string[]) {
   execFileSync(process.execPath, [
     "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "cleanup",
-    JSON.stringify({ userId, email, channelIds: [] }),
+    JSON.stringify({ userId, email, channelIds }),
   ], { stdio: "inherit" });
 }
 
@@ -98,6 +99,7 @@ test("overview lists four per-question fractions without following answer filter
   const email = `questions-${randomBytes(8).toString("hex")}@example.invalid`;
   const password = randomBytes(24).toString("base64url");
   let userId = "";
+  const channelIds: string[] = [];
   try {
     const policyVersion = publishedRetentionVersion();
     const registered = await registerTestAccount(context, { name: "逐题验收", email, password });
@@ -147,6 +149,8 @@ test("overview lists four per-question fractions without following answer filter
     await expect(overview.getByText("分母为 0 时该格显示 N/A", { exact: false })).toBeVisible();
 
     const choose = questionRow(page, "购买怎么选");
+    await expect(choose).toContainText("缺少可核对的冻结题身份");
+    await expect(choose.getByRole("link")).toHaveCount(0);
     await expect(choose.getByRole("cell").nth(0)).toHaveText("2/2 (100.0%)");
     await expect(choose.getByRole("cell").nth(1)).toHaveText("1/2 (50.0%)");
     await expect(choose.getByRole("cell").nth(2)).toContainText("N/A");
@@ -240,7 +244,97 @@ test("overview lists four per-question fractions without following answer filter
     await expect(page.getByText("安装步骤单独记录", { exact: true })).toBeVisible();
     await page.getByRole("link", { name: "Back to overview", exact: true }).click();
     await expect(questionRow(page, "安装是否复杂").getByRole("cell").nth(1)).toHaveText("0/1 (0.0%)");
+
+    const fixtureSql = postgres(localDatabaseURL(), { max: 1 });
+    const seeded = await (async () => {
+      try {
+        const [brand] = await fixtureSql`select entity_version from brand where id = ${brandId!}`;
+        return await seedFrozenQuestions((query, values) => {
+          let index = 0;
+          return fixtureSql.unsafe(query.replaceAll("?", () => `$${++index}`), values);
+        }, { brandId: brandId!, ownerId: userId, entityVersion: brand.entity_version });
+      } finally {
+        await fixtureSql.end();
+      }
+    })();
+    channelIds.push(seeded.channel.split("@")[0]);
+    scope.set("channel", seeded.channel);
+    const overviewPath = `/dashboard/monitoring/overview?${scope}`;
+    const answers = page.locator("li[id^='answer-']");
+    const expectAnswers = async (ids: string[], text = frozenQuestionText) => {
+      await expect(answers).toHaveCount(ids.length);
+      const actual = await answers.evaluateAll((rows) => rows.map((row) => row.id));
+      expect(actual.sort()).toEqual(ids.map((id) => `answer-${id}`).sort());
+      await expect(answers.locator("p")).toHaveText(ids.map(() => text));
+    };
+
+    await page.goto(overviewPath);
+    const cases = [
+      { locale: "en", width: 375, first: "View version 1 answers", second: "View version 2 answers",
+        version: "Frozen question set version: 1", evidence: "View evidence", back: "Back to answers",
+        missing: "The frozen question cannot be verified", apply: "Apply filters" },
+      { locale: "zh-CN", width: 768, first: "查看版本 1 的回答", second: "查看版本 2 的回答",
+        version: "冻结题集版本：1", evidence: "查看证据", back: "返回回答列表",
+        missing: "缺少可核对的冻结题身份", apply: "应用筛选" },
+    ];
+    for (const labels of cases) {
+      if (labels.locale === "zh-CN") await page.getByLabel("Interface language", { exact: true }).selectOption("zh-CN");
+      await expect(page.locator("html")).toHaveAttribute("lang", labels.locale);
+      const row = questionRow(page, frozenQuestionText);
+      await expect(row.getByRole("link")).toHaveCount(2);
+      const legacyRow = questionRow(page, "旧记录缺少冻结题编号");
+      await expect(legacyRow).toContainText(labels.missing);
+      await expect(legacyRow.getByRole("link")).toHaveCount(0);
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expectNoOverflow(page);
+      }
+      await page.setViewportSize({ width: labels.width, height: 900 });
+
+      await row.getByRole("link", { name: labels.first, exact: true }).press("Enter");
+      await expect(page).toHaveURL(/\/monitoring\/answers\?/);
+      const listUrl = new URL(page.url());
+      for (const key of ["brandId", "region", "requestedNetworkMode", "channel", "from", "to"]) {
+        expect(listUrl.searchParams.get(key)).toBe(scope.get(key));
+      }
+      expect(listUrl.searchParams.get("track")).toBe("model_api");
+      expect(listUrl.searchParams.get("promptSetId")).toBe(seeded.firstSet);
+      expect(listUrl.searchParams.get("questionId")).toBe(seeded.questionId);
+      await expect(page.getByText(labels.version, { exact: true })).toBeVisible();
+      await expectAnswers(seeded.first);
+      await expectNoOverflow(page);
+
+      await answers.first().getByRole("link", { name: labels.evidence, exact: true }).click();
+      await expect(page.getByText("隔离验收专用原文", { exact: true })).toBeVisible();
+      await page.getByRole("link", { name: labels.back, exact: true }).click();
+      await expect(page).toHaveURL((returned) =>
+        returned.search === listUrl.search && seeded.first.some((id) => returned.hash === `#answer-${id}`));
+      await expectAnswers(seeded.first);
+      await page.reload();
+      await expectAnswers(seeded.first);
+      await page.getByRole("button", { name: labels.apply, exact: true }).click();
+      await expect(page).toHaveURL(/promptSetId=/);
+      await expectAnswers(seeded.first);
+
+      await page.goto(overviewPath);
+      await row.getByRole("link", { name: labels.second, exact: true }).click();
+      await expectAnswers([seeded.second]);
+      await page.goto(overviewPath);
+      await questionRow(page, otherQuestionText).getByRole("link", { name: labels.first, exact: true }).click();
+      await expectAnswers([seeded.other], otherQuestionText);
+      const incompleteSelection = new URL(listUrl);
+      incompleteSelection.searchParams.delete("questionId");
+      await page.goto(incompleteSelection.href);
+      await expect(page.locator("main [role='alert']")).toBeVisible();
+      await expect(answers).toHaveCount(0);
+      listUrl.searchParams.delete("channel");
+      listUrl.searchParams.delete("channelId");
+      listUrl.searchParams.set("track", "consumer_ui");
+      await page.goto(listUrl.href);
+      await expect(answers).toHaveCount(0);
+      await page.goto(overviewPath);
+    }
   } finally {
-    if (userId) cleanupAccount(userId, email);
+    if (userId) cleanupAccount(userId, email, channelIds);
   }
 });

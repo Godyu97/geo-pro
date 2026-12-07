@@ -96,7 +96,8 @@ test("return query keeps list filters and the original scope", () => {
     from: "2026-11-20T00:00:00.000Z",
     to: "2026-11-20T23:59:59.999Z",
   };
-  const filter = { q: "安装&维护", cluster: clusterId, mentioned: "true", recommended: "unknown", officialSiteCited: "false" };
+  const frozenQuestion = { promptSetId: randomUUID(), questionId: randomUUID() };
+  const filter = { q: "安装&维护", cluster: clusterId, frozenQuestion, mentioned: "true", recommended: "unknown", officialSiteCited: "false" };
   const href = answerListPath("/dashboard/monitoring/answers", scope, filter);
   const params = Object.fromEntries(new URL(href, "http://localhost").searchParams.entries());
   assert.equal(params.track, "model_api");
@@ -116,12 +117,17 @@ test("return query keeps list filters and the original scope", () => {
   assert.equal(parsedScope.data.from, scope.from);
   assert.equal(parsedScope.data.to, scope.to);
   assert.deepEqual(parsedFilter.data, filter);
+  assert.equal(answerListFiltersFromSearch({ promptSetId: frozenQuestion.promptSetId }).success, false);
+  assert.equal(answerListFiltersFromSearch({ questionId: frozenQuestion.questionId }).success, false);
+  assert.equal(answerListFiltersFromSearch({ ...params, questionId: [frozenQuestion.questionId, randomUUID()] }).success, false);
+  assert.equal(answerListFiltersFromSearch({ ...params, promptSetId: "" }).success, false);
   assert.equal("q" in parsedScope.data, false);
 
   const rows = [
     item({
       questionText: "如何安装&维护这个设备",
       clusterId,
+      frozenQuestion,
       mentioned: "true",
       recommended: "unknown",
       officialSiteCited: "false",

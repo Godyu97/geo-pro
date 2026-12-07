@@ -5,9 +5,15 @@ import { overviewScopeQuery, type OverviewUrlScope } from "./overview-contracts.
 
 const keywordSchema = z.string().max(500).refine((value) => value.isWellFormed() && !value.includes("\0"));
 
+export const frozenQuestionSchema = z.object({
+  promptSetId: brandIdSchema,
+  questionId: brandIdSchema,
+});
+
 export const answerListFilterSchema = z.strictObject({
   q: keywordSchema.optional(),
   cluster: brandIdSchema.optional(),
+  frozenQuestion: frozenQuestionSchema.optional(),
   mentioned: triStateSchema.optional(),
   recommended: triStateSchema.optional(),
   officialSiteCited: triStateSchema.optional(),
@@ -30,6 +36,7 @@ export type AnswerListMatch = {
   questionText: string;
   answerText: string;
   clusterId: string | null;
+  frozenQuestion?: z.infer<typeof frozenQuestionSchema> | null;
   mentioned: TriState;
   recommended: TriState;
   officialSiteCited: TriState;
@@ -55,16 +62,25 @@ export function answerListFiltersFromSearch(params: Record<string, string | stri
     const value = key === "cluster" ? searchValue(params, "clusterId") ?? searchValue(params, key) : searchValue(params, key);
     if (value !== undefined) input[key] = value;
   }
-  return answerListFilterSchema.safeParse(input);
+  const { promptSetId, questionId } = params;
+  const frozenQuestion = promptSetId === undefined && questionId === undefined
+    ? undefined
+    : { promptSetId, questionId };
+  return answerListFilterSchema.safeParse({ ...input, ...(frozenQuestion && { frozenQuestion }) });
 }
 
 export function answerListFilterActive(filter: AnswerListFilter) {
-  return Boolean(filter.q || filter.cluster || filter.mentioned || filter.recommended || filter.officialSiteCited);
+  return Boolean(filter.q || filter.cluster || filter.frozenQuestion || filter.mentioned || filter.recommended || filter.officialSiteCited);
+}
+
+export function matchesFrozenQuestion(item: Pick<AnswerListMatch, "frozenQuestion">, selected: NonNullable<AnswerListFilter["frozenQuestion"]>) {
+  return item.frozenQuestion?.promptSetId === selected.promptSetId && item.frozenQuestion.questionId === selected.questionId;
 }
 
 export function filterAnswerList<T extends AnswerListMatch>(items: readonly T[], filter: AnswerListFilter) {
   const keyword = filter.q ? fold(filter.q) : "";
   return items.filter((item) => {
+    if (filter.frozenQuestion && !matchesFrozenQuestion(item, filter.frozenQuestion)) return false;
     if (keyword) {
       const inQuestion = fold(item.questionText).includes(keyword);
       const inAnswer = fold(item.answerText).includes(keyword);
@@ -132,6 +148,10 @@ export function answerListPath(
   if (scope.channel && scope.channel.includes("@")) params.set("channelId", scope.channel.split("@")[0]);
   if (filter.q) params.set("q", filter.q);
   if (filter.cluster) params.set("clusterId", filter.cluster);
+  if (filter.frozenQuestion) {
+    params.set("promptSetId", filter.frozenQuestion.promptSetId);
+    params.set("questionId", filter.frozenQuestion.questionId);
+  }
   if (filter.mentioned) params.set("mentioned", filter.mentioned);
   if (filter.recommended) params.set("recommended", filter.recommended);
   if (filter.officialSiteCited) params.set("officialSiteCited", filter.officialSiteCited);

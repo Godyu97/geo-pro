@@ -7,9 +7,10 @@ import { networkModes } from "../capabilities/contracts.ts";
 import { priorityBuckets, taskStatuses } from "../optimization/contracts.ts";
 import { sourceModes, triStateSchema } from "./contracts.ts";
 import { analysisRuleVersion } from "./rules.ts";
+import { frozenQuestionSchema } from "./answer-list.ts";
 import { officialChannelScopeSchema, overviewScopeSchema, type OverviewScope } from "./overview-contracts.ts";
 
-export const overviewRuleVersion = "s-m0-07-v5";
+export const overviewRuleVersion = "s-m0-07-v6";
 export const overviewCacheTtlSeconds = 60;
 const chunkChars = 3500;
 const indexLimit = 30;
@@ -101,6 +102,7 @@ export const overviewPayloadSchema = z.object({
     observationId: z.string(),
     questionKey: z.string(),
     questionText: z.string(),
+    frozenQuestion: frozenQuestionSchema.extend({ version: z.number().int().positive() }).nullable(),
     sourceMode: z.enum(sourceModes),
     region: z.string(),
     requestedNetworkMode: z.enum(networkModes),

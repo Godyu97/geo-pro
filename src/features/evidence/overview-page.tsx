@@ -180,6 +180,17 @@ export default async function EvidenceOverviewPage({
 
   const trackLabel = t(parsed.data.sourceMode === "model_api" ? "trackApi" : "trackConsumer");
   const answersHref = answerListPath("/dashboard/monitoring/answers", parsed.data, {});
+  const questionScope = overview.channelOptions.length === 1 && !parsed.data.channel
+    ? { ...parsed.data, channel: overview.channelOptions[0].value }
+    : parsed.data;
+  const primaryIds = new Set(overview.sampleIds);
+  const questionVersions = new Map<string, Map<string, (typeof overview.answers)[number]["frozenQuestion"]>>();
+  for (const answer of overview.answers) {
+    if (!primaryIds.has(answer.observationId)) continue;
+    const versions = questionVersions.get(answer.questionKey) ?? new Map();
+    versions.set(answer.frozenQuestion?.promptSetId ?? "", answer.frozenQuestion);
+    questionVersions.set(answer.questionKey, versions);
+  }
   const hasSamples = overview.viewStatus !== "empty" || overview.answers.length > 0;
   const showMetrics = hasSamples || (parsed.data.channel !== undefined && overview.coverage.status === "ready");
   const clusterByQuestion = new Map<string, string>();
@@ -348,6 +359,7 @@ export default async function EvidenceOverviewPage({
                       <th key={label} scope="col" className="px-4 py-3 font-medium whitespace-nowrap">{t(label)}</th>
                     ))}
                     <th scope="col" className="px-4 py-3 font-medium whitespace-nowrap">{t("cluster")}</th>
+                    <th scope="col" className="px-4 py-3 font-medium whitespace-nowrap">{t("answersTitle")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -371,6 +383,25 @@ export default async function EvidenceOverviewPage({
                         );
                       })}
                       <td className="min-w-32 px-4 py-3 wrap-anywhere">{clusterByQuestion.get(row.questionKey)}</td>
+                      <td className="min-w-40 px-4 py-3">
+                        <ul className="space-y-1">
+                          {[...(questionVersions.get(row.questionKey)?.values() ?? [])]
+                            .sort((a, b) => (a?.version ?? Infinity) - (b?.version ?? Infinity))
+                            .map((frozenQuestion) => frozenQuestion ? (
+                              <li key={frozenQuestion.promptSetId}>
+                                <Link
+                                  href={answerListPath("/dashboard/monitoring/answers", questionScope, { frozenQuestion })}
+                                  prefetch={false}
+                                  className="inline-flex min-h-10 items-center rounded-sm text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  {t("viewFrozenQuestionAnswers", { version: formatNumber(locale, frozenQuestion.version) })}
+                                </Link>
+                              </li>
+                            ) : (
+                              <li key="legacy" className="text-xs text-muted-foreground">{t("frozenQuestionUnavailable")}</li>
+                            ))}
+                        </ul>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

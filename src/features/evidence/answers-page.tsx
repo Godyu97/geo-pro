@@ -16,6 +16,7 @@ import {
   answerListPath,
   clusterOptions,
   filterAnswerList,
+  matchesFrozenQuestion,
 } from "./answer-list";
 import { answerListRows, readAnswerListContext } from "./answer-list-context";
 import { ManualEvidenceForm } from "./manual-evidence-form";
@@ -212,6 +213,8 @@ export default async function EvidenceAnswersPage({
   });
   const selectedChannel = overview.channelOptions.find((option) => option.value === channel);
   const selectedCluster = clusters.find((cluster) => cluster.id === filters.data.cluster);
+  const selectedQuestion = filters.data.frozenQuestion;
+  const questionAnswer = selectedQuestion ? overview.answers.find((answer) => matchesFrozenQuestion(answer, selectedQuestion)) : undefined;
   const activeFilters = [
     { label: t("track"), value: t(sourceMode === "model_api" ? "trackApi" : "trackConsumer") },
     ...(channel ? [{
@@ -219,6 +222,10 @@ export default async function EvidenceAnswersPage({
       value: channelVersionLabel(channel, selectedChannel?.displayName ?? null, t),
     }] : channelId ? [{ label: t("channel"), value: channelId }] : []),
     ...(selectedCluster ? [{ label: t("cluster"), value: selectedCluster.label }] : []),
+    ...(questionAnswer?.frozenQuestion ? [
+      { label: t("question"), value: questionAnswer.questionText },
+      { label: t("frozenQuestionVersion"), value: formatNumber(locale, questionAnswer.frozenQuestion.version) },
+    ] : []),
     ...(filters.data.q ? [{ label: t("keyword"), value: filters.data.q }] : []),
     ...(["mentioned", "recommended", "officialSiteCited"] as const).flatMap((key) => {
       const value = filters.data[key];

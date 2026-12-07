@@ -181,6 +181,12 @@ export function OverviewScopeForm({
       </label>
       {list ? (
         <>
+          {list.filter.frozenQuestion ? (
+            <>
+              <input type="hidden" name="promptSetId" value={list.filter.frozenQuestion.promptSetId} />
+              <input type="hidden" name="questionId" value={list.filter.frozenQuestion.questionId} />
+            </>
+          ) : null}
           <label className="min-w-0 max-w-full break-words text-sm sm:max-w-xs" htmlFor="answer-keyword">
             <span className="mb-1 block text-muted-foreground">{list.labels.keyword}</span>
             <KeywordField
