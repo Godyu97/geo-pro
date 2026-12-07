@@ -52,7 +52,8 @@ export default async function EvidenceDetailPage({
   }
   if (!detail) notFound();
 
-  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source } = detail;
+  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels } = detail;
+  const { requestedModel, reportedModel } = officialModels ?? {};
   const evidenceMessages = getMessages(locale).evidence;
   const [actionDrafts, writeScope] = await Promise.all([
     listActionDrafts(getConnection(), session.user.id, observation.brandId, observation.id),
@@ -183,6 +184,18 @@ export default async function EvidenceDetailPage({
                     {t("openSourceRun", { id: source.runId })}
                   </Link>
                 </dd>
+              </div>
+            </>
+          ) : null}
+          {reportedModel ? (
+            <>
+              <div>
+                <dt className="text-muted-foreground">{t("requestedModel")}</dt>
+                <dd>{requestedModel ?? t("requestedModelUnavailable")}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">{t("reportedModel")}</dt>
+                <dd>{reportedModel.state === "reported" ? reportedModel.value : t(`reportedModel_${reportedModel.state}`)}</dd>
               </div>
             </>
           ) : null}

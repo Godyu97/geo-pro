@@ -35,7 +35,7 @@ const fields = {
 
 test("official receipt capture keeps an empty set, a missing set, and unknown network apart", () => {
   const empty = officialAttemptCapture(serializeOfficialReceipt({
-    responseId: "resp-empty", modelVersion: "fixture", networkTrigger: "not_triggered",
+    responseId: "resp-empty", reportedModel: { state: "not_provided" }, networkTrigger: "not_triggered",
     citationSetState: "complete", citations: [],
   }));
   assert.equal(empty.citationSetState, "complete");
@@ -81,7 +81,7 @@ async function account(db) {
 function receipt(partial) {
   const text = serializeOfficialReceipt({
     responseId: partial.responseId,
-    modelVersion: "fixture-model",
+    reportedModel: partial.reportedModel ?? { state: "reported", value: "fixture-model" },
     networkTrigger: partial.networkTrigger,
     citationSetState: partial.citationSetState,
     citations: partial.citations,
@@ -113,6 +113,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const api = (await recordCapability(db, operator, capability(operator), clock)).data.after;
     const verified = (await recordCapability(db, operator, capability(operator, {
       expectedVersion: 1, channelId: api.channelId, reason: "verification", status: "verified", verifiedAt: time, publicVisible: 0,
+      modelVersion: "fixture-model",
     }), clock)).data.after;
     assert.equal((await updateQuota(db, operator, {
       action: "set", actorId: operator, brandId: brand, kind: "sampling", operationId: randomUUID(),
@@ -200,8 +201,9 @@ for (const kind of ["sqlite", "postgresql"]) {
         responseId: "resp-empty", networkTrigger: "not_triggered", citationSetState: "complete", citations: [],
         searchResults: [{ url: "https://yi.example.com/guide?utm_source=search", title: "搜索候选", position: 1 }],
       }),
-      missing: receipt({
+      missing: JSON.stringify({
         responseId: "resp-missing", networkTrigger: "unknown", citationSetState: "missing", citations: [],
+        modelVersion: "fixture-model",
       }),
       unsupported: receipt({
         responseId: "resp-unsupported", networkTrigger: "unknown", citationSetState: "unsupported", citations: [],
@@ -258,6 +260,12 @@ for (const kind of ["sqlite", "postgresql"]) {
     const missingSlot = await ingestAdoptedObservation(db, owner, ingestInput(randomUUID()), clock, cache);
     assert.equal(missingSlot.error, "NOT_FOUND");
 
+    const nextChannel = await recordCapability(db, operator, capability(operator, {
+      expectedVersion: verified.version, channelId: verified.channelId, reason: "significant-change", status: "degraded",
+      modelVersion: "new-channel-model",
+    }), clock);
+    assert.equal(nextChannel.data.after.version, 3);
+
     const complete = saved.get("complete");
     assert.equal(complete.observation.requestedNetworkMode, "unknown");
     assert.equal(complete.observation.networkTrigger, "triggered");
@@ -295,6 +303,14 @@ for (const kind of ["sqlite", "postgresql"]) {
       channelVersion: 2,
       channelDisplayName: "Acme API",
     });
+    assert.deepEqual(completeRead.officialModels, {
+      requestedModel: "fixture-model", reportedModel: { state: "reported", value: "fixture-model" },
+    });
+    const legacyRead = await readObservation(db, owner, saved.get("missing").observation.id);
+    assert.deepEqual(legacyRead.officialModels, {
+      requestedModel: "fixture-model", reportedModel: { state: "legacy" },
+    });
+    assert.equal(legacyRead.observation.fingerprint, saved.get("missing").observation.fingerprint);
 
     const empty = saved.get("empty");
     assert.equal(empty.observation.networkTrigger, "not_triggered");
@@ -346,6 +362,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(unsupported.citationPool.reason, "unsupported");
 
     const partial = await readObservation(db, owner, saved.get("partial").observation.id);
+    assert.deepEqual(partial.officialModels, {
+      requestedModel: "fixture-model", reportedModel: { state: "not_provided" },
+    });
     assert.equal(partial.observation.citationSetState, "partial");
     assert.equal(partial.citationPool.inC, false);
     assert.equal(partial.citationPool.reason, "partial");
@@ -425,6 +444,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(manual.error, undefined, manual.error);
     assert.equal(manual.observation.sourceMode, "consumer_ui");
     assert.equal(manual.observation.networkTrigger, "unknown");
+    assert.equal((await readObservation(db, owner, manual.observation.id)).officialModels, null);
 
     const started = performance.now();
     const apiView = await readEvidenceOverview(db, owner, { brandId: brand, sourceMode: "model_api" }, cache);

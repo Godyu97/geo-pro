@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
+import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
 import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
@@ -791,7 +792,7 @@ export async function readObservation(
   ownerId = adopted.ownerId;
   const observation = await dao.observationForOwner(ownerId, observationId);
   if (!observation) return null;
-  const [citations, analyses, drafts, cost, source] = await Promise.all([
+  const [citations, analyses, drafts, cost, origin] = await Promise.all([
     dao.citationsFor(observation.id),
     dao.analysesFor(observation.id),
     dao.openAnalysisDrafts(ownerId, observation.id),
@@ -807,6 +808,10 @@ export async function readObservation(
       : Promise.resolve(null),
   ]);
   const known = cost?.costState === "known" && cost.actualMinor !== null && cost.currency;
+  const receipt = parseOfficialReceipt(origin?.officialReceipt ?? null);
+  const reportedModel = receipt && "reportedModel" in receipt
+    ? receipt.reportedModel
+    : { state: receipt ? "legacy" : "unavailable" } as const;
   return {
     ...detailPayload(observation, citations, analyses),
     drafts,
@@ -815,7 +820,10 @@ export async function readObservation(
       actualMinor: known ? cost.actualMinor : null,
       currency: known ? cost.currency : null,
     },
-    source,
+    source: origin?.source ?? null,
+    officialModels: observation.sourceMode === "model_api" && observation.captureMethod === "official_api"
+      ? { requestedModel: origin?.requestedModel ?? null, reportedModel }
+      : null,
   };
 }
 

@@ -182,8 +182,9 @@ const observationSourceRow = z.object({
   channelId: z.string().min(1).max(64),
   channelVersion: z.coerce.number().int().positive(),
   channelDisplayName: z.string().min(1).nullable(),
+  requestedModel: z.string().nullable(),
+  officialReceipt: z.string().nullable(),
 });
-export type ObservationSourceRow = z.infer<typeof observationSourceRow>;
 
 const adoptedPromptSchema = z.object({
   slotId: brandIdSchema,
@@ -473,14 +474,18 @@ export class EvidenceDao {
     slotId: string,
     attemptId: string,
     sourceMode: ObservationRow["sourceMode"],
-  ): Promise<ObservationSourceRow | null> {
+  ) {
     const [row] = await this.query(
       `SELECT r.id AS "runId",
               s.id AS "slotId",
               a.id AS "attemptId",
               s.channel_id AS "channelId",
               s.channel_version AS "channelVersion",
-              cv.display_name AS "channelDisplayName"
+              cv.display_name AS "channelDisplayName",
+              CASE WHEN a.transport = 'official_api' AND a.synthetic = 0
+                THEN NULLIF(cv.model_version, 'unknown') END AS "requestedModel",
+              CASE WHEN a.transport = 'official_api' AND a.synthetic = 0
+                THEN a.receipt END AS "officialReceipt"
        FROM monitoring_slot s
        JOIN monitoring_attempt a
          ON a.id = s.adopted_attempt_id
@@ -502,7 +507,9 @@ export class EvidenceDao {
          AND a.disposition = 'adopted'`,
       [ownerId, sourceMode, slotId, brandId, attemptId],
     );
-    return row ? observationSourceRow.parse(row) : null;
+    if (!row) return null;
+    const { requestedModel, officialReceipt, ...source } = observationSourceRow.parse(row);
+    return { source, requestedModel, officialReceipt };
   }
 
   async updateDraftObservation(row: ObservationRow) {

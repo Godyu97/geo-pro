@@ -11,10 +11,17 @@ export type OfficialCitation = {
   position: number;
 };
 
+const reportedModelIdSchema = z.string().trim().min(1).max(80);
+const reportedModelSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("reported"), value: reportedModelIdSchema }),
+  z.strictObject({ state: z.literal("not_provided") }),
+  z.strictObject({ state: z.literal("unavailable") }),
+]);
+
 type OfficialSampleBase = {
   synthetic: false;
   responseId: string | null;
-  modelVersion: string | null;
+  reportedModel: z.infer<typeof reportedModelSchema>;
   networkTrigger: OfficialNetworkTrigger;
   citations: OfficialCitation[];
   searchResults: OfficialCitation[];
@@ -168,13 +175,13 @@ export function officialResponsesUrl(baseUrl: string) {
   return `${baseUrl.replace(/\/+$/, "")}/responses`;
 }
 
-export function unknownOfficialSample(rawText: string | null = null, modelVersion: string | null = null): OfficialSample {
+export function unknownOfficialSample(rawText: string | null = null): OfficialSample {
   return {
     disposition: "unknown",
     synthetic: false,
     responseId: null,
     rawText: rawText && rawText.length <= MAX_TEXT ? rawText : null,
-    modelVersion,
+    reportedModel: { state: "unavailable" },
     networkTrigger: "unknown",
     citations: [],
     searchResults: [],
@@ -191,7 +198,7 @@ export function safeFailureOfficialSample(): OfficialSample {
     synthetic: false,
     responseId: null,
     rawText: null,
-    modelVersion: null,
+    reportedModel: { state: "unavailable" },
     networkTrigger: "unknown",
     citations: [],
     searchResults: [],
@@ -320,7 +327,10 @@ export function interpretOfficialPayload(input: {
   const parts = answerParts(payload);
   const text = parts.length > 0 ? parts.map((part) => part.text).join("") : payload.output_text ?? "";
   const responseId = responseLocator(payload.id);
-  const modelVersion = payload.model?.trim() || input.requestedModel;
+  const model = reportedModelIdSchema.safeParse(payload.model);
+  const reportedModel: OfficialSampleBase["reportedModel"] = model.success
+    ? { state: "reported", value: model.data }
+    : { state: payload.model === undefined ? "not_provided" : "unavailable" };
   const priced = payload.model === undefined || payload.model === input.requestedModel ? input.requestedModel : null;
   const amount = priced ? priceMinor(payload.usage, priced, input.priceTable) : null;
   const currencyMatches = Boolean(input.currency) && input.priceTable.currency === input.currency;
@@ -340,24 +350,24 @@ export function interpretOfficialPayload(input: {
       currency: input.priceTable.currency,
       costState: "known",
       reconciliationRequired: false,
-      modelVersion,
+      reportedModel,
       networkTrigger: trigger,
       ...citations,
       searchResults,
     };
   }
   return {
-    ...unknownOfficialSample(text, modelVersion),
+    ...unknownOfficialSample(text),
     responseId,
+    reportedModel,
     networkTrigger: trigger,
     ...citations,
     searchResults,
   };
 }
 
-export const officialReceiptSchema = z.strictObject({
+const receiptFields = z.strictObject({
   responseId: z.string().min(1).max(200).nullable(),
-  modelVersion: z.string().min(1).max(80).nullable(),
   networkTrigger: z.enum(officialNetworkTriggers),
   citationSetState: z.enum(officialCitationStates),
   citations: z.array(z.strictObject({
@@ -372,6 +382,12 @@ export const officialReceiptSchema = z.strictObject({
   })).max(40).optional(),
 });
 
+const currentReceiptSchema = receiptFields.extend({ reportedModel: reportedModelSchema });
+export const officialReceiptSchema = z.union([
+  currentReceiptSchema,
+  receiptFields.extend({ modelVersion: z.string().min(1).max(80).nullable() }),
+]);
+
 export function parseOfficialReceipt(value: string | null) {
   if (!value) return null;
   try {
@@ -382,18 +398,11 @@ export function parseOfficialReceipt(value: string | null) {
   }
 }
 
-export function serializeOfficialReceipt(sample: Pick<OfficialSample, "responseId" | "modelVersion" | "networkTrigger" | "citationSetState" | "citations"> & { searchResults?: OfficialCitation[] }) {
+export function serializeOfficialReceipt(sample: Pick<OfficialSample, "responseId" | "reportedModel" | "networkTrigger" | "citationSetState" | "citations"> & { searchResults?: OfficialCitation[] }) {
   const citations: OfficialCitation[] = [];
-  const body: {
-    responseId: string | null;
-    modelVersion: string | null;
-    networkTrigger: OfficialNetworkTrigger;
-    citationSetState: OfficialCitationState;
-    citations: OfficialCitation[];
-    searchResults?: OfficialCitation[];
-  } = {
+  const body: z.infer<typeof currentReceiptSchema> = {
     responseId: responseLocator(sample.responseId ?? undefined),
-    modelVersion: sample.modelVersion && sample.modelVersion.length <= 80 ? sample.modelVersion : null,
+    reportedModel: sample.reportedModel,
     networkTrigger: sample.networkTrigger,
     citationSetState: sample.citationSetState,
     citations,

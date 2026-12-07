@@ -17,10 +17,10 @@ function localDatabaseURL() {
   return databaseURL;
 }
 
-function cleanupAccount(userId: string, email: string) {
+function cleanupAccount(userId: string, email: string, channelIds: string[] = []) {
   execFileSync(process.execPath, [
     "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "cleanup",
-    JSON.stringify({ userId, email, channelIds: [] }),
+    JSON.stringify({ userId, email, channelIds }),
   ], { stdio: "inherit" });
 }
 
@@ -88,11 +88,29 @@ async function seedVersions(ownerId: string, brandId: string, channelId: string)
   const sql = postgres(localDatabaseURL(), { max: 1 });
   const questionId = randomUUID();
   const promptSetId = randomUUID();
-  const samples = [1, 2].map((version) => ({
-    version, id: randomUUID(), slotId: randomUUID(), attemptId: randomUUID(),
+  const firstModel = `fixture-frozen-${"a".repeat(65)}`;
+  const models = [
+    { requested: firstModel, receipt: { reportedModel: { state: "reported", value: firstModel } } },
+    { requested: "fixture-frozen-v2", receipt: { reportedModel: { state: "not_provided" } } },
+    { requested: "fixture-frozen-v3", receipt: { modelVersion: "fixture-frozen-v3" } },
+  ];
+  const samples = models.map((model, index) => ({
+    ...model, version: index + 1, id: randomUUID(), slotId: randomUUID(), attemptId: randomUUID(),
   }));
   try {
+    await sql`insert into capability_channel (id, vendor_id, kind, created_at)
+      values (${channelId}, 'scope-fixture', 'model_api', ${day})`;
     for (const sample of samples) {
+      await sql`
+        insert into capability_version (
+          channel_id, version, operation_id, fingerprint, actor_id, reason, status, display_name,
+          product_entry, mode, model_version, availability, search_required, citation_capability,
+          region_target, region_actual, limits_summary, sop_summary, public_visible, changed_at
+        ) values (
+          ${channelId}, ${sample.version}, ${randomUUID()}, ${sha(sample.requested)}, ${ownerId},
+          'initial-record', 'candidate', 'Scope fixture API', 'official-responses', 'official-api',
+          ${sample.requested}, 'isolated fixture', 0, 'complete', 'CN', 'unknown', '', '', 0, ${day}
+        )`;
       const runId = randomUUID();
       await sql`
         insert into monitoring_run (
@@ -115,10 +133,12 @@ async function seedVersions(ownerId: string, brandId: string, channelId: string)
       await sql`
         insert into monitoring_attempt (
           id, slot_id, run_id, brand_id, kind, ordinal, transport, synthetic, disposition, raw_text,
-          cost_state, created_at
+          cost_state, receipt, created_at
         ) values (
           ${sample.attemptId}, ${sample.slotId}, ${runId}, ${brandId}, 'sampling', 1, 'official_api', 0,
-          'adopted', '隔离范围样本，不得用于真实营销。', 'none', ${day}
+          'adopted', '隔离范围样本，不得用于真实营销。', 'none', ${JSON.stringify({
+            ...sample.receipt, responseId: null, networkTrigger: "not_triggered", citationSetState: "complete", citations: [],
+          })}, ${day}
         )`;
     }
   } finally {
@@ -149,6 +169,7 @@ test("evidence scope stays on overview, answers and detail in both locales", asy
   page.setDefaultTimeout(20_000);
   const email = `scope-${randomBytes(8).toString("hex")}@example.invalid`;
   const password = randomBytes(24).toString("base64url");
+  const channelId = randomUUID();
   let userId = "";
   const ids = {
     consumer: randomUUID(),
@@ -284,8 +305,7 @@ test("evidence scope stays on overview, answers and detail in both locales", asy
     await expect(page.locator("#overview-region")).toBeVisible();
     await expect(page.getByText("官方关联网", { exact: true })).toHaveCount(0);
 
-    const channelId = randomUUID();
-    const [v1Sample, v2Sample] = await seedVersions(userId, brandId!, channelId);
+    const [v1Sample, v2Sample, legacySample] = await seedVersions(userId, brandId!, channelId);
     const v1 = `${channelId}@1`;
     const v2 = `${channelId}@2`;
     const scope = new URLSearchParams({
@@ -341,7 +361,7 @@ test("evidence scope stays on overview, answers and detail in both locales", asy
     await page.getByRole("button", { name: "Apply filters", exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/channel=.*%401/);
-    await expect(page.getByText("同题版本样本", { exact: true })).toBeVisible();
+    await expect(page.getByRole("rowheader", { name: "同题版本样本", exact: true })).toHaveCount(1);
     await expect(page.getByRole("heading", { name: "Recommendation rate", exact: true }).locator(".."))
       .toContainText("100.0%");
     for (const width of [375, 768, 1440]) {
@@ -389,7 +409,44 @@ test("evidence scope stays on overview, answers and detail in both locales", asy
     await chineseVersion.selectOption("unknown");
     await page.getByRole("button", { name: "应用筛选", exact: true }).click();
     await expect(page.getByRole("link", { name: "查看证据", exact: true })).toHaveAttribute("href", new RegExp(ids.officialOff));
+
+    const modelValue = (label: string) => page.getByText(label, { exact: true }).locator("..").locator("dd");
+    const locales = [
+      { locale: "zh-CN", requested: "请求模型", reported: "回执实报模型", omitted: "供应商未提供模型", legacy: "历史记录未区分", back: "返回回答列表", conditions: "采样条件" },
+      { locale: "en", requested: "Requested model", reported: "Provider-reported model", omitted: "Provider did not supply a model", legacy: "Legacy receipt did not distinguish", back: "Back to answers", conditions: "Sampling conditions" },
+    ];
+    for (const { locale, requested, reported, omitted, legacy, back, conditions } of locales) {
+      for (const [sample, displayed] of [[v1Sample, v1Sample.requested], [v2Sample, omitted], [legacySample, legacy]] as const) {
+        await page.goto(`/dashboard/monitoring/evidence/${sample.id}`);
+        if (locale === "en" && sample === v1Sample) {
+          await page.getByLabel("界面语言", { exact: true }).selectOption("en");
+          await expect(page).toHaveURL(new RegExp(`/evidence/${sample.id}`));
+        }
+        await expect(page.locator("html")).toHaveAttribute("lang", locale);
+        await expect(modelValue(requested)).toHaveText(sample.requested);
+        await expect(modelValue(reported)).toHaveText(displayed);
+        if (sample === v1Sample) {
+          await page.reload();
+          await expect(modelValue(reported)).toHaveText(displayed);
+          for (const width of [375, 768, 1440]) {
+            await page.setViewportSize({ width, height: 900 });
+            await expectNoOverflow(page);
+            if (width === 375) {
+              const sampling = page.getByRole("heading", { name: conditions, exact: true }).locator("..");
+              await sampling.screenshot({ path: test.info().outputPath(`${locale}-official-models-375.png`) });
+            }
+          }
+          await page.getByRole("link", { name: back, exact: true }).focus();
+          await page.keyboard.press("Enter");
+          await expect(page).toHaveURL(/\/monitoring\/answers\?/);
+        }
+      }
+      await page.goto(`/dashboard/monitoring/evidence/${ids.consumer}`);
+      await expect(page.getByText("隔离范围样本，不得用于真实营销。", { exact: true })).toBeVisible();
+      await expect(modelValue(requested)).toHaveCount(0);
+      await expect(modelValue(reported)).toHaveCount(0);
+    }
   } finally {
-    if (userId) cleanupAccount(userId, email);
+    if (userId) cleanupAccount(userId, email, [channelId]);
   }
 });

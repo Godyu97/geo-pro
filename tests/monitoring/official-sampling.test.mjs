@@ -153,6 +153,7 @@ function scriptedBody(code) {
   });
   if (code === "Q06") return payload(code, { network_trigger: "triggered", citations: [{ url: "https://example.com/Q06", title: "来源" }] });
   if (code === "Q02") return payload(code, { network_trigger: "triggered" }, {
+    model: undefined,
     output: [message(textPart("官方回答 ", []), textPart(code, []))],
   });
   if (code === "Q03") return payload(code, { network_trigger: "triggered" }, {
@@ -314,7 +315,7 @@ test("official receipts retain intact URLs and downgrade incomplete citation set
     url: `https://example.com/${index}/${"a".repeat(1800)}`, title: "公开参考", position: index + 1,
   }));
   const receipt = parseOfficialReceipt(serializeOfficialReceipt({
-    responseId: "resp-many", modelVersion: "fixture-model",
+    responseId: "resp-many", reportedModel: { state: "reported", value: "fixture-model" },
     networkTrigger: "triggered", citationSetState: "complete", citations,
   }));
   assert.equal(receipt.responseId, "resp-many");
@@ -571,7 +572,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(samplesFor("Q06").filter((sample) => sample.disposition === "adopted" && sample.actualMinor === 11).length, 2);
     assert.equal(samplesFor("Q07").every((sample) => sample.disposition === "unknown" && sample.rawText === null), true);
     assert.equal(samplesFor("Q08").every((sample) => sample.disposition === "unknown" && sample.reconciliationRequired === true && sample.costState === "unknown"), true);
-    assert.equal(samplesFor("Q09").every((sample) => sample.disposition === "unknown" && sample.modelVersion === "other-model" && sample.citationSetState === "complete"), true);
+    assert.equal(samplesFor("Q09").every((sample) => sample.disposition === "unknown" && sample.reconciliationRequired
+      && sample.reportedModel.value === "other-model" && sample.citationSetState === "complete"), true);
     assert.equal(samplesFor("Q10").every((sample) => sample.disposition === "unknown" && sample.citationSetState === "partial" && sample.citations.length === 1), true);
     assert.equal(JSON.stringify(seen).includes(apiKey), false);
     assert.equal(again.slotCount, 20);
@@ -581,7 +583,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const withCode = (code) => slots.filter((slot) => slotCode.get(slot.id) === code);
     for (const code of ["Q01", "Q02", "Q03", "Q04", "Q05", "Q06"]) assert.equal(withCode(code).every((slot) => slot.status === "succeeded"), true, code);
     for (const code of ["Q07", "Q08", "Q09", "Q10"]) assert.equal(withCode(code).every((slot) => slot.status === "reconciliation_required"), true, code);
-    const attempts = await queryWithParameters(db, "SELECT slot_id AS \"slotId\", transport, synthetic, disposition, actual_minor AS \"actualMinor\", cost_state AS \"costState\", raw_text AS \"rawText\", receipt FROM monitoring_attempt WHERE run_id = ? AND kind = 'sampling'", [accepted.id]);
+    const attempts = await queryWithParameters(db, "SELECT id, slot_id AS \"slotId\", transport, synthetic, disposition, actual_minor AS \"actualMinor\", cost_state AS \"costState\", raw_text AS \"rawText\", receipt FROM monitoring_attempt WHERE run_id = ? AND kind = 'sampling'", [accepted.id]);
     assert.equal(attempts.every((row) => row.transport === "official_api" && Number(row.synthetic) === 0), true);
     assert.equal(attempts.filter((row) => slotCode.get(row.slotId) === "Q01").every((row) => Number(row.actualMinor) === 11 && row.costState === "known"), true);
     assert.equal(attempts.filter((row) => row.disposition === "adopted")
@@ -594,15 +596,20 @@ for (const kind of ["sqlite", "postgresql"]) {
       return { code: slotCode.get(attempt.slotId), receipt };
     });
     assert.deepEqual(receipts.filter(({ code }) => code === "Q01").map(({ receipt }) => receipt), Array(2).fill({
-      responseId: "resp-Q01", modelVersion: "fixture-model", networkTrigger: "triggered", citationSetState: "complete",
+      responseId: "resp-Q01", reportedModel: { state: "reported", value: "fixture-model" }, networkTrigger: "triggered", citationSetState: "complete",
       citations: [{ url: "https://docs.example/guide#spec", title: "来源", position: 1 }],
     }));
-    const ingested = await ingestAdoptedObservation(db, owner, {
-      action: "ingest-adopted", brandId: brand, slotId: withCode("Q01")[0].id,
+    const cache = memoryCache();
+    const ingest = (slotId) => ingestAdoptedObservation(db, owner, {
+      action: "ingest-adopted", brandId: brand, slotId,
       operationId: randomUUID(), brandName: fields.name, aliases: [], officialWebsite: null,
-    }, clock, memoryCache());
+    }, clock, cache);
+    const ingested = await ingest(withCode("Q01")[0].id);
     assert.equal(ingested.error, undefined, ingested.error);
     const evidence = await readObservation(db, owner, ingested.observation.id);
+    assert.deepEqual(evidence.officialModels, {
+      requestedModel: "fixture-model", reportedModel: { state: "reported", value: "fixture-model" },
+    });
     assert.equal(evidence.observation.citationSetState, "complete");
     assert.deepEqual(evidence.citations.map(({ rawUrl, normalizedUrl, citationOrigin }) => ({ rawUrl, normalizedUrl, citationOrigin })), [{
       rawUrl: "https://docs.example/guide#spec", normalizedUrl: "https://docs.example/guide", citationOrigin: "provider_native",
@@ -611,8 +618,15 @@ for (const kind of ["sqlite", "postgresql"]) {
       const saved = receipts.filter((entry) => entry.code === code).map((entry) => entry.receipt);
       assert.deepEqual(saved.map((receipt) => [receipt.citationSetState, receipt.citations.length]), [[state, 0], [state, 0]], code);
     }
+    const omitted = await ingest(withCode("Q02")[0].id);
+    assert.equal(omitted.error, undefined, omitted.error);
+    const omittedEvidence = await readObservation(db, owner, omitted.observation.id);
+    assert.deepEqual(omittedEvidence.officialModels, {
+      requestedModel: "fixture-model", reportedModel: { state: "not_provided" },
+    });
+    assert.equal(omittedEvidence.capture.actualMinor, 11);
     assert.deepEqual(receipts.filter(({ code }) => code === "Q08").map(({ receipt }) => receipt), Array(2).fill({
-      responseId: null, modelVersion: null, networkTrigger: "unknown", citationSetState: "missing", citations: [],
+      responseId: null, reportedModel: { state: "unavailable" }, networkTrigger: "unknown", citationSetState: "missing", citations: [],
     }));
     const networks = await queryWithParameters(db, "SELECT actual_network AS \"actualNetwork\", qualifies_required_search AS \"qualifies\" FROM sampling_answer_network WHERE brand_id = ?", [brand]);
     assert.equal(networks.filter((row) => row.actualNetwork === "unknown").length, 6);
@@ -623,6 +637,30 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(reserved.length, 8);
     assert.equal(server.requests.length, 22);
     assert.equal(server.requests.length, attempts.length);
+
+    for (const slot of withCode("Q09")) {
+      const attempt = attempts.find((row) => row.slotId === slot.id);
+      assert.equal(slot.adoptedAttemptId, null);
+      assert.equal(attempt.disposition, "unknown");
+      assert.equal(attempt.costState, "unknown");
+      assert.equal(attempt.actualMinor, null);
+      assert.deepEqual(parseOfficialReceipt(attempt.receipt).reportedModel, { state: "reported", value: "other-model" });
+      assert.equal((await ingest(slot.id)).error, "NOT_FOUND");
+      const [count] = await queryWithParameters(db, "SELECT COUNT(*) AS count FROM answer_observation WHERE slot_id = ?", [slot.id]);
+      assert.equal(Number(count.count), 0);
+    }
+    const mismatchSlot = withCode("Q09")[0];
+    const mismatchAttempt = attempts.find((row) => row.slotId === mismatchSlot.id);
+    const settled = await reconcileMonitoringCost(db, owner, accepted.id, mismatchAttempt.id, 11, clock);
+    assert.equal(settled.slots.find((slot) => slot.id === mismatchSlot.id).adoptedAttemptId, mismatchAttempt.id);
+    const reconciled = await ingest(mismatchSlot.id);
+    assert.equal(reconciled.error, undefined, reconciled.error);
+    const reconciledEvidence = await readObservation(db, owner, reconciled.observation.id);
+    assert.deepEqual(reconciledEvidence.officialModels, {
+      requestedModel: "fixture-model", reportedModel: { state: "reported", value: "other-model" },
+    });
+    assert.deepEqual(reconciledEvidence.capture, { costState: "known", actualMinor: 11, currency: "CNY" });
+    assert.equal(server.requests.length, 22);
   });
 
   test(`${kind}: official execution claims before the call and recovers unknown cost`, async (t) => {
