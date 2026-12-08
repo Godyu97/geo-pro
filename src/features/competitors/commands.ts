@@ -317,19 +317,21 @@ function usableFactsOf(rows: readonly { id: string; content: string }[]) {
   });
 }
 
-export function citationHosts(rows: readonly { normalizedUrl: string }[]) {
-  const counts = new Map<string, number>();
+function citationHosts(rows: readonly Pick<CitationSourceRow, "normalizedUrl" | "observationId">[]) {
+  const counts = new Map<string, { urls: Set<string>; observations: Set<string> }>();
   for (const row of rows) {
-    let host = "unknown";
-    try {
-      host = new URL(row.normalizedUrl).hostname;
-    } catch {
-      host = "unknown";
+    const host = URL.parse(row.normalizedUrl)?.hostname;
+    if (!host) continue;
+    let count = counts.get(host);
+    if (!count) {
+      count = { urls: new Set(), observations: new Set() };
+      counts.set(host, count);
     }
-    counts.set(host, (counts.get(host) ?? 0) + 1);
+    count.urls.add(row.normalizedUrl);
+    count.observations.add(row.observationId);
   }
   return [...counts.entries()]
-    .map(([host, pages]) => ({ host, pages }))
+    .map(([host, { urls, observations }]) => ({ host, pages: urls.size, answers: observations.size }))
     .sort((left, right) => (left.host < right.host ? -1 : left.host > right.host ? 1 : 0));
 }
 
@@ -396,8 +398,10 @@ async function readScopedSources(
     new CompetitorDao(db).listCitationSources(scope),
     readAnswerSupport(db, scope, includeAnswers),
   ]);
-  const links = linkSupportSummary(listed.rows.filter((row) => isNativeCitationOrigin(row.citationOrigin)).map(presentCitation));
-  return { listed, supportSummary, linkSupportSummary: links, includeAnswers };
+  const nativeRows = listed.rows.filter((row) => isNativeCitationOrigin(row.citationOrigin));
+  const links = linkSupportSummary(nativeRows.map(presentCitation));
+  const hosts = includeAnswers && !listed.truncated ? citationHosts(nativeRows) : [];
+  return { listed, supportSummary, linkSupportSummary: links, includeAnswers, hosts };
 }
 
 export async function readCitationSources(
@@ -406,12 +410,12 @@ export async function readCitationSources(
   const access = await authorizeCompetitorRead(db, actorId, brandId, new Date().toISOString());
   if ("error" in access) return access;
   const track = requestedTrack ?? await new CompetitorDao(db).defaultTrack(access.ownerId, brandId);
-  const { listed, supportSummary, linkSupportSummary, includeAnswers } = await readScopedSources(db, access, brandId, track, filters);
+  const { listed, supportSummary, linkSupportSummary, includeAnswers, hosts } = await readScopedSources(db, access, brandId, track, filters);
   const allCitations = listed.rows.map(presentCitation);
   return {
     track,
     citations: includeAnswers ? allCitations : [],
-    hosts: includeAnswers ? citationHosts(allCitations) : [],
+    hosts,
     supportSummary,
     linkSupportSummary,
     citationCount: listed.truncated ? 0 : allCitations.length,
@@ -523,7 +527,7 @@ export async function readCompetitorWorkspace(
     isReadOnly ? Promise.resolve([]) : dao.listApprovedFacts(ownerId, brandId),
     evidenceDao.listScopedOfficialChannels({ ownerId, brandId, sourceMode: track }),
   ]);
-  const { listed: sources, supportSummary, linkSupportSummary } = sourceWorkspace;
+  const { listed: sources, supportSummary, linkSupportSummary, hosts } = sourceWorkspace;
   const channelNames = await evidenceDao.overviewCapabilities([...new Set(channelRows.flatMap((row) => row.channelId ? [row.channelId] : []))]);
   const channelOptions = channelRows.flatMap((row) => {
     const value = officialChannelKey(row.channelId, row.channelVersion);
@@ -552,7 +556,7 @@ export async function readCompetitorWorkspace(
     truncated: mentions.truncated,
     observations: isReadOnly ? [] : observations,
     citations: isReadOnly ? [] : allCitations,
-    hosts: isReadOnly ? [] : citationHosts(sources.rows),
+    hosts: isReadOnly ? [] : hosts,
     citationCount: sources.truncated ? 0 : allCitations.length,
     supportSummary,
     linkSupportSummary,

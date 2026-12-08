@@ -269,6 +269,12 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(memberWs.sets.length, 1);
     assert.equal(ownerWs.citations.length, 3);
     assert.equal(memberWs.citations.length, 3);
+    assert.deepEqual(memberWs.hosts, [
+      { host: "third-limited.example.com", pages: 1, answers: 1 },
+      { host: "third-negative.example.com", pages: 1, answers: 1 },
+      { host: "third-positive.example.com", pages: 1, answers: 1 },
+    ]);
+    assert.deepEqual(ownerWs.hosts, memberWs.hosts);
     assert.equal(ownerWs.linkSupportSummary.supportRate, 0.5);
     assert.equal(memberWs.linkSupportSummary.supportRate, 0.5);
     assert.equal(ownerWs.briefs.length, 1);

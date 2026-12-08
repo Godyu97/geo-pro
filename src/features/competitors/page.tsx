@@ -645,12 +645,21 @@ export default async function CompetitorAnalysisPage({
             ) : null}
           </div>
         ) : null}
-        {!isReadOnly && workspace.hosts.length > 0 ? (
-          <ul className="min-w-0 text-sm leading-6 text-muted-foreground">
-            {workspace.hosts.map((host) => (
-              <li key={host.host} className="[overflow-wrap:anywhere]">{t("hosts")}: {host.host} · {host.pages}</li>
-            ))}
-          </ul>
+        {!isReadOnly && !workspace.sourcesTruncated && hasCitations ? (
+          <section aria-labelledby="cited-domains-heading" className={panelClass}>
+            <h3 id="cited-domains-heading" className="text-base font-medium">{t("hosts")}</h3>
+            {workspace.hosts.length === 0 ? (
+              <p className="text-sm leading-6 text-muted-foreground">{t("hostsEmpty")}</p>
+            ) : (
+              <ul className="min-w-0 text-sm leading-6 text-muted-foreground tabular-nums">
+                {workspace.hosts.map(({ host, pages, answers }) => (
+                  <li key={host} className="[overflow-wrap:anywhere]">
+                    {t("hostCounts", { host, pages: formatNumber(locale, pages), answers: formatNumber(locale, answers) })}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         ) : null}
         {!hasCitations && !workspace.sourcesTruncated ? (
           <p className={emptyClass}>{t("sourcesEmpty")}</p>

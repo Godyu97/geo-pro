@@ -8,6 +8,7 @@ import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
 import { inspectCitationSource, readCitationSources, readCompetitorWorkspace } from "../../src/features/competitors/commands.ts";
 import { supportedClaimRecord, linkSupportSummary } from "../../src/features/source-opportunities/rules.ts";
 import { submitManualEvidence } from "../../src/features/evidence/commands.ts";
+import { EvidenceDao } from "../../src/features/evidence/dao.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -59,6 +60,95 @@ test("a claim is stored only when the citation supports the brand", () => {
 });
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: cited domains count distinct saved pages and answers within a complete track scope`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const owner = await account(db);
+    const brand = randomUUID();
+    const brands = new BrandDao(db);
+    await brands.insertBrand(owner, brand, time);
+    await brands.insertVersion(brand, 1, fields, time);
+
+    const host = "alpha.example.com";
+    const url = `https://${host}`;
+    const citation = (rawUrl, citationOrigin) => ({
+      rawUrl, citationOrigin, ownership: "third_party", pageStatus: "reachable",
+    });
+    const native = (path) => citation(url + path, "provider_native");
+    const save = async (label, citations, capturedAt, track = "model_api") => {
+      const result = await submitManualEvidence(db, owner, {
+        action: "submit-manual", brandId: brand, operationId: randomUUID(),
+        questionText: "隔离算例：应查阅哪些页面？", answerText: `隔离回答 ${label}`,
+        region: "CN", language: "zh-CN", requestedNetworkMode: "unknown", entityVersion: 1,
+        citationSetState: "complete", citations, locatorRef: `fixture://domains/${label}`,
+        collectorId: owner, contested: false, brandName: fields.name, aliases: [],
+      }, () => capturedAt);
+      assert.equal(result.error, undefined);
+      if (track === "model_api") {
+        await queryWithParameters(db,
+          "UPDATE answer_observation SET source_mode = 'model_api', capture_method = 'official_api' WHERE id = ?",
+          [result.observation.id]);
+      }
+      return result;
+    };
+    const later = "2026-11-20T11:00:00.000Z";
+    const a = await save("A", [native("/a/"), native("/a?utm_source=example#section")], time);
+    assert.equal(a.citations.length, 1);
+    const b = await save("B", [
+      native("/a"), native("/b"),
+      citation(url + "/a", "search_candidate"),
+      citation(url + "/c", "search_candidate"),
+      citation("https://candidate.example.com/c", "search_candidate"),
+      citation("https://analyst.example.com/d", "analyst_found"),
+      citation("https://pipeline.example.com/e", "custom_pipeline"),
+    ], later);
+    // Simulate a legacy duplicate that already exists in storage.
+    const evidence = new EvidenceDao(db);
+    await evidence.insertCitations([{ ...a.citations[0], id: randomUUID(), rawUrl: url + "/a#legacy" }]);
+    await save("C", [citation(url + "/a", "consumer_visible")], time, "consumer_ui");
+
+    const source = await readCitationSources(db, owner, brand, "model_api");
+    const workspace = await readCompetitorWorkspace(db, owner, brand, undefined, "model_api");
+    const expected = [{ host, pages: 2, answers: 2 }];
+    assert.equal(source.truncated, false);
+    assert.deepEqual(source.hosts, expected);
+    assert.deepEqual(workspace.hosts, expected);
+    assert.equal(source.citationCount, 9);
+    assert.deepEqual(source.citations.filter((row) => row.citationOrigin === "search_candidate")
+      .map((row) => row.rawUrl).sort(), [
+      url + "/a", url + "/c", "https://candidate.example.com/c",
+    ].sort());
+    assert.ok(workspace.citations.some((row) => row.citationOrigin === "analyst_found"));
+    assert.equal(workspace.linkSupportSummary.unknownCount, 4);
+    assert.equal(workspace.linkSupportSummary.supportRate, null);
+
+    const filtered = await readCitationSources(db, owner, brand, "model_api", { from: later });
+    assert.deepEqual(filtered.hosts, [{ host, pages: 2, answers: 1 }]);
+    const consumer = await readCompetitorWorkspace(db, owner, brand, undefined, "consumer_ui");
+    assert.deepEqual(consumer.hosts, [{ host, pages: 1, answers: 1 }]);
+
+    const extra = Array.from({ length: 192 }, (_, index) => ({
+      ...b.citations[0], id: randomUUID(), ...citation(`${url}/extra-${index}`, "search_candidate"),
+      normalizedUrl: `${url}/extra-${index}`,
+    }));
+    await evidence.insertCitations(extra.slice(1));
+    const atLimit = await readCitationSources(db, owner, brand, "model_api");
+    assert.equal(atLimit.truncated, false);
+    assert.equal(atLimit.citationCount, 200);
+    assert.deepEqual(atLimit.hosts, expected);
+    await evidence.insertCitations(extra.slice(0, 1));
+    const overLimit = await readCitationSources(db, owner, brand, "model_api");
+    const truncated = await readCompetitorWorkspace(db, owner, brand, undefined, "model_api");
+    assert.equal(overLimit.truncated, true);
+    assert.equal(truncated.sourcesTruncated, true);
+    assert.deepEqual(overLimit.hosts, []);
+    assert.deepEqual(truncated.hosts, []);
+    assert.deepEqual(truncated.citations, []);
+    assert.deepEqual((await readCitationSources(db, owner, brand, "consumer_ui")).hosts,
+      [{ host, pages: 1, answers: 1 }]);
+  });
+
   test(`${kind}: an unreadable citation stays visible with unknown support`, async (t) => {
     const fixture = await testDatabase(kind, { migrateNow: false });
     t.after(() => fixture.cleanup());
@@ -115,7 +205,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const before = await readCitationSources(db, owner, brand);
     assert.equal(before.citations.length, 2);
     assert.equal(before.citations.every((item) => item.support === "unknown"), true);
-    assert.equal(before.hosts.find((item) => item.host === "alpha.example.com")?.pages, 1);
+    assert.deepEqual(before.hosts, [{ host: "alpha.example.com", pages: 1, answers: 1 }]);
 
     const limited = await inspectCitationSource(db, owner, {
       brandId: brand,
