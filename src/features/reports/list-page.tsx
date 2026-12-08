@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
+import { formatDateTime } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { authorizeBrandActor, workspaceBrandViewer } from "@/features/team-access/brand-scope";
@@ -20,7 +21,7 @@ import { canReadOriginalAnswer } from "@/features/evidence/commands";
 import { generateSavedSnapshotAction, reviseSavedSnapshotAction, saveReportDecisionAction } from "./actions";
 import { businessFeedbackLines } from "./business-feedback";
 import { presentSnapshotCost } from "./cost-copy";
-import { listBrandDecisions, listReports, readSnapshotSamples, snapshotViews, type ReportDecisionView, type SnapshotCostView, type SnapshotExclusion, type SnapshotSourceView, type SnapshotView } from "./commands";
+import { listBrandDecisions, listReports, readFocusedSnapshot, readSnapshotSamples, snapshotViews, type ReportDecisionView, type SnapshotCostView, type SnapshotExclusion, type SnapshotSourceView, type SnapshotView } from "./commands";
 import { reportDecisionActions, type ReportDecisionAction } from "./contracts";
 import { conclusionSentence, executionSentence, visitSentences } from "./reading";
 import { ComparisonSummaryDetail, SnapshotLimitationsBlock, SnapshotScopeMeta } from "./comparison-summary-section";
@@ -388,7 +389,7 @@ function ReportCanvas({
 export default async function ReportsListPage({
   searchParams,
 }: {
-  searchParams: Promise<{ brandId?: string; publicationId?: string; snapshotId?: string; error?: string; notice?: string;
+  searchParams: Promise<{ brandId?: string | string[]; publicationId?: string; snapshotId?: string | string[]; error?: string; notice?: string;
     metric?: string; question?: string; window?: string }>;
 }) {
   const session = await requireSession();
@@ -441,10 +442,142 @@ export default async function ReportsListPage({
     );
   }
   const requestedBrand = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
-  const scope = await workspaceBrandViewer(connection, session.user.id, requestedBrand);
   const reportsHref = requestedBrand
     ? `/dashboard/reports?brandId=${encodeURIComponent(requestedBrand)}`
     : "/dashboard/reports";
+
+  if (params.snapshotId !== undefined) {
+    const focused = await readFocusedSnapshot(connection, session.user.id, {
+      brandId: params.brandId, snapshotId: params.snapshotId,
+    }).catch(() => {
+      console.error("reports-focused-read-failed");
+      return { error: "SERVICE_UNAVAILABLE" as const };
+    });
+    const backToReports = (
+      <Button asChild variant="outline" className={actionClass}>
+        <Link href={reportsHref} prefetch={false}>{t("backAllReports")}</Link>
+      </Button>
+    );
+    if ("error" in focused) {
+      const code = focused.error;
+      const retryHref = typeof params.snapshotId === "string"
+        ? `${reportsHref}${requestedBrand ? "&" : "?"}snapshotId=${encodeURIComponent(params.snapshotId)}`
+        : reportsHref;
+      return (
+        <ReportCanvas
+          title={t("summaryTitle")}
+          summary={<p role="alert" className="max-w-2xl break-words text-sm leading-7">{code === "SERVICE_UNAVAILABLE" ? t("reportsUnavailable") : t(code)}</p>}
+          primary={(
+            <div className="flex flex-wrap gap-2 print:hidden">
+              {backToReports}
+              {code === "SERVICE_UNAVAILABLE" ? (
+                <Button asChild className={actionClass}><a href={retryHref}>{t("reload")}</a></Button>
+              ) : null}
+            </div>
+          )}
+          relatedLabel={t("relatedEntries")}
+          related={[]}
+        />
+      );
+    }
+    const { scope, snapshot: requestedSnapshot, view: focusedView, decisions } = focused;
+    const { brandId } = scope;
+    const [canBrandDownload, isAdmin] = await Promise.all([
+      authorizeBrandActor(connection, session.user.id, brandId, "download").then(Boolean),
+      authorizePlatformAdmin(connection, session.user.id).then(Boolean),
+    ]);
+    const canDownload = canBrandDownload || isAdmin;
+    const focusedSummary = focusedView?.summary;
+    const createdAt = new Date(requestedSnapshot.createdAt);
+    const createdAtLabel = Number.isNaN(createdAt.getTime())
+      ? requestedSnapshot.createdAt
+      : `${formatDateTime(locale, createdAt, "UTC")} UTC`;
+    return (
+      <ReportCanvas
+        title={t("summaryTitle")}
+        summary={(
+          <div className="max-w-2xl space-y-2">
+            <p className="break-words text-sm leading-7 text-muted-foreground print:text-neutral-700">
+              {t("summaryImmutableNotice")}
+            </p>
+            <p className="break-words text-sm leading-6 text-muted-foreground">
+              {t("snapshotLine", {
+                grade: requestedSnapshot.grade,
+                intent: requestedSnapshot.intent,
+                loop: requestedSnapshot.loopCompleted ? t("loopYes") : t("loopNo"),
+              })}
+              {" · "}
+              {t("snapshotStatus", { status: requestedSnapshot.status })}
+            </p>
+          </div>
+        )}
+        primary={(
+          <div className="flex flex-wrap gap-2 print:hidden">
+            {backToReports}
+            <PrintButton label={t("printSummary")} />
+            {canDownload ? (
+              <>
+                <Button asChild className={actionClass}>
+                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=summary-md`}>{t("exportSummaryMd")}</a>
+                </Button>
+                <Button asChild variant="outline" className={actionClass}>
+                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=summary-html`}>{t("exportSummaryHtml")}</a>
+                </Button>
+                <Button asChild variant="outline" className={actionClass}>
+                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=json`}>{t("downloadJson")}</a>
+                </Button>
+                <Button asChild variant="outline" className={actionClass}>
+                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=html`}>{t("downloadHtml")}</a>
+                </Button>
+              </>
+            ) : null}
+          </div>
+        )}
+        relatedLabel={t("relatedEntries")}
+        related={relatedLinks(t, brandId, Boolean(requestedBrand))}
+      >
+        <article className="min-w-0 space-y-4 rounded-2xl border bg-card p-5 text-sm print:border-0 print:p-0">
+          <dl className="grid gap-2 text-sm sm:grid-cols-2">
+            {focusedSummary ? (
+              <div className="min-w-0 sm:col-span-2">
+                <dt className="text-muted-foreground print:text-neutral-600">{t("summaryBrand")}</dt>
+                <dd className="[overflow-wrap:anywhere]">{focusedSummary.brandName}</dd>
+              </div>
+            ) : null}
+            <div className="min-w-0">
+              <dt className="text-muted-foreground print:text-neutral-600">{t("summarySnapshotId")}</dt>
+              <dd className="[overflow-wrap:anywhere]">{requestedSnapshot.id}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-muted-foreground print:text-neutral-600">{t("summaryCreatedAt")}</dt>
+              <dd className="tabular-nums [overflow-wrap:anywhere]">
+                <time dateTime={requestedSnapshot.createdAt}>{createdAtLabel}</time>
+              </dd>
+            </div>
+          </dl>
+          <SnapshotSourceNote source={focusedView?.source} t={t} />
+          {focusedSummary ? (
+            <ComparisonSummaryDetail summary={focusedSummary} locale={locale} t={t} />
+          ) : (
+            <SnapshotReading id={requestedSnapshot.id} brandId={brandId} view={focusedView} locale={locale} t={t} />
+          )}
+          {focusedView?.questions && canReadOriginalAnswer(scope.role, scope.isPlatformAdmin) ? (
+            <SnapshotDenominators brandId={brandId} snapshotId={requestedSnapshot.id} metrics={focusedView.questions} t={t} />
+          ) : null}
+          <SnapshotExclusions excluded={focusedView?.excluded ?? []} t={t} />
+          <SnapshotDecision
+            rows={decisions}
+            canSave={false}
+            brandId={brandId}
+            snapshotId={requestedSnapshot.id}
+            t={t}
+          />
+        </article>
+      </ReportCanvas>
+    );
+  }
+
+  const scope = await workspaceBrandViewer(connection, session.user.id, requestedBrand);
   const brandsAction = (
     <Button asChild className={actionClass}>
       <Link href="/dashboard/brands" prefetch={false}>{t("goBrands")}</Link>
@@ -553,83 +686,6 @@ export default async function ReportsListPage({
     : next.kind === "history"
       ? "snapshotTaskHistory"
       : "snapshotTaskEmpty";
-  const requestedSnapshot = typeof params.snapshotId === "string" && params.snapshotId.trim()
-    ? result.snapshots.find((item) => item.id === params.snapshotId?.trim())
-    : undefined;
-
-  if (requestedSnapshot) {
-    const focusedView = views.get(requestedSnapshot.id);
-    const focusedSource = focusedView?.source ?? result.sources[requestedSnapshot.id];
-    const focusedSummary = focusedView?.summary;
-    return (
-      <ReportCanvas
-        title={t("summaryTitle")}
-        summary={(
-          <div className="max-w-2xl space-y-2">
-            <p className="break-words text-sm leading-7 text-muted-foreground print:text-neutral-700">
-              {t("summaryImmutableNotice")}
-            </p>
-            <p className="break-words text-sm leading-6 text-muted-foreground">
-              {t("snapshotLine", {
-                grade: requestedSnapshot.grade,
-                intent: requestedSnapshot.intent,
-                loop: requestedSnapshot.loopCompleted ? t("loopYes") : t("loopNo"),
-              })}
-              {" · "}
-              {t("snapshotStatus", { status: requestedSnapshot.status })}
-            </p>
-          </div>
-        )}
-        primary={(
-          <div className="flex flex-wrap gap-2 print:hidden">
-            <Button asChild variant="outline" className={actionClass}>
-              <Link href={reportsHref} prefetch={false}>{t("backAllReports")}</Link>
-            </Button>
-            <PrintButton label={t("printSummary")} />
-            {canDownload ? (
-              <>
-                <Button asChild className={actionClass}>
-                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=summary-md`}>{t("exportSummaryMd")}</a>
-                </Button>
-                <Button asChild variant="outline" className={actionClass}>
-                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=summary-html`}>{t("exportSummaryHtml")}</a>
-                </Button>
-                <Button asChild variant="outline" className={actionClass}>
-                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=json`}>{t("downloadJson")}</a>
-                </Button>
-                <Button asChild variant="outline" className={actionClass}>
-                  <a href={`/api/reports/snapshots/${requestedSnapshot.id}?format=html`}>{t("downloadHtml")}</a>
-                </Button>
-              </>
-            ) : null}
-          </div>
-        )}
-        relatedLabel={t("relatedEntries")}
-        related={relatedLinks(t, brandId, Boolean(requestedBrand))}
-      >
-        <article className="min-w-0 space-y-4 rounded-2xl border bg-card p-5 text-sm print:border-0 print:p-0">
-          <SnapshotSourceNote source={focusedSource} t={t} />
-          {focusedSummary ? (
-            <ComparisonSummaryDetail summary={focusedSummary} locale={locale} t={t} />
-          ) : (
-            <SnapshotReading id={requestedSnapshot.id} brandId={brandId} view={focusedView} locale={locale} t={t} />
-          )}
-          {focusedView?.questions && canReadOriginalAnswer(scope.role, scope.isPlatformAdmin) ? (
-            <SnapshotDenominators brandId={brandId} snapshotId={requestedSnapshot.id} metrics={focusedView.questions} t={t} />
-          ) : null}
-          <SnapshotExclusions excluded={focusedView?.excluded ?? []} t={t} />
-          <SnapshotDecision
-            rows={decisionsBySnapshot.get(requestedSnapshot.id) ?? []}
-            canSave={false}
-            brandId={brandId}
-            snapshotId={requestedSnapshot.id}
-            t={t}
-          />
-        </article>
-      </ReportCanvas>
-    );
-  }
-
   const primary = next.snapshot
     ? (
       <div className="flex flex-wrap gap-2 print:hidden">

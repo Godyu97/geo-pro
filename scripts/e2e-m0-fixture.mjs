@@ -9,7 +9,7 @@ import { ReportDao } from "../src/features/reports/dao.ts";
 import { saveSamplingPlan } from "../src/features/sampling-plans/commands.ts";
 import { driveDueSamplingWindow } from "../src/features/sampling-plans/due-commands.ts";
 import { getConnection, queryWithParameters } from "../src/lib/db/connection.ts";
-import { correctRecommendation, saveComparisonFixture, saveLateObservation, saveLegacySnapshot } from "../tests/reports/saved-observations.mjs";
+import { correctRecommendation, saveComparisonFixture, saveLateObservation, saveLegacySnapshot, saveSnapshotHistory } from "../tests/reports/saved-observations.mjs";
 
 const [command, payloadText] = process.argv.slice(2);
 const payload = JSON.parse(payloadText ?? "{}");
@@ -122,6 +122,9 @@ try {
     process.stdout.write(JSON.stringify({ linked: true }));
   } else if (command === "report-observations") {
     const result = await saveComparisonFixture(db, payload.userId, payload.brandId);
+    process.stdout.write(JSON.stringify(result));
+  } else if (command === "report-snapshot-history") {
+    const result = await saveSnapshotHistory(db, payload.userId, payload.brandId, payload.brandName);
     process.stdout.write(JSON.stringify(result));
   } else if (command === "correct-observation") {
     await correctRecommendation(db, payload.observationId);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolveSnapshotSamples, snapshotQuestionCounts } from "../../src/features/reports/snapshot-samples.ts";
 import { readSnapshotBusiness } from "../../src/features/reports/business-feedback.ts";
+import { readFocusedSnapshot } from "../../src/features/reports/commands.ts";
 import {
   conclusionSentence,
   executionSentence,
@@ -98,6 +99,20 @@ function section(html, id) {
   const end = html.indexOf("</section>", start);
   return html.slice(start, end);
 }
+
+test("focused snapshot selection rejects malformed or repeated parameters without querying", async () => {
+  const db = { kind: "sqlite", query: () => assert.fail("Invalid selection must not query") };
+  const id = "05ba3058-abc1-4d4f-bf76-88a24c744e71";
+  for (const selection of [
+    { snapshotId: "" },
+    { snapshotId: "old-report" },
+    { snapshotId: [id, id] },
+    { brandId: "", snapshotId: id },
+    { brandId: [id, id], snapshotId: id },
+  ]) {
+    assert.deepEqual(await readFocusedSnapshot(db, "actor", selection), { error: "INVALID_INPUT" });
+  }
+});
 
 test("saved conclusions stay on their own metrics and the four layers stay apart", () => {
   const document = documentFor("zh-CN");

@@ -1,7 +1,9 @@
+import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { EvidenceDao } from "../../src/features/evidence/dao.ts";
 import { MonitoringDao } from "../../src/features/monitoring/dao.ts";
 import { PromptDao } from "../../src/features/prompts/dao.ts";
+import { generateReport, requestRetest, saveReportDecision } from "../../src/features/reports/commands.ts";
 import { ReportDao } from "../../src/features/reports/dao.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 
@@ -107,6 +109,35 @@ export async function saveLegacySnapshot(db, ownerId, brandId, retestId, histori
     operationId: randomUUID(), createdAt: "2026-11-17T12:00:00.000Z", htmlObjectId: null, jsonObjectId: null,
   });
   return { id, json, html };
+}
+
+export async function saveSnapshotHistory(db, ownerId, brandId, brandName, options) {
+  const { before, after } = await saveComparisonFixture(db, ownerId, brandId);
+  const snapshots = [];
+  for (let index = 0; index < 21; index += 1) {
+    const clock = () => new Date(Date.UTC(2026, 10, 20, 12, index)).toISOString();
+    const retest = await requestRetest(db, ownerId, {
+      action: "request-retest", brandId, operationId: randomUUID(), kind: "exploratory", intent: "diagnostic",
+      track: "model_api", timezone: "Asia/Shanghai", entityVersion: 1, before, after, locale: "zh-CN",
+    }, clock);
+    assert.ok(retest.retest, retest.error);
+    const saved = await generateReport(db, ownerId, {
+      action: "generate-report", brandId, operationId: randomUUID(), retestId: retest.retest.id,
+      before, after, locale: "zh-CN", brandName,
+    }, clock, options);
+    assert.ok(saved.snapshot, saved.error);
+    snapshots.push(saved.snapshot);
+    if (index === 0) {
+      const decision = await saveReportDecision(db, ownerId, {
+        brandId, snapshotId: saved.snapshot.id, action: "continue_observation",
+      }, clock, options);
+      assert.equal(decision.decisions?.length, 1);
+      await correctRecommendation(db, before.samples[0].observationId);
+    }
+  }
+  const [oldest] = snapshots;
+  const latest = snapshots.at(-1);
+  return { oldest, latest, removedObservationId: before.samples[0].observationId };
 }
 
 export async function correctRecommendation(db, observationId, changes = {}) {

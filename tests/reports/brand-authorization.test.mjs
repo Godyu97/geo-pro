@@ -17,6 +17,7 @@ import {
   generateReport,
   listBrandDecisions,
   listReports,
+  readFocusedSnapshot,
   readSnapshot,
   readSnapshotDecisions,
   requestRetest,
@@ -37,7 +38,7 @@ import { grantBrandMember, revokeBrandGrant } from "../../src/features/team-acce
 import { ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { testDatabase } from "../maintenance/helpers.mjs";
-import { correctRecommendation, saveComparisonFixture } from "./saved-observations.mjs";
+import { correctRecommendation, saveComparisonFixture, saveLegacySnapshot, saveSnapshotHistory } from "./saved-observations.mjs";
 
 const time = "2026-11-20T12:00:00.000Z";
 const clock = () => time;
@@ -212,6 +213,101 @@ async function seedVerifiedPublication(db, ownerId, brandId) {
 }
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: a focused snapshot outside the recent list stays inside its authorized brand`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const storage = memoryStorage();
+    const options = { env: storageEnv, storage, now: new Date(time) };
+    const [owner, member, outsider, otherOwner] = await Promise.all([
+      account(db, "History owner"), account(db, "History member"), account(db, "History outsider"), account(db, "Other brand owner"),
+    ]);
+    const brandName = "Private historical snapshot";
+    const brandId = await createBrand(db, owner, brandName);
+    const otherBrandId = await createBrand(db, otherOwner, "Other authorized brand");
+    assert.ok((await grantBrandMember(db, owner, { userId: member, brandId, role: "member", expiresAt: null }, time)).grant);
+    assert.ok((await grantBrandMember(db, otherOwner, { userId: member, brandId: otherBrandId, role: "member", expiresAt: null }, time)).grant);
+    const { oldest, latest, removedObservationId } = await saveSnapshotHistory(db, owner, brandId, brandName, options);
+
+    const queries = [];
+    const objectReads = [];
+    const reader = {
+      kind: db.kind,
+      query(sql, values) {
+        queries.push({ sql, values });
+        return db.query(sql, values);
+      },
+    };
+    const readOptions = { ...options, storage: {
+      ...storage,
+      getObject(input) {
+        objectReads.push(input.key);
+        return storage.getObject(input);
+      },
+    } };
+    const listStartedAt = performance.now();
+    const recent = await listReports(reader, member, brandId, undefined, readOptions);
+    const listMs = performance.now() - listStartedAt;
+    assert.equal(recent.snapshots.length, 20);
+    assert.equal(recent.snapshots[0].id, latest.id);
+    assert.equal(recent.snapshots.some((row) => row.id === oldest.id), false);
+    assert.equal(recent.retests.some((row) => row.id === oldest.retestId), false);
+    const listReads = { sql: queries.length, json: objectReads.length };
+    assert.equal(listReads.json, 20);
+    queries.length = 0;
+    objectReads.length = 0;
+
+    const selection = { brandId, snapshotId: oldest.id };
+    const focusStartedAt = performance.now();
+    const opened = await readFocusedSnapshot(reader, member, selection, readOptions);
+    const focusMs = performance.now() - focusStartedAt;
+    assert.equal(opened.snapshot.id, oldest.id);
+    assert.equal(opened.snapshot.createdAt, "2026-11-20T12:00:00.000Z");
+    assert.equal(opened.view.summary.brandName, brandName);
+    assert.equal(opened.view.summary.track, "model_api");
+    assert.equal(opened.view.summary.comparisons.find(({ metric }) => metric === "recommendation_rate").before, 0);
+    assert.deepEqual(opened.decisions.map(({ snapshotId, action }) => ({ snapshotId, action })), [
+      { snapshotId: oldest.id, action: "continue_observation" },
+    ]);
+    assert.equal(objectReads.length, 1);
+    assert.match(objectReads[0], /report\.json$/);
+    assert.equal(queries.filter(({ sql }) => /FROM report_snapshot/.test(sql)).length, 1);
+    assert.equal(queries.filter(({ sql }) => /FROM report_retest/.test(sql)).length, 1);
+    assert.equal(queries.filter(({ sql }) => /FROM report_decision/.test(sql)).length, 1);
+    assert.equal(queries.some(({ sql }) => /FROM report_(snapshot|retest|todo).*LIMIT/s.test(sql)), false);
+    t.diagnostic(`recent ${listReads.sql} SQL / ${listReads.json} JSON reads (${listMs.toFixed(1)} ms); focused ${queries.length} SQL / ${objectReads.length} JSON read (${focusMs.toFixed(1)} ms)`);
+    const explain = kind === "sqlite" ? "EXPLAIN QUERY PLAN" : "EXPLAIN (COSTS OFF)";
+    for (const { sql, values } of queries.filter(({ sql }) => /FROM report_(snapshot|retest|decision)\b/.test(sql))) {
+      const plan = await db.query(`${explain} ${sql}`, values);
+      t.diagnostic(plan.map((row) => row.detail ?? row["QUERY PLAN"]).join(" "));
+    }
+
+    objectReads.length = 0;
+    for (const [actor, target] of [
+      [outsider, selection],
+      [member, { ...selection, brandId: otherBrandId }],
+      [member, { ...selection, snapshotId: randomUUID() }],
+    ]) {
+      assert.deepEqual(await readFocusedSnapshot(reader, actor, target, readOptions), { error: "NOT_FOUND" });
+    }
+    assert.deepEqual(objectReads, []);
+
+    const legacy = await saveLegacySnapshot(db, owner, brandId, oldest.retestId);
+    const inline = await readFocusedSnapshot(reader, owner, { snapshotId: legacy.id }, readOptions);
+    assert.equal(inline.view.summary.snapshotId, legacy.id);
+    assert.equal(inline.view.summary.legacyMetric, "recommendation_rate");
+    assert.equal(inline.snapshot.jsonBytes, legacy.json);
+    assert.deepEqual(objectReads, []);
+
+    await queryWithParameters(db, "DELETE FROM answer_observation WHERE id = ?", [removedObservationId]);
+    const reopened = await readFocusedSnapshot(db, member, selection, options);
+    assert.deepEqual(reopened.view.source, { sourceMissing: true, missingObservationCount: 1 });
+    assert.deepEqual(reopened.view.summary.comparisons, opened.view.summary.comparisons);
+    const downloaded = await readSnapshot(db, member, oldest.id, options);
+    assert.equal(createHash("sha256").update(downloaded.json).digest("hex"), oldest.jsonSha256);
+    assert.equal(createHash("sha256").update(downloaded.html).digest("hex"), oldest.htmlSha256);
+  });
+
   test(`${kind}: reports comparisons, reminders, snapshots, revisions, and decisions follow brand grants`, async (t) => {
     const fixture = await testDatabase(kind);
     t.after(() => fixture.cleanup());

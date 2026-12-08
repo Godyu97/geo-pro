@@ -172,6 +172,113 @@ async function expectNoOverflow(page: Page) {
   expect(overflow).toBeNull();
 }
 
+test("a historical snapshot deep link stays focused beyond the latest 20", async ({ page, context, browser }) => {
+  test.setTimeout(180_000);
+  const outsider = await browser.newContext({ baseURL: origin });
+  const accounts: Array<{ userId: string; email: string }> = [];
+  const historyBrand = "合成历史快照品牌";
+  try {
+    const policy = publishedRetentionVersion();
+    async function createBrand(session: BrowserContext, name: string) {
+      const email = `report-snapshot-${randomUUID()}@example.invalid`;
+      const userId = await register(session, email);
+      accounts.push({ userId, email });
+      const saved = await post(session, "/api/brands", {
+        action: "submit", actorId: userId, operationId: randomUUID(), target: null, expectedDraft: null,
+        acceptedPolicyVersion: policy,
+        fields: {
+          name, description: "Isolated snapshot deep link fixture.", website: "https://snapshot-history.example.com",
+          aliases: [], region: "CN", language: "zh-CN", competitors: [], questions: [],
+        },
+      });
+      return { brandId: saved.id as string, userId };
+    }
+    const { brandId, userId } = await createBrand(context, historyBrand);
+    const otherBrand = await createBrand(outsider, "合成其他快照品牌");
+    const { oldest, latest } = reportFixture("report-snapshot-history", { userId, brandId, brandName: historyBrand });
+    const listHref = `/dashboard/reports?brandId=${brandId}`;
+    const focusedHref = `${listHref}&snapshotId=${oldest.id}`;
+    const snapshotFiles = async (id: string) => Promise.all(["json", "html"].map(async (format) => {
+      const response = await context.request.get(`/api/reports/snapshots/${id}?format=${format}`);
+      expect(response.ok()).toBe(true);
+      return response.body();
+    }));
+    const [json, html] = await snapshotFiles(oldest.id);
+    const [latestJson] = await snapshotFiles(latest.id);
+    const frozen = JSON.parse(json.toString()).comparisons.recommendation_rate;
+    expect(frozen.before).toBe(0);
+    expect(JSON.parse(latestJson.toString()).comparisons.recommendation_rate.before).not.toBe(frozen.before);
+    const main = page.getByRole("main");
+    await page.addInitScript(() => {
+      window.print = () => { document.documentElement.dataset.reportPrinted = "yes"; };
+    });
+    for (const locale of ["zh-CN", "en"] as const) {
+      const english = locale === "en";
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      await outsider.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      await page.setViewportSize({ width: 375, height: 800 });
+      await page.goto(focusedHref);
+      const assertFocused = async () => {
+        await expect(main.getByRole("heading", { name: english ? "Retest Comparison Summary" : "复测对比摘要", exact: true })).toBeVisible();
+        await expect(main.getByText(oldest.id, { exact: true })).toBeVisible();
+        const created = main.locator(`time[datetime="${oldest.createdAt}"]`);
+        await expect(created).toBeVisible();
+        await expect(created).toContainText("12:00 UTC");
+        await expect(main.getByText(historyBrand, { exact: true })).toBeVisible();
+        const metric = main.getByRole("row").filter({ has: page.getByRole("rowheader", { name: copy[locale].metrics[1], exact: true }) });
+        await expect(metric.getByRole("cell").nth(2)).toHaveText("0.0%");
+        await expect(metric).toContainText(conclusionLabel(locale, frozen.conclusion));
+        await expect(main.locator("ol li").filter({ hasText: copy[locale].decisionObserve })).toHaveCount(1);
+        await expect(main.locator(`a[href*="${latest.id}"]`)).toHaveCount(0);
+      };
+      await assertFocused();
+      await expectNoOverflow(page);
+      await page.reload();
+      await assertFocused();
+      for (const width of [768, 1440, 375]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expectNoOverflow(page);
+      }
+      const print = main.getByRole("button", { name: english ? "Print comparison summary" : "打印对比摘要", exact: true });
+      await activateFromKeyboard(page, print);
+      await expect(page.locator("html")).toHaveAttribute("data-report-printed", "yes");
+      await page.emulateMedia({ media: "print" });
+      await assertFocused();
+      await expect(print).toBeHidden();
+      await page.emulateMedia({ media: "screen" });
+      await activateFromKeyboard(page, main.getByRole("link", { name: english ? "Back to all reports" : "返回全部报告", exact: true }));
+      await expect(page).toHaveURL(`${origin}${listHref}`);
+      await expect(main.locator('li[id^="report-snapshot-"]')).toHaveCount(20);
+      await expect(main.locator(`#report-snapshot-${oldest.id}`)).toHaveCount(0);
+      await expect(main.locator(`#report-snapshot-${latest.id}`)).toBeVisible();
+
+      for (const snapshotId of [randomUUID(), "invalid", "", `${oldest.id}&snapshotId=${oldest.id}`]) {
+        await page.goto(`${listHref}&snapshotId=${snapshotId}`);
+        await expect(main.getByRole("alert")).toBeVisible();
+        await expect(main.locator('li[id^="report-snapshot-"]')).toHaveCount(0);
+        await expect(main.locator(`a[href*="${latest.id}"]`)).toHaveCount(0);
+      }
+      const stranger = await outsider.newPage();
+      for (const href of [focusedHref, `/dashboard/reports?brandId=${otherBrand.brandId}&snapshotId=${oldest.id}`]) {
+        await stranger.goto(href);
+        const unseen = stranger.getByRole("main");
+        await expect(unseen.getByRole("alert")).toContainText(copy[locale].missing);
+        await expect(unseen).not.toContainText(historyBrand);
+        await expect(unseen).not.toContainText(oldest.id);
+        await expect(unseen).not.toContainText(conclusionLabel(locale, frozen.conclusion));
+        await expect(unseen.locator("article")).toHaveCount(0);
+      }
+      await stranger.close();
+    }
+    const bytes = await snapshotFiles(oldest.id);
+    expect(bytes.map((body) => createHash("sha256").update(body).digest("hex"))).toEqual([oldest.jsonSha256, oldest.htmlSha256]);
+    expect(bytes).toEqual([json, html]);
+  } finally {
+    await outsider.close();
+    for (const account of accounts) reportFixture("cleanup", account);
+  }
+});
+
 test("report snapshots keep the current download readable and recoverable", async ({ page, context, browser }) => {
   test.setTimeout(300_000);
   page.setDefaultTimeout(20_000);

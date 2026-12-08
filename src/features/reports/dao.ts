@@ -107,6 +107,8 @@ const snapshotColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", retes
 const decisionColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", snapshot_id AS "snapshotId",
   action, decided_by AS "decidedBy", decided_at AS "decidedAt", created_at AS "createdAt"`;
 const decisionLookupChunk = 100;
+const retestTrackRow = retestRow.pick({ id: true, track: true });
+const retestLookupChunk = 100;
 
 export class ReportDao {
   private readonly db: QueryConnection;
@@ -263,6 +265,19 @@ export class ReportDao {
       [ownerId, brandId, limit],
     );
     return z.array(retestRow).parse(rows);
+  }
+
+  async listRetestTracks(ownerId: string, retestIds: readonly string[]) {
+    const tracks: z.infer<typeof retestTrackRow>[] = [];
+    for (let offset = 0; offset < retestIds.length; offset += retestLookupChunk) {
+      const ids = retestIds.slice(offset, offset + retestLookupChunk);
+      const rows = await this.query(
+        `SELECT id, track FROM report_retest WHERE owner_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
+        [ownerId, ...ids],
+      );
+      tracks.push(...z.array(retestTrackRow).parse(rows));
+    }
+    return tracks;
   }
 
   async insertDecision(row: ReportDecisionRow) {

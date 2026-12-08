@@ -7,10 +7,11 @@ import { createObjectStorage } from "../../lib/storage/index.ts";
 import { LeadFeedbackDao } from "../business-feedback/feedback-dao.ts";
 import { LeadQualityDao } from "../business-feedback/quality-dao.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { ContentDao } from "../content/dao.ts";
 import { CrawlerObservationDao } from "../data-connections/crawler-dao.ts";
 import { canReadOriginalAnswer } from "../evidence/commands.ts";
-import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, workspaceBrandViewer, type BrandReadScope, type BrandScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { saveStoredObject, type ObjectStorageClient } from "../stored-objects/commands.ts";
 import { MAX_STORED_OBJECT_BYTES } from "../stored-objects/contracts.ts";
@@ -1011,7 +1012,7 @@ export async function snapshotViews(
   const retestIds = [...new Set(snapshots.map((snapshot) => snapshot.retestId))];
   const [labels, retests] = await Promise.all([
     brandIds.length ? new TeamAccessDao(db).brandLabels(brandIds) : Promise.resolve([]),
-    retestIds.length ? new ReportDao(db).listRetests(ownerId, snapshots[0]?.brandId ?? "", Math.max(snapshots.length, 20)) : Promise.resolve([]),
+    new ReportDao(db).listRetestTracks(ownerId, retestIds),
   ]);
   const brandNameMap = new Map(labels.map((row) => [row.brandId, row.name]));
   const trackMap = new Map(retests.map((row) => [row.id, row.track]));
@@ -1064,6 +1065,37 @@ function presentDecision(row: ReportDecisionRow): ReportDecisionView {
     decidedBy: row.decidedBy,
     decidedAt: row.decidedAt,
   };
+}
+
+const snapshotViewSelection = z.object({
+  brandId: z.string().trim().pipe(brandIdSchema).optional(),
+  snapshotId: z.string().trim().pipe(z.uuid()),
+});
+
+export async function readFocusedSnapshot(
+  db: QueryConnection,
+  actorId: string,
+  input: { brandId?: unknown; snapshotId: unknown },
+  options: SnapshotStorageOptions = {},
+): Promise<{ error: "INVALID_INPUT" | "NOT_FOUND" } | {
+  scope: BrandReadScope;
+  snapshot: ReportSnapshotRow;
+  view: SnapshotView | undefined;
+  decisions: ReportDecisionView[];
+}> {
+  const selection = snapshotViewSelection.safeParse(input);
+  if (!selection.success) return { error: "INVALID_INPUT" };
+  const scope = await workspaceBrandViewer(db, actorId, selection.data.brandId);
+  if (!scope || !await requireOwnedBrand(db, scope.ownerId, scope.brandId)) return { error: "NOT_FOUND" };
+
+  const dao = new ReportDao(db);
+  const snapshot = await dao.findSnapshot(scope.ownerId, selection.data.snapshotId, scope.brandId);
+  if (!snapshot) return { error: "NOT_FOUND" };
+  const [views, decisions] = await Promise.all([
+    snapshotViews(db, scope.ownerId, [snapshot], options),
+    dao.listDecisions(scope.ownerId, scope.brandId, [snapshot.id]),
+  ]);
+  return { scope, snapshot, view: views.get(snapshot.id), decisions: decisions.map(presentDecision) };
 }
 
 function hasSavedComparison(json: string): boolean {
