@@ -8,6 +8,7 @@ import { updateQuota } from "../src/features/quotas/commands.ts";
 import { ReportDao } from "../src/features/reports/dao.ts";
 import { saveSamplingPlan } from "../src/features/sampling-plans/commands.ts";
 import { driveDueSamplingWindow } from "../src/features/sampling-plans/due-commands.ts";
+import { grantBrandMember } from "../src/features/team-access/commands.ts";
 import { getConnection, queryWithParameters } from "../src/lib/db/connection.ts";
 import { correctRecommendation, saveComparisonFixture, saveLateObservation, saveLegacySnapshot, saveSnapshotHistory } from "../tests/reports/saved-observations.mjs";
 
@@ -374,6 +375,20 @@ try {
       evidenceJson: JSON.stringify({ reason: "manual_claim_mismatch", matches: [] }),
     });
     process.stdout.write(JSON.stringify(ids));
+  } else if (command === "competitor-citation-access") {
+    const { ownerId, readerId, brandId, observationId, citationId } = payload;
+    const [fixture] = await queryWithParameters(db,
+      `SELECT c.id FROM answer_citation c JOIN answer_observation o ON o.id = c.observation_id
+       JOIN "user" u ON u.id = o.owner_id
+       WHERE c.id = ? AND o.id = ? AND o.brand_id = ? AND o.owner_id = ?
+         AND o.locator_ref = 'fixture://competitors/second' AND u.email LIKE 'competitor-owner-%@example.invalid'`,
+      [citationId, observationId, brandId, ownerId]);
+    if (!fixture) throw new Error("Expected the isolated competitor citation");
+    const grant = await grantBrandMember(db, ownerId, {
+      userId: readerId, brandId, role: "read_only", expiresAt: null,
+    }, "2026-11-20T10:00:00.000Z");
+    if (grant.error) throw new Error(`Could not grant fixture read access: ${grant.error}`);
+    await queryWithParameters(db, "DELETE FROM answer_citation WHERE id = ? AND observation_id = ?", [citationId, observationId]);
   } else if (command === "cleanup") {
     for (const channelId of payload.channelIds ?? []) {
       await queryWithParameters(db, `DELETE FROM sampling_answer_network WHERE channel_id = ?`, [channelId]);

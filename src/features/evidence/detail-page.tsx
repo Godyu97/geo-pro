@@ -4,10 +4,12 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { formatDateTime, formatNumber } from "@/lib/i18n/format";
+import { competitorSourcesPath, sourceCitationReturn } from "../competitors/citation-navigation";
 import { formatMinorUnits } from "../monitoring/format";
 import { publicationCitationReturn, publicationCitationsPath } from "../content/publication-citation-scope";
 import { canReturnToPublicationCitations } from "../content/publication-citations";
 import { Button } from "@/components/ui/button";
+import { WorkspaceFragmentFocus } from "@/components/layout/workspace-fragment-focus";
 import { listActionDrafts } from "../optimization/action-drafts";
 import { generateOptimizationAction } from "../optimization/actions";
 import { ActionDraftPanel } from "../optimization/draft-panel";
@@ -25,6 +27,7 @@ import { ReviseAnalysisForm } from "./revise-form";
 
 const panelClass = "min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-5";
 const returnActionClass = "h-auto min-h-10 max-w-full px-3 py-2 text-left whitespace-normal";
+const citationFocusClass = "scroll-mt-20 focus:outline-2 focus:outline-ring";
 
 export async function generateMetadata() {
   const t = await getTranslator("evidence");
@@ -65,6 +68,14 @@ export default async function EvidenceDetailPage({
   ]);
   const publicationHref = citationReturn && returnAllowed
     ? `${publicationCitationsPath(citationReturn.publicationId, citationReturn.scope)}#answer-${observation.id}`
+    : null;
+  const sourceReturn = sourceCitationReturn(query);
+  const targetCitation = sourceReturn && citations.find((item) => item.id === sourceReturn.targetId);
+  const sourcesFragment = targetCitation ? `source-${targetCitation.id}` : "citation-sources";
+  const sourcesHref = sourceReturn
+    ? `${competitorSourcesPath({ brandId: observation.brandId, track: observation.sourceMode }, {
+      ...sourceReturn.page, citationId: targetCitation ? sourceReturn.page.citationId : undefined,
+    })}#${sourcesFragment}`
     : null;
   const canWrite = Boolean(writeScope);
   const label = (value: "true" | "false" | "unknown") => t(value);
@@ -108,18 +119,26 @@ export default async function EvidenceDetailPage({
         <h1 className="wrap-anywhere text-2xl font-semibold tracking-tight">{t("title")}</h1>
         <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("description")}</p>
         <nav aria-label={overview("relatedEntries")} className="flex flex-wrap gap-2">
+          {sourcesHref ? (
+            <Button asChild className={returnActionClass}>
+              <a href={sourcesHref}>{getMessages(locale).competitorAnalysis.backToCitations}</a>
+            </Button>
+          ) : null}
           {publicationHref ? (
             <Button asChild className={returnActionClass}>
               <Link href={publicationHref} prefetch={false}>{getMessages(locale).publicationCitations.backToMatches}</Link>
             </Button>
           ) : null}
-          <Button asChild variant={publicationHref ? "outline" : "default"} className={returnActionClass}>
+          <Button asChild variant={sourcesHref || publicationHref ? "outline" : "default"} className={returnActionClass}>
             <Link href={answersHref} prefetch={false}>{overview("backAnswers")}</Link>
           </Button>
           <Button asChild variant="outline" className={returnActionClass}>
             <Link href={overviewHref} prefetch={false}>{overview("backOverview")}</Link>
           </Button>
         </nav>
+        {sourceReturn && !targetCitation ? (
+          <p role="status" className="text-sm text-muted-foreground">{t("sourceCitationMissing")}</p>
+        ) : null}
       </header>
       <div className={panelClass}>
         <section className="space-y-2">
@@ -238,7 +257,8 @@ export default async function EvidenceDetailPage({
         {citations.some((item) => isNativeCitationOrigin(item.citationOrigin)) ? (
           <ul className="space-y-2 text-sm">
             {citations.filter((item) => isNativeCitationOrigin(item.citationOrigin)).map((item) => (
-              <li key={item.id} className="wrap-anywhere space-y-2 rounded-lg border p-3">
+              <li key={item.id} id={`citation-${item.id}`} tabIndex={-1}
+                className={`wrap-anywhere space-y-2 rounded-lg border p-3 ${citationFocusClass}`}>
                 <p>{t(item.citationOrigin)}</p>
                 <p>{t("citationNormalized")}: {item.normalizedUrl}</p>
                 <p>{t("citationRaw")}: {item.rawUrl}</p>
@@ -264,7 +284,8 @@ export default async function EvidenceDetailPage({
             <h3 className="text-sm font-medium">{t("referenceLinks")}</h3>
             <ul className="space-y-2 text-sm">
               {citations.filter((item) => isReferenceLinkOrigin(item.citationOrigin)).map((item) => (
-                <li key={item.id} className="wrap-anywhere rounded-lg border p-3">
+                <li key={item.id} id={`citation-${item.id}`} tabIndex={-1}
+                  className={`wrap-anywhere rounded-lg border p-3 ${citationFocusClass}`}>
                   <p>{t(item.citationOrigin)}</p>
                   <p>{t("citationNormalized")}: {item.normalizedUrl}</p>
                   <p>{t("citationRaw")}: {item.rawUrl}</p>
@@ -277,7 +298,8 @@ export default async function EvidenceDetailPage({
         {citations.some((item) => !isNativeCitationOrigin(item.citationOrigin) && !isReferenceLinkOrigin(item.citationOrigin)) && (
           <ul className="space-y-2 text-sm">
             {citations.filter((item) => !isNativeCitationOrigin(item.citationOrigin) && !isReferenceLinkOrigin(item.citationOrigin)).map((item) => (
-              <li key={item.id} className="wrap-anywhere rounded-lg border p-3">
+                <li key={item.id} id={`citation-${item.id}`} tabIndex={-1}
+                  className={`wrap-anywhere rounded-lg border p-3 ${citationFocusClass}`}>
                 <p>{t(item.citationOrigin)}</p>
                 <p>{t("citationNormalized")}: {item.normalizedUrl}</p>
                 <p>{t("citationRaw")}: {item.rawUrl}</p>
@@ -287,6 +309,7 @@ export default async function EvidenceDetailPage({
           </ul>
         )}
       </section>
+      {targetCitation ? <WorkspaceFragmentFocus prefix="citation-" /> : null}
       {canWrite && canAppendReferenceLink(observation.evidenceState) && (
         <ReferenceLinkForm
           brandId={observation.brandId}

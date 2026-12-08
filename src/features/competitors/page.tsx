@@ -5,9 +5,11 @@ import { getConnection } from "@/lib/db/connection";
 import { formatNumber, formatPercent } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
+import { WorkspaceFragmentFocus } from "@/components/layout/workspace-fragment-focus";
 import { Button } from "@/components/ui/button";
 import { BrandDao } from "../brands/dao";
 import { answerListPath, clusterLabel } from "../evidence/answer-list";
+import { canReadOriginalAnswer } from "../evidence/commands";
 import { sourceModes } from "../evidence/contracts";
 import { overviewScopePath } from "../evidence/overview-contracts";
 import { channelVersionLabel } from "../evidence/scope-form";
@@ -21,6 +23,7 @@ import {
   recordMentionsAction,
   saveCompetitorSetAction,
 } from "./actions";
+import { competitorSourcesPath, competitorVersionSchema, sourceCitationAnswerPath } from "./citation-navigation";
 import { readCompetitorWorkspace } from "./commands";
 import { citationSelectionSchema, supportScopeFromFields, type CitationSelection } from "./contracts";
 import { AnswerSupportPanel, SupportScopeFields } from "./support-panel";
@@ -109,9 +112,7 @@ export default async function CompetitorAnalysisPage({
   const defaultScope = await workspaceBrand(connection, session.user.id, undefined, "read");
   const requestedBrand = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
   const brandId = requestedBrand ?? defaultScope?.brandId;
-  const version = typeof params.version === "string" && /^[1-9]\d*$/.test(params.version)
-    ? Number(params.version)
-    : undefined;
+  const { data: version } = competitorVersionSchema.safeParse(params.version);
   const requestedTrack = sourceModes.find((track) => track === params.track);
   const parsedFilters = supportScopeFromFields(params);
   const filters = parsedFilters.success ? parsedFilters.data : {};
@@ -171,6 +172,7 @@ export default async function CompetitorAnalysisPage({
   ]);
   const brandSummary = readScope ? await new BrandDao(connection).ownedSummary(readScope.ownerId, brandId) : null;
   const canWrite = Boolean(writeScope);
+  const canOpenOriginal = readScope && canReadOriginalAnswer(readScope.role, readScope.isPlatformAdmin);
   const isReadOnly = workspace.role === "read_only";
   const hasCitations = workspace.citationCount > 0;
   const answerScope = {
@@ -179,16 +181,12 @@ export default async function CompetitorAnalysisPage({
     channelId: workspace.track === "consumer_ui" ? filters.channel?.split("@")[0] : undefined,
   };
   const trackLabel = (track: typeof workspace.track) => te(track === "model_api" ? "trackApi" : "trackConsumer");
-  const competitorHref = (track: typeof workspace.track, selectedVersion?: number, citations?: CitationSelection) => {
-    const query = new URLSearchParams({ brandId, track });
-    if (selectedVersion !== undefined) query.set("version", String(selectedVersion));
-    if (track === workspace.track && filters.channel) query.set("channel", filters.channel);
-    if (filters.from) query.set("from", filters.from);
-    if (filters.to) query.set("to", filters.to);
-    if (citations?.after) query.set("after", citations.after);
-    if (citations?.citationId) query.set("citationId", citations.citationId);
-    return `/dashboard/monitoring/competitors?${query.toString()}`;
-  };
+  const competitorHref = (track: typeof workspace.track, selectedVersion?: number, citations?: CitationSelection) =>
+    competitorSourcesPath({ brandId, track }, {
+      ...citations,
+      version: selectedVersion,
+      filters: { ...filters, channel: track === workspace.track ? filters.channel : undefined },
+    });
   const { after, citationId } = selection.data ?? {};
   const sourcesHref = (citations: CitationSelection) => `${competitorHref(workspace.track, version, citations)}#citation-sources`;
   const notice = reason === "copied_replacement"
@@ -675,13 +673,19 @@ export default async function CompetitorAnalysisPage({
         ) : workspace.citations.length > 0 ? (
           <ul className="min-w-0 space-y-3">
             {workspace.citations.map((citation) => (
-              <li key={citation.citationId} className="min-w-0 rounded-2xl border bg-card px-4 py-3 text-sm">
+              <li key={citation.citationId} id={`source-${citation.citationId}`} tabIndex={-1}
+                className="min-w-0 scroll-mt-20 rounded-2xl border bg-card px-4 py-3 text-sm focus:outline-2 focus:outline-ring">
                 <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
                   {citation.citationId} · {citation.observationId}
                 </p>
                 <p className="mt-1 [overflow-wrap:anywhere]">{citation.rawUrl}</p>
                 <p className="mt-1">{t(citation.citationOrigin)}</p>
                 <div className="mt-2 flex min-w-0 flex-wrap gap-2">
+                  {canOpenOriginal ? (
+                    <a href={sourceCitationAnswerPath(citation.observationId, citation.citationId, {
+                      version: workspace.selected?.version, filters, after, citationId,
+                    })} className={linkClass}>{t("openOriginalAnswer")}</a>
+                  ) : null}
                   {!citationId ? (
                     <Link href={sourcesHref({ after, citationId: citation.citationId })} prefetch={false} className={linkClass}>
                       {t("openCitation")}
@@ -731,6 +735,7 @@ export default async function CompetitorAnalysisPage({
             ))}
           </ul>
         ) : null}
+        {canOpenOriginal && workspace.citations.length > 0 ? <WorkspaceFragmentFocus prefix="source-" /> : null}
         {!isReadOnly && (citationId || after || workspace.citations.length > 0) ? (
           <nav aria-label={t("citationNavigation")} className="flex min-w-0 flex-wrap items-center gap-2">
             {citationId ? (

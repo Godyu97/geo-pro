@@ -80,6 +80,7 @@ test("competitor analysis stays readable for long names, citations and a missing
     const saved = await saveAnswer("回答同时提到甲品牌，并引用了一个受限页面。这是合成证据。", "restricted",
       [{ rawUrl, citationOrigin: "consumer_visible", pageStatus: "restricted" }]);
     expect(saved.status()).toBe(200);
+    const first = await saved.json() as { observation: { id: string; answerText: string }; citations: Array<{ id: string }> };
 
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto(`/dashboard/monitoring/answers?brandId=${brandId}`);
@@ -180,20 +181,25 @@ test("competitor analysis stays readable for long names, citations and a missing
     const sameHostCandidate = "https://citation.example.com/c";
     const otherHostCandidate = "https://candidate.example.com/c";
     const additional = await saveAnswer("第二条合成回答重用已有引用，并补充一个页面。", "second", [
-      { rawUrl: rawUrl + "/?utm_source=fixture#evidence", citationOrigin: "consumer_visible", pageStatus: "reachable" },
       { rawUrl, citationOrigin: "consumer_visible", pageStatus: "reachable" },
+      { rawUrl: rawUrl + "/?utm_source=fixture#evidence", citationOrigin: "consumer_visible", pageStatus: "reachable" },
       { rawUrl: otherPage, citationOrigin: "consumer_visible", pageStatus: "reachable" },
       { rawUrl, citationOrigin: "search_candidate", pageStatus: "reachable" },
       { rawUrl: sameHostCandidate, citationOrigin: "search_candidate", pageStatus: "reachable" },
       { rawUrl: otherHostCandidate, citationOrigin: "search_candidate", pageStatus: "reachable" },
     ]);
     expect(additional.status()).toBe(200);
+    const second = await additional.json() as typeof first;
+    const secondCitation = second.citations[0].id;
+    let evidenceHref = "";
 
     for (const copy of [
       { locale: "zh-CN", title: "竞品与来源", unordered: "这些提及没有明确顺序，不显示排名。", limited: "正文受限", support: "支持性未知", proposed: "待确认", share: "份额表",
-        domains: "被引域名", counts: "citation.example.com · 去重页面 2 · 覆盖回答 2", candidate: "搜索候选" },
+        domains: "被引域名", counts: "citation.example.com · 去重页面 2 · 覆盖回答 2", candidate: "搜索候选",
+        original: "查看原回答", back: "返回引用列表", answer: "回答原文" },
       { locale: "en", title: "Competitors and sources", unordered: "These mentions have no explicit order, so no rank is shown.", limited: "Text limited", support: "Support unknown", proposed: "Proposed", share: "Share table",
-        domains: "Cited domains", counts: "citation.example.com · Unique pages: 2 · Answers covered: 2", candidate: "Search candidate" },
+        domains: "Cited domains", counts: "citation.example.com · Unique pages: 2 · Answers covered: 2", candidate: "Search candidate",
+        original: "View original answer", back: "Back to citations", answer: "Answer text" },
     ]) {
       await context.addCookies([{ name: "geo-locale", value: copy.locale, url: origin }]);
       for (const width of [375, 768, 1440]) {
@@ -217,7 +223,36 @@ test("competitor analysis stays readable for long names, citations and a missing
         const table = main.getByRole("region", { name: copy.share, exact: true });
         await expect(table.getByRole("row", { name: shortName }).getByRole("cell").nth(3)).toHaveText("1");
         await expectNoOverflow(page);
-        if (width === 375) await page.screenshot({ path: testInfo.outputPath(`competitors-${copy.locale}.png`) });
+        if (width === 375) {
+          await page.screenshot({ path: testInfo.outputPath(`competitors-${copy.locale}.png`) });
+          const scope = new URLSearchParams({ brandId: brandId!, track: "consumer_ui", version: "1" });
+          const listPath = `/dashboard/monitoring/competitors?${scope}`;
+          await page.goto(listPath);
+          await expect(main.locator(`#source-${first.citations[0].id}`)).toContainText(rawUrl);
+          const source = main.locator(`#source-${secondCitation}`);
+          await expect(source).toContainText(rawUrl);
+          const link = source.getByRole("link", { name: copy.original, exact: true });
+          evidenceHref = await link.getAttribute("href") ?? "";
+          expect(evidenceHref).toBeTruthy();
+          await activateFromKeyboard(page, link);
+          await expect(page).toHaveURL(`${origin}${evidenceHref}`);
+          await page.waitForLoadState("load");
+          const evidenceURL = new URL(page.url());
+          expect(evidenceURL.pathname).toBe(`/dashboard/monitoring/evidence/${second.observation.id}`);
+          expect(evidenceURL.hash).toBe(`#citation-${secondCitation}`);
+          const target = main.locator(`#citation-${secondCitation}`);
+          await expect(target).toBeFocused();
+          await expect(target).toBeInViewport();
+          await expect(target).toContainText(rawUrl);
+          await expect(main.locator(`#citation-${first.citations[0].id}`)).toHaveCount(0);
+          await expect(main.getByRole("region", { name: copy.answer, exact: true }).locator("p")).toHaveText(second.observation.answerText);
+          await expect(main.getByText(first.observation.answerText, { exact: true })).toHaveCount(0);
+          await expectNoOverflow(page);
+          await activateFromKeyboard(page, main.getByRole("link", { name: copy.back, exact: true }));
+          await expect(page).toHaveURL(`${origin}${listPath}#source-${secondCitation}`);
+          await expect(source).toBeFocused();
+          await expect(source).toBeInViewport();
+        }
       }
     }
 
@@ -362,12 +397,12 @@ test("competitor analysis stays readable for long names, citations and a missing
     for (const copy of [
       { locale: "zh-CN", domains: "被引域名",
         truncated: "本范围超过 200 条链接。请缩小时间窗口或选择通道版本，查看完整的域名和链接复核汇总。",
-        next: "下一页", end: "已到引用列表末页", open: "打开引用", back: "返回引用列表",
+        next: "下一页", end: "已到引用列表末页", open: "打开引用", back: "返回引用列表", original: "查看原回答",
         live: "页面仍可打开", readable: "正文可读", author: "作者或账号归属已知", save: "保存复核",
         nonSupporting: "页面明确不支持" },
       { locale: "en", domains: "Cited domains",
         truncated: "This scope has more than 200 links. Narrow the time window or select a channel version to see complete domain and link review summaries.",
-        next: "Next page", end: "End of citations", open: "Open citation", back: "Back to citations",
+        next: "Next page", end: "End of citations", open: "Open citation", back: "Back to citations", original: "View original answer",
         live: "Page still opens", readable: "Body is readable", author: "Author or account is known", save: "Save review",
         nonSupporting: "Page does not support" },
     ]) {
@@ -417,6 +452,16 @@ test("competitor analysis stays readable for long names, citations and a missing
       await page.reload();
       await expect(ids).toHaveText(new RegExp(`^${lastId} · `));
       await expect(sources.getByText(copy.nonSupporting, { exact: true })).toBeVisible();
+      const selectedURL = new URL(page.url());
+      const selectedSource = sources.locator(`#source-${lastId}`);
+      await activateFromKeyboard(page, selectedSource.getByRole("link", { name: copy.original, exact: true }));
+      await page.waitForURL((url) => url.hash === `#citation-${lastId}`);
+      await page.waitForLoadState("load");
+      await expect(main.locator(`#citation-${lastId}`)).toBeFocused();
+      await activateFromKeyboard(page, main.getByRole("link", { name: copy.back, exact: true }));
+      await expect(page).toHaveURL((url) => url.pathname === selectedURL.pathname && url.hash === `#source-${lastId}`);
+      expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(Object.fromEntries(selectedURL.searchParams));
+      await expect(selectedSource).toBeFocused();
       for (const width of [375, 768, 1440]) {
         await page.setViewportSize({ width, height: 800 });
         await expectNoOverflow(page);
@@ -448,6 +493,44 @@ test("competitor analysis stays readable for long names, citations and a missing
     await outsiderPage.goto("/dashboard/monitoring/competitors");
     await expect(outsiderPage.getByRole("link", { name: "Go to brands", exact: true })).toBeVisible();
     await expectNoOverflow(outsiderPage);
+    const expectPrivateAnswerDenied = async (notFound: string) => {
+      await outsiderPage.goto(evidenceHref);
+      await expect(outsiderPage.getByText(notFound, { exact: true })).toBeVisible();
+      await expect(outsiderPage.getByText(second.observation.answerText, { exact: true })).toHaveCount(0);
+      expect((await outsider.request.get(`/api/monitoring/answers/${second.observation.id}`)).status()).toBe(404);
+    };
+    await expectPrivateAnswerDenied("Evidence was not found or does not belong to your brand.");
+
+    execFileSync(process.execPath, [
+      "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "competitor-citation-access",
+      JSON.stringify({ ownerId: accounts[0].userId, readerId: accounts[1].userId, brandId,
+        observationId: second.observation.id, citationId: secondCitation }),
+    ], { stdio: "inherit" });
+    const missing = new URL(evidenceHref, origin);
+    missing.searchParams.set("citationId", secondCitation);
+    for (const [locale, notice, back, open, notFound, summary] of [
+      ["zh-CN", "这条引用已无法在当前回答中查看。下方仍可查阅已保存的回答原文。", "返回引用列表", "查看原回答", "找不到该证据，或不属于你的品牌。",
+        "只读权限可查看回答及链接复核的汇总计数。"],
+      ["en", "This citation is no longer available in this answer. You can still review the saved answer below.", "Back to citations", "View original answer",
+        "Evidence was not found or does not belong to your brand.",
+        "Read-only access shows aggregate counts for answers and link reviews."],
+    ]) {
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      expect((await page.goto(missing.href))?.status()).toBe(200);
+      await expect(main.getByRole("status").filter({ hasText: notice })).toBeVisible();
+      await expect(main.getByText(second.observation.answerText, { exact: true })).toBeVisible();
+      await expect(main.locator(`#citation-${secondCitation}`)).toHaveCount(0);
+      await activateFromKeyboard(page, main.getByRole("link", { name: back, exact: true }));
+      await expect(page).toHaveURL(`${origin}/dashboard/monitoring/competitors?brandId=${brandId}&track=consumer_ui&version=1#citation-sources`);
+      await expect(main.locator(`#source-${first.citations[0].id}`)).toBeVisible();
+
+      await outsider.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      expect((await outsiderPage.goto(`/dashboard/monitoring/competitors?brandId=${brandId}&track=consumer_ui`))?.status()).toBe(200);
+      await expect(outsiderPage.getByText(summary, { exact: true })).toBeVisible();
+      await expect(outsiderPage.locator(`#source-${first.citations[0].id}`)).toHaveCount(0);
+      await expect(outsiderPage.getByRole("link", { name: open, exact: true })).toHaveCount(0);
+      await expectPrivateAnswerDenied(notFound);
+    }
   } finally {
     await outsider.close();
     for (const { userId, email } of accounts) {

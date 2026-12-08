@@ -265,6 +265,16 @@ for (const kind of ["sqlite", "postgresql"]) {
     const outsiderRead = await readObservation(db, outsider, official.observation.id);
     assert.equal(outsiderRead, null);
 
+    const citationId = official.citations[0].id;
+    const storedDetail = await readObservation(db, owner, official.observation.id);
+    assert.ok(storedDetail.citations.some(({ id }) => id === citationId));
+    await queryWithParameters(db, "DELETE FROM answer_citation WHERE id = ? AND observation_id = ?",
+      [citationId, official.observation.id]);
+    const withoutCitation = await readObservation(db, owner, official.observation.id);
+    assert.equal(withoutCitation.observation.id, official.observation.id);
+    assert.equal(withoutCitation.observation.answerText, beforeText);
+    assert.equal(withoutCitation.citations.some(({ id }) => id === citationId), false);
+
     // freeze blocks writes
     await queryWithParameters(db, "UPDATE brand SET frozen_at = ?, restore_until = ? WHERE id = ?",
       [time, "2026-12-19T12:00:00.000Z", brand]);

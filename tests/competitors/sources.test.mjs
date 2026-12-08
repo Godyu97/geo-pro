@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
+import { competitorSourcesPath, sourceCitationAnswerPath, sourceCitationReturn } from "../../src/features/competitors/citation-navigation.ts";
 import { inspectCitationSource, readCitationSources, readCompetitorWorkspace } from "../../src/features/competitors/commands.ts";
 import { CompetitorDao } from "../../src/features/competitors/dao.ts";
 import { supportedClaimRecord, linkSupportSummary } from "../../src/features/source-opportunities/rules.ts";
@@ -117,6 +118,26 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.deepEqual(source.hosts, expected);
     assert.deepEqual(workspace.hosts, expected);
     assert.equal(source.citationCount, 9);
+    const shared = workspace.citations.filter(({ normalizedUrl, citationOrigin }) =>
+      normalizedUrl === url + "/a" && citationOrigin === "provider_native");
+    assert.ok(shared.some(({ observationId }) => observationId === a.observation.id));
+    const selected = shared.find(({ observationId }) => observationId === b.observation.id);
+    assert.equal(selected.citationId, b.citations[0].id);
+    const channel = `${randomUUID()}@2`;
+    const page = { version: 2, filters: { channel, from: time, to: later }, after: a.citations[0].id, citationId: selected.citationId };
+    const evidenceLink = new URL(sourceCitationAnswerPath(selected.observationId, selected.citationId, page), "http://localhost");
+    assert.equal(evidenceLink.pathname, `/dashboard/monitoring/evidence/${b.observation.id}`);
+    assert.equal(evidenceLink.hash, `#citation-${b.citations[0].id}`);
+    const sourceQuery = Object.fromEntries(evidenceLink.searchParams);
+    assert.deepEqual(sourceCitationReturn(sourceQuery), { targetId: b.citations[0].id, page });
+    const back = new URL(competitorSourcesPath({ brandId: brand, track: "model_api" }, page), "http://localhost");
+    assert.deepEqual(Object.fromEntries(back.searchParams), {
+      brandId: brand, track: "model_api", version: "2", channel, from: time, to: later,
+      after: a.citations[0].id, citationId: b.citations[0].id,
+    });
+    assert.equal(sourceCitationReturn({ ...sourceQuery, citationId: a.citations[0].id }), null);
+    assert.equal(sourceCitationReturn({ ...sourceQuery, version: "9999999999999999" }), null);
+    assert.equal(sourceCitationReturn({ ...sourceQuery, after: ["invalid", "cursor"] }), null);
     assert.deepEqual(source.citations.filter((row) => row.citationOrigin === "search_candidate")
       .map((row) => row.rawUrl).sort(), [
       url + "/a", url + "/c", "https://candidate.example.com/c",
