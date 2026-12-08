@@ -16,7 +16,8 @@ import { coverageFromCluster } from "../content/rules.ts";
 import { clusterForAnswer } from "../evidence/answer-list.ts";
 import { readAnswerClusterSources } from "../evidence/answer-list-context.ts";
 import { canReadOriginalAnswer } from "../evidence/commands.ts";
-import { EvidenceDao } from "../evidence/dao.ts";
+import { EvidenceDao, type ScopedObservationInput } from "../evidence/dao.ts";
+import { answerProtocolQuality } from "../evidence/metrics.ts";
 import { officialChannelKey, unknownOfficialChannel } from "../evidence/overview-contracts.ts";
 import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { OptimizationDao } from "../optimization/dao.ts";
@@ -45,6 +46,7 @@ import type {
 import { normalizeCompetitorLabels } from "./contracts.ts";
 import {
   CompetitorDao,
+  gapAnswerLimit,
   type CitationSourceRow,
   type CompetitorMentionDetailRow,
   type CompetitorSetRow,
@@ -524,6 +526,35 @@ function zFacts(json: string) {
   return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
 }
 
+async function readMentionGaps(
+  dao: CompetitorDao,
+  scope: ScopedObservationInput,
+  setId: string,
+  labels: readonly string[],
+  includeAnswers: boolean,
+) {
+  const candidates = await dao.listGapCandidates(scope, setId, labels);
+  const byAnswer = Map.groupBy(candidates, (row) => row.observationId);
+  const rows: { observationId: string; questionText: string; matchedLabels: string[] }[] = [];
+  if (byAnswer.size > gapAnswerLimit) return { truncated: true, rows, matchCount: 0, unknownCount: 0 };
+
+  let matchCount = 0;
+  let unknownCount = 0;
+  for (const [observationId, mentions] of byAnswer) {
+    const answer = mentions[0];
+    if (!answerProtocolQuality(answer).qualified || answer.targetMention === "true") continue;
+    const states = new Map(mentions.map((row) => [row.competitorLabel, row.competitorMention]));
+    const matchedLabels = labels.filter((label) => states.get(label) === "true");
+    if (answer.targetMention === "false" && matchedLabels.length > 0) {
+      matchCount += 1;
+      if (includeAnswers) rows.push({ observationId, questionText: answer.questionText, matchedLabels });
+    } else if (labels.some((label) => states.get(label) !== "false")) {
+      unknownCount += 1;
+    }
+  }
+  return { truncated: false, rows, matchCount, unknownCount };
+}
+
 export async function readCompetitorWorkspace(
   db: DatabaseConnection,
   actorId: string,
@@ -532,6 +563,7 @@ export async function readCompetitorWorkspace(
   requestedTrack?: (typeof sourceModes)[number],
   filters: SupportScope = {},
   selection: CitationSelection = {},
+  gapSelection?: readonly string[],
 ) {
   const access = await authorizeCompetitorRead(db, actorId, brandId, new Date().toISOString());
   if ("error" in access) return access;
@@ -542,14 +574,20 @@ export async function readCompetitorWorkspace(
   const selected = version === undefined ? sets.at(-1) ?? null : sets.find((item) => item.version === version) ?? null;
   if (version !== undefined && !selected) return denied("NOT_FOUND");
   const track = requestedTrack ?? await dao.defaultTrack(ownerId, brandId);
+  const labels = selected ? labelsOf(selected) : [];
+  const gapLabels = gapSelection === undefined ? labels : labels.filter((label) => gapSelection.includes(label));
   const evidenceDao = new EvidenceDao(db);
-  const [mentions, observations, sourceWorkspace, briefs, approvedFacts, channelRows] = await Promise.all([
+  const [mentions, observations, sourceWorkspace, briefs, approvedFacts, channelRows, gaps] = await Promise.all([
     selected ? dao.listMentions(ownerId, brandId, selected.id, track) : Promise.resolve({ truncated: false as const, rows: [] }),
     isReadOnly ? Promise.resolve([]) : dao.listRecentObservations(ownerId, brandId, track),
     readScopedSources(db, access, brandId, track, filters, selection),
     dao.listBriefs(ownerId, brandId),
     isReadOnly ? Promise.resolve([]) : dao.listApprovedFacts(ownerId, brandId),
     evidenceDao.listScopedOfficialChannels({ ownerId, brandId, sourceMode: track }),
+    selected && gapLabels.length > 0
+      ? readMentionGaps(dao, { ...filters, ownerId, brandId, sourceMode: track }, selected.id, gapLabels,
+        canReadOriginalAnswer(access.role, access.isPlatformAdmin))
+      : null,
   ]);
   if ("error" in sourceWorkspace) return sourceWorkspace;
   const { listed: sources, supportSummary, linkSupportSummary, hosts, citationCount, sourcesTruncated } = sourceWorkspace;
@@ -558,7 +596,6 @@ export async function readCompetitorWorkspace(
     const value = officialChannelKey(row.channelId, row.channelVersion);
     return value === unknownOfficialChannel ? [] : [{ value, displayName: channelNames.get(value)?.displayName ?? null }];
   });
-  const labels = selected ? labelsOf(selected) : [];
   const share = selected && !mentions.truncated
     ? shareFromMentions(labels, mentions.rows)
     : emptyShare(labels);
@@ -578,6 +615,8 @@ export async function readCompetitorWorkspace(
     sets: sets.map((item) => ({ id: item.id, version: item.version, labels: labelsOf(item), createdAt: item.createdAt })),
     selected: selected ? { id: selected.id, version: selected.version, labels, createdAt: selected.createdAt } : null,
     ...share,
+    gapLabels,
+    gaps,
     truncated: mentions.truncated,
     observations: isReadOnly ? [] : observations,
     citations: isReadOnly ? [] : allCitations,

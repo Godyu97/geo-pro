@@ -26,7 +26,7 @@ export function SupportScopeFields({ scope }: { scope: SupportScope }) {
 }
 
 export async function AnswerSupportPanel({
-  locale, answerScope, filters, valid, version, options, summary,
+  locale, answerScope, filters, valid, version, options, summary, gapSelection,
 }: {
   locale: Locale;
   answerScope: OverviewUrlScope;
@@ -35,6 +35,7 @@ export async function AnswerSupportPanel({
   version?: number;
   options: ChannelOptions;
   summary: Summary;
+  gapSelection?: readonly string[];
 }) {
   const t = await getTranslator("competitorAnalysis");
   const te = await getTranslator("evidenceOverview");
@@ -55,6 +56,9 @@ export async function AnswerSupportPanel({
         <input type="hidden" name="brandId" value={answerScope.brandId} />
         <input type="hidden" name="track" value={answerScope.sourceMode} />
         {version === undefined ? null : <input type="hidden" name="version" value={version} />}
+        {gapSelection === undefined ? null : ["", ...gapSelection].map((label) => (
+          <input key={label} type="hidden" name="gapCompetitor" value={label} />
+        ))}
         <label className="w-full min-w-0 max-w-xs text-sm">
           {t("supportChannelVersion")}
           <select name="channel" defaultValue={filters.channel ?? ""} className={fieldClass}>

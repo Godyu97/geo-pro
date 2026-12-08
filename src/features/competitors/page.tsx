@@ -25,7 +25,7 @@ import {
 } from "./actions";
 import { competitorSourcesPath, competitorVersionSchema, sourceCitationAnswerPath } from "./citation-navigation";
 import { readCompetitorWorkspace } from "./commands";
-import { citationSelectionSchema, supportScopeFromFields, type CitationSelection } from "./contracts";
+import { citationSelectionSchema, gapSelectionSchema, supportScopeFromFields, type CitationSelection } from "./contracts";
 import { AnswerSupportPanel, SupportScopeFields } from "./support-panel";
 
 const actionClass = "h-auto max-w-full whitespace-normal text-left";
@@ -117,6 +117,8 @@ export default async function CompetitorAnalysisPage({
   const parsedFilters = supportScopeFromFields(params);
   const filters = parsedFilters.success ? parsedFilters.data : {};
   const selection = citationSelectionSchema.safeParse(params);
+  const parsedGapSelection = gapSelectionSchema.safeParse(params.gapCompetitor);
+  const gapSelection = parsedGapSelection.success && parsedFilters.success ? parsedGapSelection.data : [];
   const error = typeof params.error === "string" ? params.error : "";
   const reason = typeof params.reason === "string" ? params.reason : "";
   const relatedLabel = t("relatedEntries");
@@ -146,7 +148,7 @@ export default async function CompetitorAnalysisPage({
   }
 
   const workspace = selection.success
-    ? await readCompetitorWorkspace(connection, session.user.id, brandId, version, requestedTrack, filters, selection.data)
+    ? await readCompetitorWorkspace(connection, session.user.id, brandId, version, requestedTrack, filters, selection.data, gapSelection)
     : { error: "INVALID_INPUT" };
   if ("error" in workspace) {
     const recoveryHref = defaultScope ? "/dashboard/monitoring/competitors" : "/dashboard/brands";
@@ -189,6 +191,13 @@ export default async function CompetitorAnalysisPage({
     });
   const { after, citationId } = selection.data ?? {};
   const sourcesHref = (citations: CitationSelection) => `${competitorHref(workspace.track, version, citations)}#citation-sources`;
+  const trackHref = (track: typeof workspace.track) => {
+    const href = competitorHref(track, version);
+    if (gapSelection === undefined) return href;
+    const selected = new URLSearchParams([["gapCompetitor", ""], ...workspace.gapLabels.map((label) => ["gapCompetitor", label])]);
+    return `${href}&${selected}`;
+  };
+  const gaps = workspace.gaps;
   const notice = reason === "copied_replacement"
     ? t("copied")
     : reason === "missing_evidence"
@@ -257,7 +266,7 @@ export default async function CompetitorAnalysisPage({
         {sourceModes.map((track) => (
           <Link
             key={track}
-            href={competitorHref(track, version)}
+            href={trackHref(track)}
             prefetch={false}
             aria-current={workspace.track === track ? "page" : undefined}
             className={`${linkClass} aria-[current=page]:border-primary aria-[current=page]:bg-secondary`}
@@ -266,6 +275,61 @@ export default async function CompetitorAnalysisPage({
           </Link>
         ))}
       </nav>
+
+      {workspace.selected && workspace.selected.labels.length > 0 ? (
+        <section id="mention-gaps" aria-labelledby="mention-gaps-heading" className={panelClass}>
+          <h2 id="mention-gaps-heading" className="text-lg font-semibold">{t("gapsHeading")}</h2>
+          <p className="text-sm text-muted-foreground">{t("gapsMethod")}</p>
+          <form method="get" action="/dashboard/monitoring/competitors#mention-gaps" className="space-y-3">
+            <input type="hidden" name="brandId" value={brandId} />
+            <input type="hidden" name="track" value={workspace.track} />
+            <input type="hidden" name="version" value={workspace.selected.version} />
+            <input type="hidden" name="gapCompetitor" value="" />
+            <SupportScopeFields scope={filters} />
+            <fieldset className="min-w-0">
+              <legend className="text-sm font-medium">{t("gapsCompetitors")}</legend>
+              <div className="mt-1 flex min-w-0 flex-wrap gap-x-4 gap-y-1">
+                {workspace.selected.labels.map((label) => (
+                  <label key={label} className="flex min-w-0 max-w-full items-start gap-2 px-1 py-1 text-sm">
+                    <input type="checkbox" name="gapCompetitor" value={label}
+                      defaultChecked={workspace.gapLabels.includes(label)} className="mt-1 shrink-0" />
+                    <span className="min-w-0 wrap-anywhere">{label}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <Button type="submit" variant="outline" className={actionClass}>{t("gapsApply")}</Button>
+          </form>
+          {gaps?.truncated ? <p className="text-sm">{t("gapsTruncated")}</p> : null}
+          {gaps?.truncated || filters.from || filters.to || filters.channel ? (
+            <a href="#answer-support" className="text-sm underline underline-offset-4">{t("gapsScope")}</a>
+          ) : null}
+          {!parsedGapSelection.success ? <p role="alert" className="text-sm">{t("INVALID_INPUT")}</p>
+            : !parsedFilters.success ? <p role="alert" className="text-sm">{t("supportInvalidScope")}</p>
+              : !gaps ? <p className="text-sm text-muted-foreground">{t("gapsChooseCompetitors")}</p> : null}
+          {gaps && !gaps.truncated ? (
+            <>
+              <p className="text-sm tabular-nums">{t("gapsCounts", {
+                matches: formatNumber(locale, gaps.matchCount), unknown: formatNumber(locale, gaps.unknownCount),
+              })}</p>
+              {gaps.matchCount === 0 ? <p className="text-sm text-muted-foreground">{t("gapsEmpty")}</p> : null}
+              {gaps.rows.length > 0 && canOpenOriginal ? (
+                <ul className="min-w-0 space-y-2">
+                  {gaps.rows.map(({ observationId, questionText, matchedLabels }) => (
+                    <li key={observationId} className="space-y-1 rounded-xl border px-3 py-2 text-sm wrap-anywhere">
+                      <p className="font-medium">{questionText}</p>
+                      <p className="text-muted-foreground">{t("gapsMatched", { names: matchedLabels.join(" · ") })}</p>
+                      <Link href={`/dashboard/monitoring/evidence/${observationId}`} prefetch={false} className={linkClass}>
+                        {t("openOriginalAnswer")}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
+          ) : null}
+        </section>
+      ) : null}
 
       <section className="min-w-0 space-y-3">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -595,9 +659,10 @@ export default async function CompetitorAnalysisPage({
         </section>
       ) : null}
 
-      <section>
+      <section id="answer-support">
         <AnswerSupportPanel locale={locale} answerScope={answerScope} filters={filters}
-          valid={parsedFilters.success} version={version} options={workspace.channelOptions} summary={workspace.supportSummary} />
+          valid={parsedFilters.success} version={version} options={workspace.channelOptions} summary={workspace.supportSummary}
+          gapSelection={gapSelection === undefined ? undefined : workspace.gapLabels} />
       </section>
 
       {parsedFilters.success ? (

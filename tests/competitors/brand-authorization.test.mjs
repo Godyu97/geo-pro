@@ -135,7 +135,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       brandName: brandFields.name,
       aliases: brandFields.aliases,
       officialWebsite: brandFields.website,
-      mentioned: "true",
+      mentioned: "false",
       recommended: "false",
       officialSiteCited: "false",
     }, clock);
@@ -277,6 +277,10 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.deepEqual(ownerWs.hosts, memberWs.hosts);
     assert.equal(ownerWs.linkSupportSummary.supportRate, 0.5);
     assert.equal(memberWs.linkSupportSummary.supportRate, 0.5);
+    assert.deepEqual(memberWs.gaps, {
+      truncated: false, matchCount: 1, unknownCount: 0,
+      rows: [{ observationId, questionText: saved.observation.questionText, matchedLabels: ["竞品甲"] }],
+    });
     assert.equal(ownerWs.briefs.length, 1);
     assert.equal(memberWs.briefs.length, 1);
     assert.equal(memberWs.briefs[0].contentBriefId, contentHandoff.contentBriefId);
@@ -308,6 +312,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.deepEqual(roWs.hosts, []);
     assert.deepEqual(roWs.observations, []);
     assert.deepEqual(roWs.usableFacts, []);
+    assert.deepEqual(roWs.gaps, { truncated: false, matchCount: 1, unknownCount: 0, rows: [] });
 
     assert.equal(roSources.citationCount, 3);
     assert.equal(roSources.linkSupportSummary.supportRate, 0.5);

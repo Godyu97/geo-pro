@@ -3,10 +3,70 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { citationOrigins, sourceModes } from "../evidence/contracts.ts";
+import { networkModes } from "../capabilities/contracts.ts";
+import { citationOrigins, networkTriggers, sourceModes, triStateSchema } from "../evidence/contracts.ts";
 import { observationScope, type ScopedObservationInput } from "../evidence/dao.ts";
 
 type SourceMode = (typeof sourceModes)[number];
+
+export const gapAnswerLimit = 1_000;
+
+const gapCandidateRow = z.object({
+  observationId: brandIdSchema,
+  questionText: z.string(),
+  targetMention: triStateSchema.nullable(),
+  competitorLabel: z.string(),
+  competitorMention: triStateSchema.nullable(),
+  evidenceState: z.enum(["complete", "contested"]),
+  requestedNetworkMode: z.enum(networkModes),
+  networkTrigger: z.enum(networkTriggers),
+  newSession: triStateSchema,
+  searchRequired: z.coerce.number().transform((value) => value === 1),
+  newSessionRequired: z.coerce.number().transform((value) => value === 1),
+});
+
+export function gapCandidatesQuery(scope: ScopedObservationInput, setId: string, labels: readonly string[]) {
+  const { sql, filters, values } = observationScope(scope);
+  return {
+    sql: `WITH candidates AS (
+      SELECT o.id, o.brand_id, o.owner_id, o.captured_at, o.question_text, o.evidence_state,
+        o.requested_network_mode, o.network_trigger, o.new_session, p.search_required, p.new_session_required,
+        (SELECT CASE WHEN a.status = 'classified' THEN a.mentioned END
+          FROM answer_analysis_version a
+          WHERE a.observation_id = o.id AND a.brand_id = o.brand_id AND a.entity_version = o.entity_version
+          ORDER BY a.version DESC LIMIT 1) AS target_mention
+      ${sql}
+      LEFT JOIN monitoring_attempt adopted ON adopted.id = o.attempt_id AND adopted.id = s.adopted_attempt_id
+        AND adopted.slot_id = s.id AND adopted.run_id = r.id AND adopted.brand_id = o.brand_id
+        AND adopted.disposition = 'adopted' AND adopted.synthetic = 0
+      LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id
+      LEFT JOIN sampling_protocol p ON p.protocol_id = pin.protocol_id AND p.version = pin.version
+        AND p.brand_id = o.brand_id AND p.owner_id = o.owner_id AND p.status = 'frozen'
+      WHERE ${filters.join(" AND ")}
+        AND o.evidence_state IN ('complete', 'contested') AND TRIM(o.answer_text) <> ''
+        AND ((o.capture_method IN ('manual', 'assisted') AND o.attempt_id IS NULL) OR adopted.id IS NOT NULL)
+        AND o.capture_method <> 'isolated'
+        AND (o.observed_region = 'unknown' OR o.observed_region = o.target_region)
+        AND (r.id IS NULL OR (r.region = o.target_region AND r.language = o.language
+          AND r.requested_network_mode = o.requested_network_mode))
+        AND (pin.run_id IS NULL OR (pin.brand_id = o.brand_id AND pin.owner_id = o.owner_id
+          AND p.target_region = o.target_region))
+      ORDER BY o.captured_at DESC, o.id DESC LIMIT ?
+    ), selected_labels(label) AS (VALUES ${labels.map(() => "(?)").join(", ")})
+    SELECT c.id AS "observationId", c.question_text AS "questionText", c.target_mention AS "targetMention",
+      c.evidence_state AS "evidenceState", c.requested_network_mode AS "requestedNetworkMode",
+      c.network_trigger AS "networkTrigger", c.new_session AS "newSession",
+      c.search_required AS "searchRequired", c.new_session_required AS "newSessionRequired",
+      selected.label AS "competitorLabel",
+      (SELECT m.mention_state FROM competitor_mention m
+       WHERE m.set_id = ? AND m.observation_id = c.id AND m.competitor_label = selected.label
+         AND m.brand_id = c.brand_id AND m.owner_id = c.owner_id) AS "competitorMention"
+    FROM candidates c
+    CROSS JOIN selected_labels selected
+    ORDER BY c.captured_at DESC, c.id DESC`,
+    values: [...values, gapAnswerLimit + 1, ...labels, setId],
+  };
+}
 
 const setRow = z.object({
   id: brandIdSchema,
@@ -253,6 +313,11 @@ export class CompetitorDao {
       values,
     );
     return { truncated: false as const, rows: rows.map((row) => mentionDetailRow.parse(row)) };
+  }
+
+  async listGapCandidates(scope: ScopedObservationInput, setId: string, labels: readonly string[]) {
+    const { sql, values } = gapCandidatesQuery(scope, setId, labels);
+    return z.array(gapCandidateRow).parse(await queryWithParameters(this.db, sql, values));
   }
 
   async citationOwned(ownerId: string, brandId: string, citationId: string) {

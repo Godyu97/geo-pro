@@ -8,12 +8,15 @@ import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
 import { competitorShareBreakdown, orderedRankBreakdown } from "../../src/features/competitor-share/rules.ts";
 import {
   readCompetitorShare,
+  readCompetitorWorkspace,
   recordCompetitorMentions,
   saveCompetitorSet,
   shareFromMentions,
 } from "../../src/features/competitors/commands.ts";
 import { recordMentionsSchema } from "../../src/features/competitors/contracts.ts";
-import { submitManualEvidence } from "../../src/features/evidence/commands.ts";
+import { reviseAnalysis, submitManualEvidence } from "../../src/features/evidence/commands.ts";
+import { functionalMockMarker } from "../../src/features/functional-mock/mode.ts";
+import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -48,16 +51,18 @@ async function account(db) {
   return id;
 }
 
-async function observation(db, owner, brand, text) {
+async function observation(db, owner, brand, text, {
+  mentioned = "true", questionText = "这个品类里该怎么选？", requestedNetworkMode = "unknown",
+} = {}) {
   const saved = await submitManualEvidence(db, owner, {
     action: "submit-manual",
     brandId: brand,
     operationId: randomUUID(),
-    questionText: "这个品类里该怎么选？",
+    questionText,
     answerText: text,
     region: "CN",
     language: "zh-CN",
-    requestedNetworkMode: "unknown",
+    requestedNetworkMode,
     entityVersion: 1,
     citationSetState: "complete",
     citations: [],
@@ -67,12 +72,98 @@ async function observation(db, owner, brand, text) {
     brandName: "乙品牌",
     aliases: ["乙"],
     officialWebsite: "https://yi.example.com",
-    mentioned: "true",
+    mentioned,
     recommended: "unknown",
     officialSiteCited: "unknown",
   }, clock);
   assert.equal(saved.error, undefined);
   return saved.observation.id;
+}
+
+for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: competitor gaps use one eligible answer, the latest applicable analysis, and the selected set and track`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(fixture.cleanup);
+    const db = fixture.connection;
+    const owner = await account(db);
+    const otherOwner = await account(db);
+    const brandId = randomUUID();
+    const otherBrand = randomUUID();
+    const brands = new BrandDao(db);
+    await brands.insertBrand(owner, brandId, time);
+    await brands.insertVersion(brandId, 1, fields, time);
+    await brands.insertBrand(otherOwner, otherBrand, time);
+    await brands.insertVersion(otherBrand, 1, { ...fields, name: "其它品牌" }, time);
+    const labels = ["竞争者乙", "竞争者甲"];
+    const first = (await saveCompetitorSet(db, owner, { brandId, labels }, clock)).set;
+    const second = (await saveCompetitorSet(db, owner, { brandId, labels: [labels[0]] }, clock)).set;
+
+    async function sample(key, mentioned, states = [], { set = first, actor = owner, text = key, requestedNetworkMode } = {}) {
+      const observationId = await observation(db, actor, set.brandId, text, {
+        mentioned, questionText: key, requestedNetworkMode,
+      });
+      if (states.length > 0) {
+        const written = await recordCompetitorMentions(db, actor, {
+          brandId: set.brandId, setId: set.id, observationId, ordered: false,
+          mentions: states.map((state, index) => ({ label: labels[index], state })),
+        }, clock);
+        assert.equal(written.error, undefined);
+      }
+      return observationId;
+    }
+
+    const gap = await sample("明确缺口", "true", ["true", "true"]);
+    const revision = await reviseAnalysis(db, owner, {
+      action: "revise-analysis", brandId, observationId: gap, operationId: randomUUID(),
+      expectedVersion: 1, mentioned: "false", recommended: "unknown", officialSiteCited: "unknown",
+      reason: "用固定时间核对最新分类",
+    }, clock, memoryCache());
+    assert.equal(revision.error, undefined);
+    assert.equal(revision.latestAnalysis.version, 2);
+    await sample("目标未知", "unknown", ["true", "false"]);
+    await sample("同时提及", "true", ["true", "true"]);
+    await sample("竞品未知", "false", ["unknown", "false"]);
+    await sample("明确均未提及", "false", ["false", "false"]);
+    const missingTarget = await sample("缺目标判定", "false", ["true", "false"]);
+    await queryWithParameters(db, "DELETE FROM answer_analysis_version WHERE observation_id = ?", [missingTarget]);
+    await sample("缺竞品判定", "false");
+    const stale = await sample("不适用实体版本", "false", ["true", "false"]);
+    await queryWithParameters(db, "UPDATE answer_analysis_version SET entity_version = 2 WHERE observation_id = ?", [stale]);
+
+    const draft = await sample("草稿", "false", ["true", "true"]);
+    await queryWithParameters(db, "UPDATE answer_observation SET evidence_state = 'draft_evidence' WHERE id = ?", [draft]);
+    await sample("演示", "false", ["true", "true"], { text: `${functionalMockMarker}合成回答` });
+    await sample("缺联网条件", "false", ["true", "true"], { requestedNetworkMode: "on" });
+    const versionTwo = await sample("第二版缺口", "false", ["true"], { set: second });
+    const foreignSet = (await saveCompetitorSet(db, otherOwner, { brandId: otherBrand, labels }, clock)).set;
+    await sample("其他品牌", "false", ["true", "true"], { set: foreignSet, actor: otherOwner });
+
+    const state = () => Promise.all([
+      db.query("SELECT * FROM answer_analysis_version ORDER BY id"),
+      db.query("SELECT * FROM competitor_mention ORDER BY id"),
+      db.query("SELECT * FROM optimization_task ORDER BY id"),
+    ]);
+    const before = await state();
+    const read = (version, track, selection) =>
+      readCompetitorWorkspace(db, owner, brandId, version, track, {}, {}, selection);
+
+    assert.deepEqual((await read(1, "consumer_ui")).gaps, {
+      truncated: false, matchCount: 1, unknownCount: 6,
+      rows: [{ observationId: gap, questionText: "明确缺口", matchedLabels: labels }],
+    });
+    const onlySecond = await read(1, "consumer_ui", [labels[1], "非集合成员"]);
+    assert.deepEqual(onlySecond.gapLabels, [labels[1]]);
+    assert.deepEqual(onlySecond.gaps.rows, [{ observationId: gap, questionText: "明确缺口", matchedLabels: [labels[1]] }]);
+    assert.equal(onlySecond.gaps.unknownCount, 2);
+    assert.equal((await read(1, "consumer_ui", [])).gaps, null);
+    assert.deepEqual((await read(2, "consumer_ui")).gaps.rows, [
+      { observationId: versionTwo, questionText: "第二版缺口", matchedLabels: [labels[0]] },
+    ]);
+    assert.deepEqual((await read(1, "model_api")).gaps, {
+      truncated: false, matchCount: 0, unknownCount: 0, rows: [],
+    });
+    assert.deepEqual(await state(), before);
+  });
 }
 
 async function slottedObservation(db, owner, brand, questionId, questionText, answerText) {

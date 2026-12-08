@@ -36,6 +36,11 @@ export type CompetitorError = keyof typeof competitorErrors;
 
 const labelSchema = z.string().trim().min(1).max(80);
 
+export const gapSelectionSchema = z.preprocess(
+  (value) => typeof value === "string" ? [value] : value,
+  z.array(z.union([z.literal(""), labelSchema])).max(6).optional(),
+);
+
 export const saveCompetitorSetSchema = z.strictObject({
   brandId: brandIdSchema,
   labels: z.array(labelSchema).max(5),

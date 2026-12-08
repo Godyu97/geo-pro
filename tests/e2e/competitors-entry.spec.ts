@@ -107,7 +107,7 @@ test("competitor analysis stays readable for long names, citations and a missing
     await expect(before.getByRole("cell").nth(4)).toHaveText("0");
 
     const answer = main.getByLabel("回答", { exact: true });
-    const finding = main.getByLabel(longName, { exact: true });
+    const finding = main.getByRole("combobox", { name: longName, exact: true });
     const saveMentions = main.getByRole("button", { name: "保存提及", exact: true });
     await expect(answer).toHaveValue("");
     await expect(finding).toHaveValue("");
@@ -125,8 +125,8 @@ test("competitor analysis stays readable for long names, citations and a missing
 
     const mention = async () => {
       await answer.selectOption({ index: 1 });
-      await main.getByLabel(shortName, { exact: true }).selectOption("true");
-      await main.getByLabel(longName, { exact: true }).selectOption("true");
+      await main.getByRole("combobox", { name: shortName, exact: true }).selectOption("true");
+      await main.getByRole("combobox", { name: longName, exact: true }).selectOption("true");
       await saveMentions.click();
       await expect(page).not.toHaveURL(/error=/);
     };
@@ -196,9 +196,13 @@ test("competitor analysis stays readable for long names, citations and a missing
     for (const copy of [
       { locale: "zh-CN", title: "竞品与来源", unordered: "这些提及没有明确顺序，不显示排名。", limited: "正文受限", support: "支持性未知", proposed: "待确认", share: "份额表",
         domains: "被引域名", counts: "citation.example.com · 去重页面 2 · 覆盖回答 2", candidate: "搜索候选",
+        gaps: "竞品提及缺口", gapCounts: "命中回答 1 条 · 因未知或缺判定无法确认 1 条", matched: "提及竞品：",
+        filter: "筛选缺口", api: "官方 API", gapsEmpty: "当前范围没有确认的竞品提及缺口。",
         original: "查看原回答", back: "返回引用列表", answer: "回答原文" },
       { locale: "en", title: "Competitors and sources", unordered: "These mentions have no explicit order, so no rank is shown.", limited: "Text limited", support: "Support unknown", proposed: "Proposed", share: "Share table",
         domains: "Cited domains", counts: "citation.example.com · Unique pages: 2 · Answers covered: 2", candidate: "Search candidate",
+        gaps: "Competitor mention gaps", gapCounts: "Matching answers: 1 · Inconclusive due to unknown or missing judgments: 1", matched: "Competitors mentioned: ",
+        filter: "Filter gaps", api: "Official API", gapsEmpty: "No confirmed competitor mention gaps in this scope.",
         original: "View original answer", back: "Back to citations", answer: "Answer text" },
     ]) {
       await context.addCookies([{ name: "geo-locale", value: copy.locale, url: origin }]);
@@ -222,9 +226,33 @@ test("competitor analysis stays readable for long names, citations and a missing
         }
         const table = main.getByRole("region", { name: copy.share, exact: true });
         await expect(table.getByRole("row", { name: shortName }).getByRole("cell").nth(3)).toHaveText("1");
+        const gaps = main.getByRole("region", { name: copy.gaps, exact: true });
+        await expect(gaps.getByText(copy.gapCounts, { exact: true })).toBeVisible();
+        const gapRow = gaps.getByRole("listitem");
+        await expect(gapRow).toHaveCount(1);
+        await expect(gapRow.getByText(question, { exact: true })).toBeVisible();
+        const expectedLabels = [longName, shortName].sort().join(" · ");
+        await expect(gapRow.getByText(copy.matched + expectedLabels, { exact: true })).toBeVisible();
         await expectNoOverflow(page);
         if (width === 375) {
           await page.screenshot({ path: testInfo.outputPath(`competitors-${copy.locale}.png`) });
+          const longCheckbox = gaps.getByRole("checkbox", { name: longName, exact: true });
+          await longCheckbox.focus();
+          await page.keyboard.press("Space");
+          await expect(longCheckbox).not.toBeChecked();
+          await activateFromKeyboard(page, gaps.getByRole("button", { name: copy.filter, exact: true }));
+          await expect(page).toHaveURL(/gapCompetitor=/);
+          await expect(gapRow.getByText(copy.matched + shortName, { exact: true })).toBeVisible();
+          await activateFromKeyboard(page, gaps.getByRole("link", { name: copy.original, exact: true }));
+          await expect(page).toHaveURL(`${origin}/dashboard/monitoring/evidence/${first.observation.id}`);
+          await expect(main.getByRole("region", { name: copy.answer, exact: true }).locator("p")).toHaveText(first.observation.answerText);
+          await page.goBack();
+          await expect(longCheckbox).not.toBeChecked();
+          await activateFromKeyboard(page, main.locator("nav").getByRole("link", { name: copy.api, exact: true }));
+          await expect(page).toHaveURL(/track=model_api/);
+          await expect(longCheckbox).not.toBeChecked();
+          await expect(gaps.getByText(copy.gapsEmpty, { exact: true })).toBeVisible();
+
           const scope = new URLSearchParams({ brandId: brandId!, track: "consumer_ui", version: "1" });
           const listPath = `/dashboard/monitoring/competitors?${scope}`;
           await page.goto(listPath);
@@ -309,26 +337,29 @@ test("competitor analysis stays readable for long names, citations and a missing
     await main.getByLabel("Competitor names (one per line, up to 5)", { exact: true }).fill("甲\n乙");
     await main.getByRole("button", { name: "Save set", exact: true }).click();
     await expect(main.getByRole("link", { name: "Version 2", exact: true })).toBeVisible();
+    const versionTwoGaps = main.getByRole("region", { name: "Competitor mention gaps", exact: true });
+    await expect(versionTwoGaps.getByText("No confirmed competitor mention gaps in this scope.", { exact: true })).toBeVisible();
+    await expect(versionTwoGaps.getByRole("link", { name: "View original answer", exact: true })).toHaveCount(0);
 
     let expectedCommon = 0;
     let expectedExcluded = 0;
     for (const entry of seeded.created) {
       await main.locator("select[name=observationId]").selectOption(entry.observationId);
       if (entry.questionId === q1Id) {
-        await main.getByLabel("甲", { exact: true }).selectOption("true");
-        await main.getByLabel("乙", { exact: true }).selectOption("false");
+        await main.getByRole("combobox", { name: "甲", exact: true }).selectOption("true");
+        await main.getByRole("combobox", { name: "乙", exact: true }).selectOption("false");
         expectedCommon += 1;
       } else if (entry.questionId === q2Id) {
-        await main.getByLabel("甲", { exact: true }).selectOption("false");
-        await main.getByLabel("乙", { exact: true }).selectOption("true");
+        await main.getByRole("combobox", { name: "甲", exact: true }).selectOption("false");
+        await main.getByRole("combobox", { name: "乙", exact: true }).selectOption("true");
         expectedCommon += 1;
       } else if (entry.questionId === q3Id) {
-        await main.getByLabel("甲", { exact: true }).selectOption("false");
-        await main.getByLabel("乙", { exact: true }).selectOption("false");
+        await main.getByRole("combobox", { name: "甲", exact: true }).selectOption("false");
+        await main.getByRole("combobox", { name: "乙", exact: true }).selectOption("false");
         expectedCommon += 1;
       } else {
-        await main.getByLabel("甲", { exact: true }).selectOption("unknown");
-        await main.getByLabel("乙", { exact: true }).selectOption("true");
+        await main.getByRole("combobox", { name: "甲", exact: true }).selectOption("unknown");
+        await main.getByRole("combobox", { name: "乙", exact: true }).selectOption("true");
         expectedExcluded += 1;
       }
       await main.getByRole("button", { name: "Save mentions", exact: true }).click();
@@ -525,8 +556,12 @@ test("competitor analysis stays readable for long names, citations and a missing
       await expect(main.locator(`#source-${first.citations[0].id}`)).toBeVisible();
 
       await outsider.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
-      expect((await outsiderPage.goto(`/dashboard/monitoring/competitors?brandId=${brandId}&track=consumer_ui`))?.status()).toBe(200);
-      await expect(outsiderPage.getByText(summary, { exact: true })).toBeVisible();
+      expect((await outsiderPage.goto(`/dashboard/monitoring/competitors?brandId=${brandId}&track=consumer_ui&version=1`))?.status()).toBe(200);
+      const readerMain = outsiderPage.getByRole("main");
+      await expect(readerMain.locator("#citation-sources").getByText(summary, { exact: true })).toBeVisible();
+      const readerGaps = readerMain.getByRole("region", { name: locale === "en" ? "Competitor mention gaps" : "竞品提及缺口", exact: true });
+      await expect(readerGaps.getByText(locale === "en" ? /^Matching answers: 1 ·/ : /^命中回答 1 条 ·/)).toBeVisible();
+      await expect(readerGaps.getByRole("listitem")).toHaveCount(0);
       await expect(outsiderPage.locator(`#source-${first.citations[0].id}`)).toHaveCount(0);
       await expect(outsiderPage.getByRole("link", { name: open, exact: true })).toHaveCount(0);
       await expectPrivateAnswerDenied(notFound);
@@ -591,8 +626,8 @@ test("ordered recommendations show appearance, first-place, and conditional mean
 
     // Unchecked ordered refuses position input
     await main.locator("select[name=observationId]").selectOption(unorderedObs);
-    await main.getByLabel("甲", { exact: true }).selectOption("true");
-    await main.getByLabel("乙", { exact: true }).selectOption("false");
+    await main.getByRole("combobox", { name: "甲", exact: true }).selectOption("true");
+    await main.getByRole("combobox", { name: "乙", exact: true }).selectOption("false");
     await main.getByLabel("位置 甲", { exact: true }).fill("1");
     await main.getByRole("button", { name: "保存提及", exact: true }).click();
     await expect(main.getByText("输入无效。", { exact: true })).toBeVisible();
@@ -600,8 +635,8 @@ test("ordered recommendations show appearance, first-place, and conditional mean
 
     // Record unordered observation with numbered headings in answer text
     await main.locator("select[name=observationId]").selectOption(unorderedObs);
-    await main.getByLabel("甲", { exact: true }).selectOption("true");
-    await main.getByLabel("乙", { exact: true }).selectOption("true");
+    await main.getByRole("combobox", { name: "甲", exact: true }).selectOption("true");
+    await main.getByRole("combobox", { name: "乙", exact: true }).selectOption("true");
     await main.getByRole("button", { name: "保存提及", exact: true }).click();
     await expect(main.getByText("这些提及没有明确顺序，不显示排名。", { exact: true })).toBeVisible();
     await expect(main.getByRole("region", { name: "有序推荐表现表", exact: true })).toHaveCount(0);
@@ -610,9 +645,9 @@ test("ordered recommendations show appearance, first-place, and conditional mean
 
     // Saved unordered mention cannot be rewritten to ordered
     await main.locator("select[name=observationId]").selectOption(unorderedObs);
-    await main.getByLabel("甲", { exact: true }).selectOption("true");
+    await main.getByRole("combobox", { name: "甲", exact: true }).selectOption("true");
     await main.getByLabel("位置 甲", { exact: true }).fill("1");
-    await main.getByLabel("乙", { exact: true }).selectOption("false");
+    await main.getByRole("combobox", { name: "乙", exact: true }).selectOption("false");
     await main.getByLabel("这条回答是有序推荐", { exact: true }).check();
     await main.getByRole("button", { name: "保存提及", exact: true }).click();
     await expect(main.getByText("操作冲突。", { exact: true })).toBeVisible();
@@ -627,9 +662,9 @@ test("ordered recommendations show appearance, first-place, and conditional mean
     ];
     for (const [index, entry] of orderedEntries.entries()) {
       await main.locator("select[name=observationId]").selectOption(entry.id);
-      await main.getByLabel("甲", { exact: true }).selectOption(entry.jiaState);
+      await main.getByRole("combobox", { name: "甲", exact: true }).selectOption(entry.jiaState);
       await main.getByLabel("位置 甲", { exact: true }).fill(entry.jiaPos);
-      await main.getByLabel("乙", { exact: true }).selectOption("false");
+      await main.getByRole("combobox", { name: "乙", exact: true }).selectOption("false");
       await main.getByLabel("位置 乙", { exact: true }).fill("");
       await main.getByLabel("这条回答是有序推荐", { exact: true }).check();
       await main.getByRole("button", { name: "保存提及", exact: true }).click();
@@ -690,7 +725,7 @@ test("ordered recommendations show appearance, first-place, and conditional mean
     await main.getByRole("button", { name: "Save set", exact: true }).click();
     await expect(main.getByRole("link", { name: "Version 2", exact: true })).toBeVisible();
     await main.locator("select[name=observationId]").selectOption(orderedObs3);
-    await main.getByLabel("己", { exact: true }).selectOption("false");
+    await main.getByRole("combobox", { name: "己", exact: true }).selectOption("false");
     await main.getByLabel("This answer is an ordered recommendation", { exact: true }).check();
     await main.getByRole("button", { name: "Save mentions", exact: true }).click();
     const v2Rank = main.getByRole("region", { name: "Ordered recommendation table", exact: true });
