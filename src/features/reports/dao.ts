@@ -199,10 +199,10 @@ export class ReportDao {
     return row ? z.object({ brandId: z.string().min(1), ownerId: z.string().min(1) }).parse(row) : null;
   }
 
-  async findSnapshot(ownerId: string, snapshotId: string) {
+  async findSnapshot(ownerId: string, snapshotId: string, brandId?: string) {
     const [row] = await this.query(
-      `SELECT ${snapshotColumns} FROM report_snapshot WHERE id = ? AND owner_id = ?`,
-      [snapshotId, ownerId],
+      `SELECT ${snapshotColumns} FROM report_snapshot WHERE id = ? AND owner_id = ?${brandId ? " AND brand_id = ?" : ""}`,
+      brandId ? [snapshotId, ownerId, brandId] : [snapshotId, ownerId],
     );
     return row ? snapshotRow.parse(row) : null;
   }

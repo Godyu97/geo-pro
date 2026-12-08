@@ -3,16 +3,20 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
+import { EvidenceDao } from "../../src/features/evidence/dao.ts";
 import { ReportDao } from "../../src/features/reports/dao.ts";
 import {
   listReports,
   readSnapshot,
+  readSnapshotSamples,
   referencedObservationIds,
   snapshotViews,
 } from "../../src/features/reports/commands.ts";
 import { saveStoredObject } from "../../src/features/stored-objects/commands.ts";
+import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { testDatabase } from "../maintenance/helpers.mjs";
+import { correctRecommendation } from "./saved-observations.mjs";
 
 const time = "2026-11-25T09:00:00.000Z";
 const storageEnv = {
@@ -177,10 +181,25 @@ for (const kind of ["sqlite", "postgresql"]) {
     await insertObservation(ids.dropD, brandId, owner);
     await insertObservation(ids.foreignId, otherBrandId, outsider);
 
-    const side = (observationIds) => ({ numerator: 1, denominator: 1, rate: 1, observation_ids: observationIds });
+    const evidence = new EvidenceDao(db);
+    const pins = {};
+    for (const observationId of [ids.keepA, ids.dropC, ids.keepB, ids.dropD]) {
+      const id = randomUUID();
+      await evidence.insertAnalysis({
+        id, observationId, brandId, version: 1, entityVersion: 1, ruleVersion: "fixture-v1",
+        mentioned: "true", recommended: "false", officialSiteCited: "unknown", evidenceSpan: "原文片段",
+        status: "classified", revisedFrom: null, reason: null, reviewerId: null, createdAt: time,
+      });
+      pins[observationId] = { analysis_id: id, analysis_version: 1 };
+    }
+    const side = (observationIds) => ({
+      numerator: Math.min(1, observationIds.length), denominator: observationIds.length,
+      rate: observationIds.length ? 1 / observationIds.length : null, observation_ids: observationIds,
+    });
     const currentDocument = {
       schema_version: "report-v4",
       delta_marker: 12.5,
+      evidence: pins,
       comparisons: {
         mention_rate: { queries: [{ query_id: "q1", before: side([ids.keepA, ids.dropC]), after: side([ids.keepB]) }] },
         recommendation_rate: { queries: [{ query_id: "q1", before: side([ids.keepA]), after: side([ids.dropD]) }] },
@@ -313,6 +332,49 @@ for (const kind of ["sqlite", "postgresql"]) {
     const chunk = await insertInline(chunkDocument, 0, "2026-11-25T09:00:00.000Z");
     const preservedObjects = storageBytes(storage);
 
+    const selection = { brandId, snapshotId: currentId, metric: "mention_rate", question: "q1", window: "before" };
+    await correctRecommendation(db, ids.keepA, { evidenceSpan: "changed", createdAt: "2026-11-26T09:00:00.000Z" });
+    assert.equal((await evidence.latestAnalysis(ids.keepA)).version, 2);
+    const tracedSamples = trace(db);
+    const frozen = await readSnapshotSamples(tracedSamples.connection, owner, selection, options);
+    assert.equal(frozen.denominator, 2);
+    assert.deepEqual(frozen.samples.map((sample) => [sample.observationId, sample.state, sample.analysis.version]), [
+      [ids.keepA, "readable", 1], [ids.dropC, "readable", 1],
+    ]);
+    assert.equal(frozen.samples[0].analysis.recommended, "false");
+    assert.equal(frozen.samples[0].analysis.evidenceSpan, "原文片段");
+    assert.equal(frozen.samples[0].answerText, "合成回答");
+    const batch = tracedSamples.queries.filter((entry) => entry.sql.includes("JOIN answer_observation"));
+    assert.equal(batch.length, 1);
+    assert.deepEqual(batch[0].values, [ids.keepA, pins[ids.keepA].analysis_id, ids.dropC, pins[ids.dropC].analysis_id, owner, brandId]);
+    const prefix = kind === "sqlite" ? "EXPLAIN QUERY PLAN" : "EXPLAIN (ANALYZE, BUFFERS)";
+    const plan = (await db.query(`${prefix} ${batch[0].sql}`, batch[0].values)).map((row) => row.detail ?? row["QUERY PLAN"]);
+    t.diagnostic(`${kind} frozen denominator plan ${plan.join(" / ")}`);
+    const bulkTrace = trace(db);
+    const bulk = await readSnapshotSamples(bulkTrace.connection, owner, {
+      ...selection, snapshotId: chunk.id, metric: "recommendation_rate", question: "q-chunk",
+    }, options);
+    assert.equal(bulk.samples.length, 51);
+    assert.equal(bulkTrace.queries.filter(({ sql }) => sql.includes("JOIN answer_observation")).length, 1);
+    const after = await readSnapshotSamples(db, owner, { ...selection, window: "after" }, options);
+    assert.deepEqual(after.samples.map((sample) => [sample.observationId, sample.analysis.version]), [[ids.keepB, 1]]);
+    const recommendation = await readSnapshotSamples(db, owner, { ...selection, metric: "recommendation_rate" }, options);
+    assert.deepEqual(recommendation.samples.map((sample) => sample.observationId), [ids.keepA]);
+    const unrecorded = await readSnapshotSamples(db, owner, {
+      ...selection, snapshotId: historical.id, metric: "recommendation_rate", question: "q-old",
+    }, options);
+    assert.deepEqual(unrecorded.samples.map(({ observationId, state, answerText }) => [observationId, state, answerText]),
+      [[ids.keepA, "analysis_unavailable", "合成回答"]]);
+    const foreignSamples = await readSnapshotSamples(db, owner, { ...selection, snapshotId: foreign.id, question: "q-foreign" }, options);
+    assert.deepEqual(foreignSamples.samples, [{ observationId: ids.foreignId, state: "source_missing" }]);
+    assert.deepEqual(await readSnapshotSamples(db, outsider, { ...selection, brandId: otherBrandId }, options), { error: "NOT_FOUND" });
+    const readOnly = await account("Source read only");
+    assert.ok((await grantBrandMember(db, owner, { userId: readOnly, brandId, role: "read_only", expiresAt: null }, time)).grant);
+    const deniedSamples = trace(db);
+    assert.deepEqual(await readSnapshotSamples(deniedSamples.connection, readOnly, selection, options), { error: "NOT_FOUND" });
+    assert.deepEqual(await readSnapshotSamples(deniedSamples.connection, outsider, selection, options), { error: "NOT_FOUND" });
+    assert.equal(deniedSamples.queries.some(({ sql }) => sql.includes("report_snapshot") || sql.includes("answer_observation")), false);
+
     const before = await listReports(db, owner, brandId, 20, options);
     assert.equal(before.error, undefined);
     assert.equal(before.sources[currentId].sourceMissing, false);
@@ -326,6 +388,11 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(foreignRow.length, 1);
 
     await queryWithParameters(db, "DELETE FROM answer_observation WHERE id IN (?, ?)", [ids.dropC, ids.dropD]);
+    const missing = await readSnapshotSamples(db, owner, selection, options);
+    assert.equal(missing.denominator, 2);
+    assert.deepEqual(missing.samples.map((sample) => [sample.observationId, sample.state]), [
+      [ids.keepA, "readable"], [ids.dropC, "source_missing"],
+    ]);
     const traced = trace(db);
     const listed = await listReports(traced.connection, owner, brandId, 20, options);
     const observationQueries = traced.queries.filter((query) => query.sql.includes("FROM answer_observation"));

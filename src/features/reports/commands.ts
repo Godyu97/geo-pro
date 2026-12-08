@@ -9,6 +9,7 @@ import { LeadQualityDao } from "../business-feedback/quality-dao.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { ContentDao } from "../content/dao.ts";
 import { CrawlerObservationDao } from "../data-connections/crawler-dao.ts";
+import { canReadOriginalAnswer } from "../evidence/commands.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { saveStoredObject, type ObjectStorageClient } from "../stored-objects/commands.ts";
@@ -38,6 +39,7 @@ import { readExecution, readMetricConclusions, readVisits, type ExecutionReading
 import { buildSnapshotDocument, fingerprintBytes, renderSnapshotHtml } from "./snapshot.ts";
 import { loadSnapshotComparisons, snapshotMetrics, type SnapshotMetric } from "./snapshot-comparisons.ts";
 import { snapshotMembershipSchema, type SnapshotMembership } from "./snapshot-membership.ts";
+import { resolveSnapshotSamples, snapshotQuestionCounts, type SnapshotSampleSelection } from "./snapshot-samples.ts";
 import { extractComparisonSummaryData, type ComparisonSummaryData, type SnapshotSummaryInput } from "./summary-export.ts";
 import { orderedWindowBounds } from "./window-observations.ts";
 
@@ -681,6 +683,26 @@ export async function readSnapshotSummaryInput(
   };
 }
 
+export async function readSnapshotSamples(
+  db: QueryConnection,
+  actorId: string,
+  selection: SnapshotSampleSelection,
+  options: SnapshotStorageOptions = {},
+) {
+  const scope = await authorizeBrandViewer(db, actorId, selection.brandId);
+  if (!scope || !canReadOriginalAnswer(scope.role, scope.isPlatformAdmin)) return { error: "NOT_FOUND" as const };
+  const snapshot = await new ReportDao(db).findSnapshot(scope.ownerId, selection.snapshotId, selection.brandId);
+  if (!snapshot) return { error: "NOT_FOUND" as const };
+  const loaded = (await loadSnapshotDocuments(db, scope.ownerId, [snapshot], options)).get(snapshot.id);
+  if (loaded?.status !== "ready" || (inlineSnapshot(snapshot) && fingerprintBytes(loaded.text) !== snapshot.jsonSha256)) {
+    return { error: "SERVICE_UNAVAILABLE" as const };
+  }
+  const document = parseSnapshotDocument(loaded.text);
+  if (!document) return { error: "SERVICE_UNAVAILABLE" as const };
+  const samples = await resolveSnapshotSamples(db, scope.ownerId, selection, document);
+  return samples ?? { error: "NOT_FOUND" as const };
+}
+
 export async function listReports(
   db: QueryConnection,
   ownerId: string,
@@ -759,6 +781,7 @@ export type SnapshotSourceView = {
 export type SnapshotView = SnapshotBodyView & {
   source: SnapshotSourceView;
   summary?: ComparisonSummaryData;
+  questions?: ReturnType<typeof snapshotQuestionCounts>;
 };
 
 const observationIdValue = z.string().min(1).max(200);
@@ -899,7 +922,8 @@ async function loadSnapshotDocuments(
     const byId = new Map(objects.map((row) => [row.id, row]));
     await Promise.all(rows.map(async (snapshot) => {
       const row = snapshot.jsonObjectId ? byId.get(snapshot.jsonObjectId) : undefined;
-      if (!row || row.status !== "ready" || row.class !== "report-snapshot" || row.fileName !== reportJsonName
+      if (!row || row.status !== "ready" || row.class !== "report-snapshot" || row.visibility !== "internal"
+        || row.fileName !== reportJsonName || row.contentType !== "application/json"
         || row.sha256 !== snapshot.jsonSha256 || !row.objectKey) {
         loaded.set(snapshot.id, { status: "unavailable" });
         return;
@@ -1016,7 +1040,10 @@ export async function snapshotViews(
         document: doc,
       })
       : undefined;
-    views.set(snapshot.id, { ...body, source, ...(summary ? { summary } : {}) });
+    views.set(snapshot.id, {
+      ...body, source, ...(summary ? { summary } : {}),
+      ...(doc ? { questions: snapshotQuestionCounts(doc) } : {}),
+    });
   }
   return views;
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { resolveSnapshotSamples, snapshotQuestionCounts } from "../../src/features/reports/snapshot-samples.ts";
 import { readSnapshotBusiness } from "../../src/features/reports/business-feedback.ts";
 import {
   conclusionSentence,
@@ -162,6 +163,23 @@ test("saved conclusions stay on their own metrics and the four layers stay apart
   assert.match(section(en, "business-feedback"), /Identified-referral conversion N\/A/);
   assert.equal(en.includes("no effect"), false);
   assert.equal(en.includes("无效果"), false);
+});
+
+test("a historical denominator with no complete membership cannot use whole-window IDs", async () => {
+  const db = { query: () => assert.fail("Missing denominator membership must not query observations") };
+  const document = {
+    metric: "mention_rate",
+    window_observation_ids: { before: ["other-answer"], after: ["different-answer"] },
+    queries: [{ query_id: "q1", before: { numerator: 1, denominator: 2 }, after: { numerator: 0, denominator: 1 } }],
+  };
+  assert.deepEqual(snapshotQuestionCounts(document), [{
+    metric: "mention_rate", questions: [{ id: "q1", before: { numerator: 1, denominator: 2 }, after: { numerator: 0, denominator: 1 } }],
+  }]);
+  const selection = { brandId: "brand", snapshotId: "snapshot", metric: "mention_rate", question: "q1", window: "before" };
+  assert.deepEqual(await resolveSnapshotSamples(db, "owner", selection, document), {
+    numerator: 1, denominator: 2, state: "membership_unavailable",
+  });
+  assert.equal(await resolveSnapshotSamples(db, "owner", { ...selection, metric: "recommendation_rate" }, document), null);
 });
 
 test("a cleared historical snapshot is not relabeled as observed improvement", () => {

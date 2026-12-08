@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { headers } from "next/headers";
+import { notFound } from "next/navigation";
 
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
@@ -15,10 +16,11 @@ import { brandIntakeOrigin } from "@/features/brands/intake";
 import { ApplyMockRetestButton } from "@/features/functional-mock/run-buttons";
 import { Button } from "@/components/ui/button";
 import { ContentDao } from "@/features/content/dao";
+import { canReadOriginalAnswer } from "@/features/evidence/commands";
 import { generateSavedSnapshotAction, reviseSavedSnapshotAction, saveReportDecisionAction } from "./actions";
 import { businessFeedbackLines } from "./business-feedback";
 import { presentSnapshotCost } from "./cost-copy";
-import { listBrandDecisions, listReports, snapshotViews, type ReportDecisionView, type SnapshotCostView, type SnapshotExclusion, type SnapshotSourceView, type SnapshotView } from "./commands";
+import { listBrandDecisions, listReports, readSnapshotSamples, snapshotViews, type ReportDecisionView, type SnapshotCostView, type SnapshotExclusion, type SnapshotSourceView, type SnapshotView } from "./commands";
 import { reportDecisionActions, type ReportDecisionAction } from "./contracts";
 import { conclusionSentence, executionSentence, visitSentences } from "./reading";
 import { ComparisonSummaryDetail, SnapshotLimitationsBlock, SnapshotScopeMeta } from "./comparison-summary-section";
@@ -27,6 +29,8 @@ import { ReportEntryPanel, type ReportPublicationOption } from "./report-entry-p
 import { readSavedWindows, readTodoProgress } from "./window-observations";
 import { m0StageGate } from "./m0-stage-gate";
 import { snapshotMetricLabels } from "./snapshot";
+import { sampleWindowLabels, snapshotReadHref, snapshotSamplesHref, SnapshotDenominators, SnapshotSampleResults } from "./snapshot-sample-section";
+import { snapshotSampleSelection } from "./snapshot-samples";
 import { snapshotMetrics, type SnapshotMetric } from "./snapshot-comparisons";
 import type { ReportError } from "./contracts";
 import type { ReportSnapshotRow } from "./dao";
@@ -384,7 +388,8 @@ function ReportCanvas({
 export default async function ReportsListPage({
   searchParams,
 }: {
-  searchParams: Promise<{ brandId?: string; publicationId?: string; snapshotId?: string; error?: string; notice?: string }>;
+  searchParams: Promise<{ brandId?: string; publicationId?: string; snapshotId?: string; error?: string; notice?: string;
+    metric?: string; question?: string; window?: string }>;
 }) {
   const session = await requireSession();
   const t = await getTranslator("reports");
@@ -399,6 +404,42 @@ export default async function ReportsListPage({
     ? params.error
     : null;
   const connection = getConnection();
+  if (params.metric !== undefined || params.question !== undefined || params.window !== undefined) {
+    const selection = snapshotSampleSelection.safeParse(params);
+    if (!selection.success) notFound();
+    const { brandId, snapshotId, metric, question, window } = selection.data;
+    const result = await readSnapshotSamples(connection, session.user.id, selection.data).catch(() => {
+      console.error("report-snapshot-samples-read-failed", { brandId });
+      return { error: "SERVICE_UNAVAILABLE" as const };
+    });
+    if ("error" in result && result.error === "NOT_FOUND") notFound();
+    return (
+      <ReportCanvas
+        title={t("snapshotSamplesTitle")}
+        summary={"error" in result ? <p role="alert">{t("snapshotSamplesUnavailable")}</p> : (
+          <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+            {t(snapshotMetricLabels[metric])} · {t(sampleWindowLabels[window])} · {t("comparisonQuestion")} {question}
+          </p>
+        )}
+        primary={(
+          <div className="flex flex-wrap gap-2 print:hidden">
+            <Button asChild variant="outline" className={actionClass}>
+              <a href={`${snapshotReadHref(brandId, snapshotId)}#snapshot-denominators`}>{t("snapshotSamplesBack")}</a>
+            </Button>
+            {"error" in result ? (
+              <Button asChild className={actionClass}>
+                <a href={snapshotSamplesHref(selection.data)}>{t("reload")}</a>
+              </Button>
+            ) : null}
+          </div>
+        )}
+        relatedLabel={t("relatedEntries")}
+        related={[]}
+      >
+        {"error" in result ? null : <SnapshotSampleResults result={result} t={t} />}
+      </ReportCanvas>
+    );
+  }
   const requestedBrand = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
   const scope = await workspaceBrandViewer(connection, session.user.id, requestedBrand);
   const reportsHref = requestedBrand
@@ -573,6 +614,9 @@ export default async function ReportsListPage({
           ) : (
             <SnapshotReading id={requestedSnapshot.id} brandId={brandId} view={focusedView} locale={locale} t={t} />
           )}
+          {focusedView?.questions && canReadOriginalAnswer(scope.role, scope.isPlatformAdmin) ? (
+            <SnapshotDenominators brandId={brandId} snapshotId={requestedSnapshot.id} metrics={focusedView.questions} t={t} />
+          ) : null}
           <SnapshotExclusions excluded={focusedView?.excluded ?? []} t={t} />
           <SnapshotDecision
             rows={decisionsBySnapshot.get(requestedSnapshot.id) ?? []}

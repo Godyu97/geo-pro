@@ -401,7 +401,10 @@ test("report snapshots keep the current download readable and recoverable", asyn
         new URL(response.url()).pathname === "/dashboard/reports" && response.request().method() === "POST"
       ));
       await card.getByRole("button", { name: copy["zh-CN"].decisionSave, exact: true }).click();
-      expect((await saved).status()).toBeLessThan(400);
+      const response = await saved;
+      expect(response.status()).toBeLessThan(400);
+      await response.finished();
+      await expect(card.locator('input[name="action"]:checked')).toHaveCount(0);
     };
     await zhCard.getByRole("radio", { name: copy["zh-CN"].decisionObserve, exact: true }).check();
     await saveDecision(zhCard);
@@ -901,6 +904,87 @@ test("report page starts a saved-observation comparison without typed samples", 
     await expect(hidden.getByRole("button", { name: entryCopy.en.submit, exact: true })).toHaveCount(0);
     await expectNoOverflow(stranger);
     await stranger.screenshot({ path: `${shots}/hidden-en-375.png`, fullPage: false });
+
+    const snapshotPath = `${href}&snapshotId=${snapshotId}`;
+    const frozenQuestion = document.comparisons.recommendation_rate.queries.find((row: { after: { observation_ids: string[] } }) =>
+      row.after.observation_ids.includes(after.samples[1].observationId));
+    const citationQuestion = document.comparisons.official_site_citation_rate.queries[0];
+    const rawAnswer = "Synthetic answer for isolated report tests";
+    let privatePath = "";
+    for (const locale of ["zh-CN", "en"] as const) {
+      const chinese = locale === "zh-CN";
+      const title = chinese ? "冻结回答样本" : "Frozen answer samples";
+      const revision = chinese ? "分析第 1 版 · 规则 fixture-v1" : "Analysis version 1 · Rule fixture-v1";
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      for (const [metric, question, window] of [
+        ["recommendation_rate", frozenQuestion, "before"],
+        ["recommendation_rate", frozenQuestion, "after"],
+        ["official_site_citation_rate", citationQuestion, "before"],
+      ] as const) {
+        await page.setViewportSize({ width: 375, height: 800 });
+        await page.goto(snapshotPath);
+        const link = page.locator(`a[href*="metric=${metric}&question=${question.query_id}&window=${window}"]:visible`);
+        privatePath = (await link.getAttribute("href")) ?? "";
+        await Promise.all([page.waitForURL((url) => url.pathname + url.search === privatePath), activateFromKeyboard(page, link)]);
+        await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+        const samples = page.getByRole("region", { name: title });
+        const expected: string[] = question[window].observation_ids;
+        for (const width of [375, 768, 1440]) {
+          await page.setViewportSize({ width, height: 800 });
+          await expect(samples.getByRole("heading")).toHaveText(expected.map((id) => `${chinese ? "样本" : "Sample"} ${id}`));
+          await expect(samples.getByText(rawAnswer)).toHaveCount(expected.length);
+          await expect(samples.getByText(revision)).toHaveCount(expected.length);
+          await expectNoOverflow(page);
+          if (width === 375 && metric === "recommendation_rate" && window === "after") {
+            await page.screenshot({ path: `${shots}/frozen-${locale}-375.png`, fullPage: true });
+          }
+        }
+        await page.reload();
+        await expect(samples.getByText(revision)).toHaveCount(expected.length);
+        await page.getByRole("link", { name: chinese ? "返回快照" : "Back to the snapshot", exact: true }).click();
+        await expect(page.locator("#snapshot-denominators")).toBeVisible();
+      }
+    }
+
+    const deniedPage = await outsider.request.get(privatePath);
+    expect(await deniedPage.text()).not.toContain(rawAnswer);
+    await stranger.goto(privatePath);
+    await expect(stranger.getByRole("heading", { name: "Page not found", exact: true })).toBeVisible();
+    const grant = await context.request.post("/api/settings/team/grants", {
+      headers: { Origin: origin }, data: { userId: accounts[1]?.userId, brandId, role: "read_only" },
+    });
+    expect(grant.status()).toBe(200);
+    await stranger.goto(snapshotPath);
+    await expect(stranger.getByRole("heading", { name: "Retest Comparison Summary", exact: true })).toBeVisible();
+    await expect(stranger.locator("#snapshot-denominators")).toHaveCount(0);
+    const share = await post(context, "/api/reports/shares", {
+      brandId, snapshotId, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    });
+    await stranger.goto(`/dashboard/reports/shares/${share.share.id}`);
+    await expect(stranger.getByRole("heading", { name: "Controlled white-label preview", exact: true })).toBeVisible();
+    await expect(stranger.locator("#snapshot-denominators")).toHaveCount(0);
+    await expect(stranger.getByRole("main")).not.toContainText(rawAnswer);
+    const deniedReadOnly = await outsider.request.get(privatePath);
+    expect(await deniedReadOnly.text()).not.toContain(rawAnswer);
+    await stranger.goto(privatePath);
+    await expect(stranger.getByRole("heading", { name: "Page not found", exact: true })).toBeVisible();
+
+    const htmlPath = `/api/reports/snapshots/${snapshotId}?format=html`;
+    const savedHtml = await (await context.request.get(htmlPath)).text();
+    expect(savedHtml).not.toContain(rawAnswer);
+    const removed = citationQuestion.before.observation_ids[0];
+    const sql = postgres(localDatabaseURL(), { max: 1 });
+    try {
+      await sql`delete from answer_observation where id = ${removed} and brand_id = ${brandId}`;
+    } finally {
+      await sql.end();
+    }
+    await page.goto(privatePath);
+    await expect(page.getByText("Original answer missing", { exact: true })).toBeVisible();
+    await expect(page.getByText(`Frozen numerator / denominator: ${citationQuestion.before.numerator}/${citationQuestion.before.denominator}`)).toBeVisible();
+    expect(await (await context.request.get(htmlPath)).text()).toBe(savedHtml);
+    expect(await (await context.request.get(`/api/reports/snapshots/${snapshotId}?format=json`)).text()).toBe(body);
+    console.info(`Issue 285 browser: ${snapshotId.slice(0, 8)}, frozen version 1 after revision, removed ${removed.slice(0, 8)}, both artifacts preserved.`);
   } finally {
     await outsider.close();
     const sql = postgres(localDatabaseURL(), { max: 1 });
