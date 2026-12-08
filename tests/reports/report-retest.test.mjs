@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { analysisRuleVersion } from "../../src/features/evidence/rules.ts";
+import { EvidenceDao } from "../../src/features/evidence/dao.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
 import {
   generateReport,
@@ -21,10 +22,12 @@ import { correctRecommendation, saveComparisonFixture, saveLateObservation, save
 import { loadSnapshotComparisons, snapshotObservationsQuery } from "../../src/features/reports/snapshot-comparisons.ts";
 import {
   generateSavedSnapshot,
+  previewSavedComparison,
   requestSavedComparison,
   requestSavedReminder,
   reviseSavedSnapshot,
   savedComparisonSchema,
+  savedComparisonPreviewSchema,
 } from "../../src/features/reports/saved-retest.ts";
 import { windowObservationsQuery } from "../../src/features/reports/window-observations.ts";
 
@@ -147,6 +150,17 @@ test("saved comparison form rejects caller-supplied samples", () => {
     samples: [{ observationId: randomUUID(), numerator: 50, denominator: 100 }],
   });
   assert.equal(parsed.success, false);
+  assert.equal(savedComparisonPreviewSchema.safeParse({
+    brandId: randomUUID(),
+    intent: "diagnostic",
+    track: "model_api",
+    timezone: "Asia/Shanghai",
+    beforeStart: "2026-11-01",
+    beforeEnd: "2026-11-08",
+    afterStart: "2026-11-08",
+    afterEnd: "2026-11-09",
+    beforeCount: 500,
+  }).success, false);
 });
 
 test("pure rules: AC-M0-12-1 common three exclude modified", () => {
@@ -186,6 +200,71 @@ test("pure rules: D+7 progress before due", () => {
 });
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: saved-window preview is bounded, read-only, and rechecked on submission`, async (t) => {
+    const { db, owner, brandId } = await setup(t, kind);
+    const fixture = await saveComparisonFixture(db, owner, brandId);
+    const input = {
+      brandId, track: "model_api", intent: "diagnostic", timezone: "Asia/Shanghai",
+      beforeStart: "2026-11-01", beforeEnd: "2026-11-08",
+      afterStart: "2026-11-08", afterEnd: "2026-11-09",
+    };
+    const preview = (changes = {}) => previewSavedComparison(db, owner, { ...input, ...changes });
+    const submit = () => requestSavedComparison(db, owner, { ...input, operationId: randomUUID(), locale: "en" }, clock);
+    const counts = () => queryWithParameters(db, `SELECT
+      (SELECT count(*) FROM report_retest) AS retests,
+      (SELECT count(*) FROM report_snapshot) AS snapshots,
+      (SELECT count(*) FROM monitoring_attempt) AS sampling_attempts,
+      (SELECT count(*) FROM quota_attempt) AS cost_records`, []);
+
+    const justBefore = "2026-11-07T15:59:59.999Z";
+    const boundary = "2026-11-07T16:00:00.000Z";
+    const beforeId = fixture.before.samples[3].observationId;
+    const afterId = fixture.after.samples[0].observationId;
+    const move = (id, at) => queryWithParameters(db, "UPDATE answer_observation SET captured_at = ? WHERE id = ?", [at, id]);
+    await move(beforeId, boundary);
+    await move(afterId, boundary);
+    assert.deepEqual(await preview(), { before: { count: 3 }, after: { count: 2 } });
+    await move(beforeId, justBefore);
+    assert.deepEqual(await preview(), { before: { count: 4 }, after: { count: 1 } });
+    await move(beforeId, "2026-11-10T12:00:00.000Z");
+    await move(afterId, "2026-11-10T12:00:00.000Z");
+
+    const originalCounts = await counts();
+    for (let check = 0; check < 10; check += 1) {
+      assert.deepEqual(await preview(), { before: { count: 3 }, after: { count: 0 } });
+    }
+    assert.deepEqual(await counts(), originalCounts);
+    assert.deepEqual(await preview({ track: "consumer_ui" }), { before: { count: 0 }, after: { count: 0 } });
+    assert.deepEqual(await preview({ beforeStart: "2026-11-09" }), {
+      before: { error: "INVALID_WINDOW_RANGE" }, after: { count: 0 },
+    });
+    assert.deepEqual(await preview({ beforeEnd: "2026-11-09" }), { error: "WINDOWS_NOT_ORDERED" });
+    assert.deepEqual(await preview({ timezone: "Invalid/Zone" }), { error: "INVALID_INPUT" });
+    assert.deepEqual(await submit(), { error: "WINDOWS_MISSING_ANSWERS" });
+
+    await move(afterId, boundary);
+    const source = await new EvidenceDao(db).observationForOwner(owner, beforeId);
+    const addedIds = Array.from({ length: 498 }, () => randomUUID());
+    await db.transaction(async (transaction) => {
+      const evidence = new EvidenceDao(transaction);
+      for (const id of addedIds.slice(0, 497)) {
+        await evidence.insertObservation({ ...source, id, slotId: null, capturedAt: justBefore });
+      }
+    });
+    assert.deepEqual(await preview(), { before: { count: 500 }, after: { count: 1 } });
+    assert.ok((await submit()).retest, "500 answers may be submitted");
+    await new EvidenceDao(db).insertObservation({ ...source, id: addedIds[497], slotId: null, capturedAt: justBefore });
+    assert.deepEqual(await preview(), { before: { overLimit: true }, after: { count: 1 } });
+    const beforeRejection = await counts();
+    assert.deepEqual(await submit(), { error: "INVALID_INPUT" });
+    assert.deepEqual(await counts(), beforeRejection, "a prior 500-answer preview cannot bypass the limit");
+
+    await queryWithParameters(db, "UPDATE answer_observation SET captured_at = ? WHERE slot_id IS NULL AND brand_id = ?", [boundary, brandId]);
+    await move(beforeId, boundary);
+    await move(fixture.after.samples[1].observationId, boundary);
+    assert.deepEqual(await preview(), { before: { count: 3 }, after: { overLimit: true } });
+  });
+
   test(`${kind}: AC-M0-12-1/2/3 + ownership + purge`, async (t) => {
     const { db, owner, outsider, brandId } = await setup(t, kind);
     const storage = memoryStorage();

@@ -21,14 +21,13 @@ import {
 import { resolveLoopGate } from "./rules.ts";
 import { loadSnapshotComparisons } from "./snapshot-comparisons.ts";
 import { readFrozenSnapshotWindows } from "./snapshot-membership.ts";
-import { orderedWindowBounds, readSavedWindows, windowObservationsQuery, type SavedWindows } from "./window-observations.ts";
+import { inspectWindowBounds, orderedWindowBounds, readSavedWindows, windowObservationsQuery, windowSampleLimit, type SavedWindows, type WindowRangeError } from "./window-observations.ts";
 
 const day = z.iso.date();
 const localeSchema = z.enum(["zh-CN", "en"]).default("zh-CN");
 
-export const savedComparisonSchema = z.strictObject({
+export const savedComparisonPreviewSchema = z.strictObject({
   brandId: brandIdSchema,
-  operationId: z.string().uuid(),
   intent: reportIntentSchema,
   track: reportTrackSchema,
   timezone: z.string().min(1).max(80),
@@ -37,6 +36,11 @@ export const savedComparisonSchema = z.strictObject({
   afterStart: day,
   afterEnd: day,
   publicationId: brandIdSchema.optional(),
+});
+type SavedComparisonPreviewInput = z.infer<typeof savedComparisonPreviewSchema>;
+
+export const savedComparisonSchema = savedComparisonPreviewSchema.extend({
+  operationId: z.string().uuid(),
   locale: localeSchema,
 });
 export type SavedComparisonInput = z.infer<typeof savedComparisonSchema>;
@@ -121,10 +125,48 @@ async function windowIds(
   if (beforeIds.length === 0 || afterIds.length === 0) {
     return { error: "WINDOWS_MISSING_ANSWERS" as const };
   }
-  if (beforeIds.length > 500 || afterIds.length > 500) {
+  if (beforeIds.length > windowSampleLimit || afterIds.length > windowSampleLimit) {
     return { error: "INVALID_INPUT" as const };
   }
   return { beforeIds, afterIds };
+}
+
+async function comparisonRange(db: QueryConnection, ownerId: string, input: SavedComparisonPreviewInput) {
+  const publication = await publicationEffect(db, ownerId, input.brandId, input.publicationId);
+  if (publication.error) return { error: publication.error };
+  const windows: SavedWindows = {
+    before: { start: input.beforeStart, endExclusive: input.beforeEnd },
+    after: { start: input.afterStart, endExclusive: input.afterEnd },
+  };
+  const gate = resolveLoopGate({ requestedIntent: input.intent, effectiveAt: publication.effectiveAt });
+  const effectiveAt = gate.allowedIntent === "business_loop" ? publication.effectiveAt : undefined;
+  return { publication, windows, gate, effectiveAt };
+}
+
+type WindowBounds = Exclude<ReturnType<typeof inspectWindowBounds>, { error: string }>;
+export type SavedWindowPreview = { error: WindowRangeError } | { overLimit: true } | { count: number };
+export type SavedComparisonPreview =
+  | { error: "FORBIDDEN" | "NOT_FOUND" | "INVALID_INPUT" | "WINDOWS_NOT_ORDERED" | "SERVICE_UNAVAILABLE" }
+  | { before: SavedWindowPreview; after: SavedWindowPreview };
+
+export async function previewSavedComparison(
+  db: QueryConnection,
+  actorId: string,
+  input: SavedComparisonPreviewInput,
+): Promise<SavedComparisonPreview> {
+  const access = await authorizeReportWrite(db, actorId, input.brandId);
+  if ("error" in access) return { error: access.error };
+  const range = await comparisonRange(db, access.ownerId, input);
+  if (range.error) return { error: range.error };
+  const bounds = inspectWindowBounds(range.windows, input.timezone, range.effectiveAt);
+  if ("error" in bounds) return bounds;
+  const summarize = async (window: WindowBounds["before"]): Promise<SavedWindowPreview> => {
+    if ("error" in window) return window;
+    const ids = await idsInWindow(db, access.ownerId, input.brandId, input.track, window);
+    return ids.length > windowSampleLimit ? { overLimit: true as const } : { count: ids.length };
+  };
+  const [before, after] = await Promise.all([summarize(bounds.before), summarize(bounds.after)]);
+  return { before, after };
 }
 
 export async function requestSavedComparison(
@@ -150,20 +192,11 @@ export async function requestSavedComparison(
     };
   }
 
-  const publication = await publicationEffect(db, ownerId, input.brandId, input.publicationId);
-  if ("error" in publication) return { error: publication.error };
-
-  const windows: SavedWindows = {
-    before: { start: input.beforeStart, endExclusive: input.beforeEnd },
-    after: { start: input.afterStart, endExclusive: input.afterEnd },
-  };
-  const gate = resolveLoopGate({
-    requestedIntent: input.intent,
-    effectiveAt: publication.effectiveAt,
-  });
+  const range = await comparisonRange(db, ownerId, input);
+  if (range.error) return { error: range.error };
+  const { publication, windows, gate, effectiveAt } = range;
   const ids = await windowIds(
-    db, ownerId, input.brandId, input.track, input.timezone, windows,
-    gate.allowedIntent === "business_loop" ? publication.effectiveAt : undefined,
+    db, ownerId, input.brandId, input.track, input.timezone, windows, effectiveAt,
   );
   if ("error" in ids) return { error: ids.error };
 

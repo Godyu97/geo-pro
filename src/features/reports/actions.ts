@@ -10,9 +10,11 @@ import { brandIdSchema } from "../brands/contracts.ts";
 import type { ReportError } from "./contracts.ts";
 import {
   generateSavedSnapshot,
+  previewSavedComparison,
   requestSavedComparison,
   requestSavedReminder,
   reviseSavedSnapshot,
+  savedComparisonPreviewSchema,
   savedComparisonSchema,
   savedGenerateSchema,
   savedReminderSchema,
@@ -48,14 +50,10 @@ function finish(brandId: string, error?: string, notice?: string, publicationId?
   redirect(query ? `/dashboard/reports?${query}` : "/dashboard/reports");
 }
 
-export async function requestSavedComparisonAction(formData: FormData) {
-  const session = await requireSession();
-  const locale = await getLocale();
-  const brandId = String(formData.get("brandId") ?? "");
+function comparisonFields(formData: FormData) {
   const publicationId = String(formData.get("publicationId") ?? "").trim();
-  const parsed = savedComparisonSchema.safeParse({
-    brandId,
-    operationId: randomUUID(),
+  return {
+    brandId: String(formData.get("brandId") ?? ""),
     intent: formData.get("intent"),
     track: formData.get("track"),
     timezone: String(formData.get("timezone") ?? ""),
@@ -64,6 +62,29 @@ export async function requestSavedComparisonAction(formData: FormData) {
     afterStart: formData.get("afterStart"),
     afterEnd: formData.get("afterEnd"),
     ...(publicationId ? { publicationId } : {}),
+  };
+}
+
+export async function previewSavedComparisonAction(formData: FormData) {
+  const session = await requireSession();
+  const parsed = savedComparisonPreviewSchema.safeParse(comparisonFields(formData));
+  if (!parsed.success) return { error: "INVALID_INPUT" as const };
+  try {
+    return await previewSavedComparison(getConnection(), session.user.id, parsed.data);
+  } catch {
+    console.error("report-window-preview-read-failed", { brandId: parsed.data.brandId });
+    return { error: "SERVICE_UNAVAILABLE" as const };
+  }
+}
+
+export async function requestSavedComparisonAction(formData: FormData) {
+  const session = await requireSession();
+  const locale = await getLocale();
+  const fields = comparisonFields(formData);
+  const { brandId, publicationId } = fields;
+  const parsed = savedComparisonSchema.safeParse({
+    ...fields,
+    operationId: randomUUID(),
     locale,
   });
   if (!parsed.success) finish(brandId, "INVALID_INPUT", undefined, publicationId);

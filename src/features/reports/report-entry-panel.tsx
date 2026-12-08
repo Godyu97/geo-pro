@@ -1,7 +1,9 @@
 import type { Messages } from "@/lib/i18n/server";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { requestSavedComparisonAction, requestSavedReminderAction } from "./actions";
+import { requestSavedReminderAction } from "./actions";
+import { ComparisonForm } from "./comparison-form";
+import { windowSampleLimit } from "./window-observations";
 
 const fieldClass = "h-10 w-full min-w-0 max-w-full rounded-lg border bg-background px-3 text-sm";
 
@@ -73,7 +75,27 @@ export function ReportEntryPanel({
       <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4" aria-labelledby="comparison-heading">
         <h2 id="comparison-heading" tabIndex={-1} className="text-lg font-semibold">{t("requestTitle")}</h2>
         <p className="break-words text-sm leading-6 text-muted-foreground">{t("requestHint")}</p>
-        <form action={requestSavedComparisonAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
+        <ComparisonForm
+          labels={{
+            before: t("previewBefore"),
+            after: t("previewAfter"),
+            empty: t("previewEmpty"),
+            overLimit: t("previewOverLimit", { limit: windowSampleLimit }),
+            preview: t("previewWindows"),
+            pending: t("previewPending"),
+            submit: t("submitComparison"),
+          }}
+          errors={{
+            INVALID_INPUT: t("previewInvalidInput"),
+            INVALID_WINDOW_RANGE: t("previewInvalidRange"),
+            WINDOWS_NOT_ORDERED: t("WINDOWS_NOT_ORDERED"),
+            BEFORE_WINDOW_AFTER_EFFECTIVE: t("BEFORE_WINDOW_AFTER_EFFECTIVE"),
+            AFTER_WINDOW_BEFORE_EFFECTIVE: t("AFTER_WINDOW_BEFORE_EFFECTIVE"),
+            FORBIDDEN: t("FORBIDDEN"),
+            NOT_FOUND: t("NOT_FOUND"),
+            SERVICE_UNAVAILABLE: t("previewUnavailable"),
+          }}
+        >
           <input type="hidden" name="brandId" value={brandId} />
           <label className="grid min-w-0 gap-1 text-sm" htmlFor="comparison-track">
             <span>{t("trackLabel")}</span>
@@ -118,8 +140,7 @@ export function ReportEntryPanel({
             noEffective={t("publicationNoEffective")}
             option={(status, effective) => t("publicationOption", { status, effective })}
           />
-          <Button type="submit" className="h-auto max-w-full whitespace-normal sm:col-span-2">{t("submitComparison")}</Button>
-        </form>
+        </ComparisonForm>
       </section>
       <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4" aria-labelledby="reminder-heading">
         <h2 id="reminder-heading" className="text-lg font-semibold">{t("reminderTitle")}</h2>

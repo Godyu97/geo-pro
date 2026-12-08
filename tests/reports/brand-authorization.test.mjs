@@ -28,6 +28,7 @@ import {
 import {
   generateSavedSnapshot,
   requestSavedComparison,
+  previewSavedComparison,
   requestSavedReminder,
   reviseSavedSnapshot,
 } from "../../src/features/reports/saved-retest.ts";
@@ -257,6 +258,14 @@ for (const kind of ["sqlite", "postgresql"]) {
       publicationId,
       locale: "zh-CN",
     };
+    assert.deepEqual(await previewSavedComparison(db, member, loopInput), {
+      before: { count: 4 }, after: { count: 4 },
+    });
+    assert.deepEqual(await previewSavedComparison(db, readOnly, loopInput), { error: "FORBIDDEN" });
+    assert.deepEqual(await previewSavedComparison(db, outsider, loopInput), { error: "NOT_FOUND" });
+    assert.deepEqual(await previewSavedComparison(db, member, { ...loopInput, publicationId: otherPublicationId }), {
+      error: "NOT_FOUND",
+    });
     for (const [windows, error] of [
       // Nov 8 at 00:00 in Shanghai is before the Nov 8 12:00 UTC verification.
       [{ afterStart: "2026-11-08" }, "AFTER_WINDOW_BEFORE_EFFECTIVE"],
@@ -265,6 +274,10 @@ for (const kind of ["sqlite", "postgresql"]) {
       const operationId = randomUUID();
       const rejected = await requestSavedComparison(db, member, { ...loopInput, ...windows, operationId }, clock);
       assert.equal(rejected.error, error);
+      const preview = await previewSavedComparison(db, member, { ...loopInput, ...windows });
+      assert.deepEqual(preview, error.startsWith("AFTER")
+        ? { before: { count: 4 }, after: { error } }
+        : { before: { error }, after: { count: 4 } });
       assert.ok(!(await listReports(db, member, brandId)).retests.some((item) => item.operationId === operationId));
     }
 

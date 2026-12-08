@@ -597,7 +597,7 @@ test("report snapshots keep the current download readable and recoverable", asyn
     await page.screenshot({ path: `${shots}/report-snapshot-failure-en-375.png`, fullPage: false });
     await context.clearCookies({ name: "geo-reports-unavailable" });
     await activateFromKeyboard(page, reload);
-    await expect(page.getByRole("main").getByRole("status")).toHaveText(copy.en.currentTask);
+    await expect(page.getByRole("main").getByRole("status").filter({ hasText: copy.en.currentTask })).toHaveText(copy.en.currentTask);
     await expect(page.getByRole("link", { name: copy.en.downloadCurrent, exact: true })).toHaveAttribute("href", `/api/reports/snapshots/${nextId}?format=json`);
 
     const preservedJson = Buffer.from(await (await context.request.get(`${origin}/api/reports/snapshots/${nextId}?format=json`)).body());
@@ -684,6 +684,11 @@ const entryCopy = {
     title: "复测与报告",
     comparison: "同口径对比",
     submit: "发起同口径对比",
+    preview: "预检窗口",
+    previewBefore: "前窗候选回答",
+    previewAfter: "后窗候选回答",
+    previewEmpty: "没有已保存回答。",
+    previewInvalid: "开始日期须早于结束日期。",
     downgrade: "没有核验生效点。本次按诊断复跑记录，经营闭环未完成。",
     reminder: "D+7 站内提醒",
     remind: "登记 D+7 提醒",
@@ -702,6 +707,11 @@ const entryCopy = {
     title: "Retest & reports",
     comparison: "Same-scope comparison",
     submit: "Request a same-scope comparison",
+    preview: "Preview windows",
+    previewBefore: "Before window candidate answers",
+    previewAfter: "After window candidate answers",
+    previewEmpty: "No saved answers.",
+    previewInvalid: "The start date must be earlier than the end date.",
     downgrade: "No verified effective time was found. This run is recorded as diagnostic, and the business loop is not complete.",
     reminder: "D+7 in-app reminder",
     remind: "Register the D+7 reminder",
@@ -752,6 +762,10 @@ test("report page starts a saved-observation comparison without typed samples", 
     await comparison.getByLabel("前窗结束（不含当天）").fill("2026-11-08");
     await comparison.getByLabel("后窗开始").fill("2026-11-09");
     await comparison.getByLabel("后窗结束（不含当天）").fill("2026-11-16");
+    await activateFromKeyboard(page, comparison.getByRole("button", { name: entryCopy["zh-CN"].preview, exact: true }));
+    await expect(comparison.getByRole("status").locator("dd")).toHaveText(["4", "4"]);
+    await expect(comparison.getByLabel("后窗开始")).toHaveValue("2026-11-09");
+    await expect(page.getByText("diagnostic · completed · diagnostic", { exact: true })).toHaveCount(0);
     await activateFromKeyboard(page, comparison.getByRole("button", { name: entryCopy["zh-CN"].submit, exact: true }));
     await expect(page.getByText(entryCopy["zh-CN"].downgrade, { exact: true })).toBeVisible();
     await expect(page.getByText("diagnostic · completed · diagnostic", { exact: true })).toBeVisible();
@@ -788,12 +802,29 @@ test("report page starts a saved-observation comparison without typed samples", 
         await page.evaluate(() => window.scrollTo(0, 0));
         const main = page.getByRole("main");
         await expect(main.getByRole("heading", { name: current.title, exact: true })).toBeVisible();
-        await expect(main.getByRole("region", { name: current.comparison })).toBeVisible();
+        const form = main.getByRole("region", { name: current.comparison });
+        await expect(form).toBeVisible();
         await expect(main.getByRole("region", { name: current.reminder })).toBeVisible();
         await expect(main.locator("p[role=alert]")).toContainText(current.loop);
         await expect(main.getByText(current.recommendation, { exact: true })).toBeVisible();
         await expect(main.getByText(current.excluded, { exact: true })).toBeVisible();
-        if (width === 375) await page.screenshot({ path: `${shots}/entry-${locale}-375.png`, fullPage: false });
+        const dates = {
+          beforeStart: "2026-11-01", beforeEnd: "2026-11-08", afterStart: "2026-11-08", afterEnd: "2026-11-09",
+        };
+        for (const [field, value] of Object.entries(dates)) await form.locator(`[name="${field}"]`).fill(value);
+        const preview = form.getByRole("button", { name: current.preview, exact: true });
+        const result = form.getByRole("status");
+        await activateFromKeyboard(page, preview);
+        await expect(result.locator("dt")).toHaveText([current.previewBefore, current.previewAfter]);
+        await expect(result.locator("dd").nth(0)).toHaveText("4");
+        await expect(result.locator("dd").nth(1).locator("span")).toHaveText("0");
+        await expect(result.locator("dd").nth(1)).toContainText(current.previewEmpty);
+        if (width === 375) await result.screenshot({ path: `${shots}/preview-${locale}-375.png` });
+        await form.locator('[name="beforeStart"]').fill("2026-11-09");
+        await expect(result.locator("dd")).toHaveCount(0);
+        await preview.click();
+        await expect(result.locator("dd").nth(0)).toHaveText(current.previewInvalid);
+        await expect(result.locator("dd").nth(1).locator("span")).toHaveText("0");
         await expectNoOverflow(page);
       }
     }
