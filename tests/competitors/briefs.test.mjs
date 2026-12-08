@@ -12,8 +12,10 @@ import {
   createContentBriefFromResearch,
   createOptimizationTaskFromResearch,
   proposeResearchBrief,
+  readCompetitorWorkspace,
   setResearchBriefStatus,
 } from "../../src/features/competitors/commands.ts";
+import { researchBriefSourcesQuery } from "../../src/features/competitors/dao.ts";
 import { submitManualEvidence } from "../../src/features/evidence/commands.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
@@ -85,7 +87,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const brands = new BrandDao(db);
     await brands.insertBrand(owner, brand, time);
     await brands.insertVersion(brand, 1, fields, time);
-    const saved = await submitManualEvidence(db, owner, {
+    const saveSource = (path, origin) => submitManualEvidence(db, owner, {
       action: "submit-manual",
       brandId: brand,
       operationId: randomUUID(),
@@ -97,12 +99,12 @@ for (const kind of ["sqlite", "postgresql"]) {
       entityVersion: 1,
       citationSetState: "partial",
       citations: [{
-        rawUrl: "https://alpha.example.com/compare",
-        citationOrigin: "consumer_visible",
+        rawUrl: `https://alpha.example.com/${path}`,
+        citationOrigin: origin,
         ownership: "competitor",
         pageStatus: "reachable",
       }],
-      locatorRef: "fixture://briefs/compare",
+      locatorRef: `fixture://briefs/${path}`,
       collectorId: owner,
       contested: false,
       brandName: "乙品牌",
@@ -112,6 +114,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       recommended: "unknown",
       officialSiteCited: "unknown",
     }, clock);
+    const saved = await saveSource("compare", "consumer_visible");
     assert.equal(saved.error, undefined);
     const sourceId = saved.citations[0].id;
 
@@ -130,21 +133,58 @@ for (const kind of ["sqlite", "postgresql"]) {
     const none = await queryWithParameters(db, "SELECT id FROM research_brief WHERE brand_id = ?", [brand]);
     assert.equal(none.length, 0);
 
-    const proposed = await proposeResearchBrief(db, owner, {
+    const savedB = await saveSource("another-page", "search_candidate");
+    assert.equal(savedB.error, undefined);
+    const sourceB = savedB.citations[0].id;
+    const propose = (sourceIds) => proposeResearchBrief(db, owner, {
       brandId: brand,
       questionCluster: "采购比较",
       gap: "交付周期没有写清",
       facts: ["交付周期以合同为准"],
-      sourceIds: [sourceId],
+      sourceIds,
       sourceText: "甲品牌更适合采购",
       briefText: "单独写清交付周期，不沿用对方原句。",
       sourceBrand: "甲品牌",
       ownBrand: "乙品牌",
     }, clock);
+    const proposed = await propose([sourceB, sourceId]);
     assert.equal(proposed.error, undefined);
     assert.equal(proposed.brief.copiedReplacement, false);
-    assert.deepEqual(proposed.brief.sourceIds, [sourceId]);
+    assert.deepEqual(proposed.brief.sourceIds, [sourceB, sourceId]);
     assert.equal(proposed.brief.status, "proposed");
+
+    // The sources are read by their saved IDs even when the selected track has no matching citations.
+    const read = async (expectedBatches) => {
+      const calls = [];
+      const tracked = {
+        ...db,
+        query(sql, values) {
+          if (sql.includes('AS "hasAnswer"')) calls.push(values);
+          return db.query(sql, values);
+        },
+      };
+      const workspace = await readCompetitorWorkspace(tracked, owner, brand, undefined, "model_api");
+      assert.equal(workspace.error, undefined);
+      assert.deepEqual(workspace.citations, []);
+      assert.equal(calls.length, expectedBatches);
+      assert.equal(calls[0]?.length, 4);
+      return workspace.briefs;
+    };
+    const firstSource = {
+      citationId: sourceId, observationId: saved.observation.id,
+      citationOrigin: "consumer_visible", url: saved.citations[0].rawUrl,
+    };
+    const secondSource = {
+      citationId: sourceB, observationId: savedB.observation.id,
+      citationOrigin: "search_candidate", url: savedB.citations[0].rawUrl,
+    };
+    const [reopened] = await read(1);
+    assert.equal(reopened.status, "proposed");
+    assert.deepEqual(reopened.sources, [secondSource, firstSource]);
+    const shared = await propose([sourceId]);
+    assert.equal(shared.error, undefined);
+    const savedC = await saveSource("newer-page", "consumer_visible");
+    assert.equal(savedC.error, undefined);
 
     const accepted = await setResearchBriefStatus(db, owner, {
       brandId: brand,
@@ -152,6 +192,22 @@ for (const kind of ["sqlite", "postgresql"]) {
       status: "accepted",
     }, clock);
     assert.equal(accepted.status, "accepted");
+    const byId = new Map((await read(1)).map((brief) => [brief.id, brief]));
+    assert.equal(byId.get(proposed.brief.id).status, "accepted");
+    assert.deepEqual(byId.get(proposed.brief.id).sources, [secondSource, firstSource]);
+    assert.deepEqual(byId.get(shared.brief.id).sources, [firstSource]);
+
+    const { sql, values } = researchBriefSourcesQuery(owner, brand, [sourceB, sourceId]);
+    const plan = await queryWithParameters(db, (kind === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN ANALYZE ") + sql, values);
+    const details = plan.map((row) => Object.values(row).at(-1));
+    assert.match(details.join("\n"), /(?:answer_citation|\bc\b)/);
+    assert.match(details.join("\n"), /(?:answer_observation|\bo\b)/);
+    t.diagnostic(details.join("\n"));
+    await queryWithParameters(db, "DELETE FROM answer_citation WHERE id = ?", [sourceB]);
+    const afterRemoval = (await read(1)).find((brief) => brief.id === proposed.brief.id);
+    assert.equal(afterRemoval.sourceCount, 2);
+    assert.deepEqual(afterRemoval.sources, [null, firstSource]);
+
     const again = await setResearchBriefStatus(db, owner, {
       brandId: brand,
       briefId: proposed.brief.id,

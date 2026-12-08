@@ -36,6 +36,18 @@ PostgreSQL 和 SQLite3 隔离库各通过 3 项竞品页面浏览器回归，覆
 
 `node --conditions=react-server --test tests/competitors/share.test.mjs tests/competitors/brand-authorization.test.mjs` 通过 12 项，竞品全套通过 29 项，均覆盖双库且无跳过。`pnpm exec playwright test tests/e2e/competitors-entry.spec.ts` 在 SQLite3 和 PostgreSQL 隔离库各通过 3 项。`pnpm lint`（11 条既有告警）、`pnpm typecheck`、`pnpm build`、`pnpm check:i18n`、`pnpm test:i18n` 和文档校验通过。开发环境用 `pnpm env:check` 核对服务，15 项通过。
 
+## 2026-12-09 回看研究 Brief 已选来源
+
+从「AI 回答 → 竞品与来源 → 研究 Brief」可按保存顺序核对具体来源类别、获准地址和对应的原回答。只读账号可继续查看 Brief 摘要及来源总数。引用被撤除或对应记录超出品牌范围时，原位置显示「来源已缺失」。页面标为受限或地址格式、主机不符合公开地址规则时，卡片保留来源类别并显示「地址不可展示」。
+
+原基线在隔离库通过正常表单保存 2 条来源后，卡片只显示数量，浏览器读到 0 条来源明细。
+
+历史来源按 `research_brief.source_ids_json` 的引用 ID 批量关联原观察，同时校验品牌与所有者。双库隔离用例验证了同域新页面、共用引用、接受状态和引用撤除。读取一张或两张卡片均只发出一次来源查询，共用引用只绑定一次。SQLite3 使用引用和观察的主键索引。PostgreSQL 在 3 条引用、3 条观察的合成数据上使用 `answer_citation_brand_idx` 与 `answer_observation_brand_capture_idx`，查询执行时间约 0.013 ms。
+
+开发环境持久成员从 AI 回答的正常入口打开品牌 `6263f89457`（SHA-256 前十位）。`zh-CN` 和 `en` 均回读到 0 条 Brief，空态与开发库查询一致，两种语言均核对 375、768、1440 像素。非空历史来源采用隔离数据验收。见 [#278](https://github.com/Godyu97/geo-pro/issues/278)。
+
+指定 Brief 和权限专项共 7 项通过，竞品全套 29 项通过。竞品入口 Playwright 回归在 SQLite3 和 PostgreSQL 各通过 4 项，覆盖双语、键盘跳转、长地址换行和只读回读。环境预检、lint（11 条既有警告）、类型、构建、双语及文档检查通过。
+
 ## 还没有
 
 真实引用页没有去抓。来源复核只记录调用方给出的可读性。隔离浏览器对份额、受限引用和只替换品牌名的 Brief 的走查见 [竞品与来源页](M0-135-competitors.md)。任务勾选仍不做：没有真实竞品样本。

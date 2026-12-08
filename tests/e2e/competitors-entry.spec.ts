@@ -930,3 +930,143 @@ test("citation inspection records explicit non-support and shows link review cou
     }
   }
 });
+
+test("research briefs reopen their saved sources in order across locales", async ({ page, context, browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const ownerEmail = `competitor-owner-${randomUUID()}@example.invalid`;
+  const readerEmail = `competitor-reader-${randomUUID()}@example.invalid`;
+  const reader = await browser.newContext({ baseURL: origin });
+  const accounts: Array<{ userId: string; email: string }> = [];
+  try {
+    const ownerId = await register(context, ownerEmail);
+    accounts.push({ userId: ownerId, email: ownerEmail });
+    const readerId = await register(reader, readerEmail);
+    accounts.push({ userId: readerId, email: readerEmail });
+    await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    const retentionVersion = publishedRetentionVersion();
+    await page.goto("/dashboard/brands/new");
+    const brandName = "研究来源验收";
+    await page.getByLabel("品牌名称", { exact: true }).fill(brandName);
+    await page.getByLabel("一句话业务", { exact: true }).fill("研究 Brief 的隔离浏览器验收。");
+    await page.getByLabel("官网地址", { exact: true }).fill("https://research-brief.example.com");
+    await page.getByRole("button", { name: "下一步", exact: true }).click();
+    await page.getByRole("button", { name: "下一步", exact: true }).click();
+    await page.getByRole("checkbox", { name: `我接受保留策略版本 ${retentionVersion}`, exact: true }).check();
+    await page.getByRole("button", { name: "保存品牌", exact: true }).click();
+    await expect(page.getByRole("heading", { name: brandName, exact: true })).toBeVisible();
+    const brandId = new URL(page.url()).pathname.split("/").at(-1);
+
+    const saveSource = async (url: string, locator: string, answerText: string, citationOrigin: "consumer_visible" | "search_candidate") => {
+      const response = await context.request.post("/api/monitoring/answers", {
+        headers: { Origin: origin },
+        data: {
+          action: "submit-manual", brandId, operationId: randomUUID(), questionText: question, answerText,
+          region: "CN", language: "zh-CN", requestedNetworkMode: "unknown", entityVersion: 1,
+          citationSetState: "partial", citations: [{ rawUrl: url, citationOrigin, pageStatus: "reachable" }],
+          locatorRef: `fixture://competitors/${locator}`, collectorId: "fixture-operator",
+          contested: false, brandName, aliases: [], mentioned: "false", recommended: "unknown", officialSiteCited: "unknown",
+        },
+      });
+      expect(response.status()).toBe(200);
+      const saved = await response.json() as { observation: { id: string }; citations: Array<{ id: string }> };
+      return { url, answerText, observationId: saved.observation.id, citationId: saved.citations[0].id };
+    };
+    const a = await saveSource(rawUrl, "brief-a", "研究 Brief 的第一条回答。", "consumer_visible");
+    const b = await saveSource("https://citation.example.com/brief-b", "second", "研究 Brief 的第二条回答。", "search_candidate");
+
+    await page.goto(`/dashboard/monitoring/answers?brandId=${brandId}`);
+    await activateFromKeyboard(page, page.getByRole("link", { name: "竞品与来源", exact: true }));
+    const section = page.locator("section").filter({ has: page.getByRole("heading", { name: /^(研究 Brief|Research brief)$/ }) });
+    const saveBrief = async (gap: string, sourceIds: string[]) => {
+      await section.getByLabel("问题簇", { exact: true }).fill("研究来源");
+      await section.getByLabel("议题缺口", { exact: true }).fill(gap);
+      await section.locator("select[name=sourceId]").selectOption(sourceIds);
+      await section.getByRole("button", { name: "保存 Brief", exact: true }).click();
+      await expect(section.getByText(gap, { exact: true })).toBeVisible();
+    };
+    const firstGap = "核对当时选用的两个页面";
+    const secondGap = "另一个 Brief 共享来源";
+    await saveBrief(firstGap, [a.citationId, b.citationId]);
+    await saveBrief(secondGap, [a.citationId]);
+    const card = (gap: string) => section.locator("li").filter({ has: page.getByText(gap, { exact: true }) });
+    const first = card(firstGap);
+    const second = card(secondGap);
+    // The browser submits selected options in DOM order.
+    const savedOrder = await section.locator("select[name=sourceId] option").evaluateAll((options, ids) =>
+      options.map((option) => (option as HTMLOptionElement).value).filter((id) => ids.includes(id)),
+    [a.citationId, b.citationId]);
+    const expected = savedOrder.map((id) => id === a.citationId ? a : b);
+    expect(expected).toHaveLength(2);
+    const c = await saveSource("https://citation.example.com/brief-c", "brief-c", "创建后新增的同域第三条回答。", "consumer_visible");
+    const historicalPath = `/dashboard/monitoring/competitors?brandId=${brandId}&track=model_api`;
+
+    for (const copy of [
+      { locale: "zh-CN", label: "已选来源", original: "查看原回答", answer: "回答原文", native: "消费者可见引用", candidate: "搜索候选", accept: "接受", accepted: "已接受" },
+      { locale: "en", label: "Saved sources", original: "View original answer", answer: "Answer text", native: "Citation visible to the collector", candidate: "Search candidate", accept: "Accept", accepted: "Accepted" },
+    ]) {
+      await context.addCookies([{ name: "geo-locale", value: copy.locale, url: origin }]);
+      const list = first.getByRole("list", { name: copy.label, exact: true });
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(historicalPath);
+        await expect(list.getByRole("listitem")).toHaveCount(2);
+        for (const [index, source] of expected.entries()) {
+          const row = list.getByRole("listitem").nth(index);
+          await expect(row.getByText(source.url, { exact: true })).toBeVisible();
+          await expect(row.getByText(source === a ? copy.native : copy.candidate, { exact: true })).toBeVisible();
+        }
+        await expect(first.getByText(c.url, { exact: true })).toHaveCount(0);
+        await expect(second.getByRole("listitem")).toHaveCount(1);
+        await expect(second.getByText(a.url, { exact: true })).toBeVisible();
+        await expectNoOverflow(page);
+        if (width === 375) {
+          await list.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: testInfo.outputPath(`research-brief-${copy.locale}.png`) });
+          const index = expected.indexOf(a);
+          await activateFromKeyboard(page, list.getByRole("listitem").nth(index).getByRole("link", { name: copy.original }));
+          await expect(page).toHaveURL((url) => url.pathname === `/dashboard/monitoring/evidence/${a.observationId}`
+            && url.hash === `#citation-${a.citationId}`);
+          await page.waitForLoadState("load");
+          const main = page.getByRole("main");
+          await expect(main.getByRole("region", { name: copy.answer }).locator("p")).toHaveText(a.answerText);
+          await expect(main.locator(`#citation-${a.citationId}`)).toBeFocused();
+          await page.goBack();
+        }
+      }
+      if (copy.locale === "zh-CN") await first.getByRole("button", { name: copy.accept, exact: true }).click();
+      await expect(first.getByText(copy.accepted, { exact: true })).toBeVisible();
+      await expect(list.getByRole("listitem")).toHaveCount(2);
+    }
+
+    execFileSync(process.execPath, [
+      "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "competitor-citation-access",
+      JSON.stringify({ ownerId, readerId, brandId, observationId: b.observationId, citationId: b.citationId }),
+    ], { stdio: "inherit" });
+    const readerPage = await reader.newPage();
+    for (const [locale, label, missing, original] of [
+      ["zh-CN", "已选来源", "来源已缺失", "查看原回答"],
+      ["en", "Saved sources", "Source is missing", "View original answer"],
+    ]) {
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      await page.goto(historicalPath);
+      const list = first.getByRole("list", { name: label, exact: true });
+      await expect(list.getByRole("listitem")).toHaveCount(2);
+      const missingRow = list.getByRole("listitem").nth(expected.indexOf(b));
+      await expect(missingRow).toHaveText(missing);
+      await expect(missingRow.locator("a")).toHaveCount(0);
+      await expect(list.getByRole("link", { name: original, exact: true })).toHaveCount(1);
+      await reader.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      await readerPage.goto(historicalPath);
+      await expect(readerPage.getByText(firstGap, { exact: true })).toBeVisible();
+      await expect(readerPage.getByRole("list", { name: label, exact: true })).toHaveCount(0);
+      expect(await readerPage.content()).not.toContain(a.url);
+    }
+  } finally {
+    await reader.close();
+    for (const account of accounts) {
+      execFileSync(process.execPath, [
+        "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "cleanup", JSON.stringify(account),
+      ], { stdio: "inherit" });
+    }
+  }
+});

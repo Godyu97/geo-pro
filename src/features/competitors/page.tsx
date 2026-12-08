@@ -876,8 +876,26 @@ export default async function CompetitorAnalysisPage({
                 <p className="mt-1 [overflow-wrap:anywhere]">{brief.gap}</p>
                 <p className="mt-1 flex flex-wrap gap-x-2 text-muted-foreground">
                   <span>{t(brief.status)}</span>
-                  <span>{brief.sourceIds.length}</span>
+                  <span>{t("briefSourceCount", { count: formatNumber(locale, brief.sourceCount) })}</span>
                 </p>
+                {brief.sources.length > 0 ? (
+                  <ol aria-label={t("briefSources")} className="mt-3 min-w-0 list-decimal space-y-2 pl-6">
+                    {brief.sources.map((source, index) => (
+                      <li key={`${source?.citationId ?? "missing"}-${index}`} className="min-w-0 wrap-anywhere">
+                        {source ? (
+                          <>
+                            <p>{t(source.citationOrigin)}</p>
+                            <p className="text-muted-foreground">{source.url ?? t("briefSourceAddressUnavailable")}</p>
+                            {source.observationId ? (
+                              <a href={sourceCitationAnswerPath(source.observationId, source.citationId, { filters: {} })}
+                                className={`mt-1 ${linkClass}`}>{t("openOriginalAnswer")}</a>
+                            ) : null}
+                          </>
+                        ) : <span className="text-muted-foreground">{t("briefSourceMissing")}</span>}
+                      </li>
+                    ))}
+                  </ol>
+                ) : null}
                 {canWrite && brief.status === "proposed" ? (
                   <form action={briefStatusAction} className="mt-3 flex flex-wrap gap-2">
                     <input type="hidden" name="brandId" value={brandId} />

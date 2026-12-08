@@ -1,10 +1,12 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { z } from "zod";
 import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
+import { isBlockedAddress, isBlockedHostname, parsePublicUrl } from "../../lib/http/public-page-policy.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import {
   competitorShareBreakdown,
@@ -526,6 +528,39 @@ function zFacts(json: string) {
   return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
 }
 
+async function presentWorkspaceBriefs(
+  dao: CompetitorDao, access: BrandReadScope, brandId: string, rows: readonly ResearchBriefRow[],
+) {
+  const briefs = rows.map((row) => ({ row, sourceIds: zFacts(row.sourceIdsJson) }));
+  const includeSources = canReadOriginalAnswer(access.role, access.isPlatformAdmin);
+  const ids = includeSources
+    ? [...new Set(briefs.flatMap(({ sourceIds }) => sourceIds).filter((id) => brandIdSchema.safeParse(id).success))]
+    : [];
+  const sourcesById = new Map((await dao.listBriefSources(access.ownerId, brandId, ids)).map((source) => {
+    const target = parsePublicUrl(source.rawUrl);
+    const approved = source.pageStatus !== "restricted" && target.ok && !isBlockedHostname(target.hostname)
+      && (isIP(target.hostname) === 0 || !isBlockedAddress(target.hostname));
+    return [source.citationId, {
+      citationId: source.citationId,
+      citationOrigin: source.citationOrigin,
+      url: approved ? target.url.href : null,
+      observationId: approved && source.hasAnswer ? source.observationId : null,
+    }] as const;
+  }));
+  return briefs.map(({ row, sourceIds }) => ({
+    id: row.id,
+    questionCluster: row.questionCluster,
+    gap: row.gap,
+    status: row.status,
+    facts: zFacts(row.factsJson),
+    sourceCount: sourceIds.length,
+    sources: includeSources ? sourceIds.map((id) => sourcesById.get(id) ?? null) : [],
+    contentBriefId: row.contentBriefId,
+    optimizationTaskId: row.optimizationTaskId,
+    copiedReplacement: false as const,
+  }));
+}
+
 async function readMentionGaps(
   dao: CompetitorDao,
   scope: ScopedObservationInput,
@@ -627,17 +662,7 @@ export async function readCompetitorWorkspace(
     channelOptions,
     sourcesTruncated,
     nextCitationCursor: sources.nextCursor,
-    briefs: briefs.map((row) => ({
-      id: row.id,
-      questionCluster: row.questionCluster,
-      gap: row.gap,
-      status: row.status,
-      facts: zFacts(row.factsJson),
-      sourceIds: zFacts(row.sourceIdsJson),
-      contentBriefId: row.contentBriefId,
-      optimizationTaskId: row.optimizationTaskId,
-      copiedReplacement: false as const,
-    })),
+    briefs: await presentWorkspaceBriefs(dao, access, brandId, briefs),
     usableFacts: isReadOnly ? [] : usableFactsOf(approvedFacts),
   };
 }

@@ -113,9 +113,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     const posUrl = "https://third-positive.example.com/review-1";
     const negUrl = "https://third-negative.example.com/review-2";
     const limUrl = "https://third-limited.example.com/review-3";
-    const saved = await submitManualEvidence(db, owner.id, {
+    const saveEvidence = (targetBrandId, citations, collectorId = owner.id) => submitManualEvidence(db, collectorId, {
       action: "submit-manual",
-      brandId,
+      brandId: targetBrandId,
       operationId: randomUUID(),
       questionText: "哪家方案提供私有部署？",
       answerText: "回答提到竞品甲并引用了三家第三方评测页面。",
@@ -124,13 +124,9 @@ for (const kind of ["sqlite", "postgresql"]) {
       requestedNetworkMode: "unknown",
       entityVersion: 1,
       citationSetState: "complete",
-      citations: [
-        { rawUrl: posUrl, citationOrigin: "consumer_visible", ownership: "third_party", pageStatus: "reachable" },
-        { rawUrl: negUrl, citationOrigin: "consumer_visible", ownership: "third_party", pageStatus: "reachable" },
-        { rawUrl: limUrl, citationOrigin: "consumer_visible", ownership: "third_party", pageStatus: "restricted" },
-      ],
+      citations,
       locatorRef: "fixture://comp-auth/1",
-      collectorId: owner.id,
+      collectorId,
       contested: false,
       brandName: brandFields.name,
       aliases: brandFields.aliases,
@@ -139,6 +135,11 @@ for (const kind of ["sqlite", "postgresql"]) {
       recommended: "false",
       officialSiteCited: "false",
     }, clock);
+    const saved = await saveEvidence(brandId, [
+      { rawUrl: posUrl, citationOrigin: "consumer_visible", ownership: "third_party", pageStatus: "reachable" },
+      { rawUrl: negUrl, citationOrigin: "consumer_visible", ownership: "third_party", pageStatus: "reachable" },
+      { rawUrl: limUrl, citationOrigin: "consumer_visible", ownership: "third_party", pageStatus: "restricted" },
+    ]);
     assert.equal(saved.error, undefined);
     const observationId = saved.observation.id;
     const posCitation = saved.citations.find((c) => c.rawUrl === posUrl);
@@ -283,6 +284,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     });
     assert.equal(ownerWs.briefs.length, 1);
     assert.equal(memberWs.briefs.length, 1);
+    assert.deepEqual(memberWs.briefs[0].sources, ownerWs.briefs[0].sources);
+    assert.equal(memberWs.briefs[0].sources[0].citationId, negCitation.id);
     assert.equal(memberWs.briefs[0].contentBriefId, contentHandoff.contentBriefId);
     assert.equal(memberWs.briefs[0].optimizationTaskId, taskHandoff.taskId);
 
@@ -312,6 +315,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.deepEqual(roWs.hosts, []);
     assert.deepEqual(roWs.observations, []);
     assert.deepEqual(roWs.usableFacts, []);
+    assert.deepEqual(roWs.briefs[0].sources, []);
+    assert.equal(roWs.briefs[0].sourceCount, memberWs.briefs[0].sourceCount);
     assert.deepEqual(roWs.gaps, { truncated: false, matchCount: 1, unknownCount: 0, rows: [] });
 
     assert.equal(roSources.citationCount, 3);
@@ -349,6 +354,38 @@ for (const kind of ["sqlite", "postgresql"]) {
     ];
     for (const denied of readOnlyWrites) {
       assert.equal(denied.error, "FORBIDDEN");
+    }
+
+    const otherBrand = randomUUID();
+    await brands.insertBrand(outsider.id, otherBrand, time, outsider.groupId);
+    await brands.insertVersion(otherBrand, 1, brandFields, time);
+    const crossUrl = "https://other-brand.example.com/other-page";
+    const cross = await saveEvidence(otherBrand, [
+      { rawUrl: crossUrl, citationOrigin: "consumer_visible", ownership: "third_party", pageStatus: "reachable" },
+    ], outsider.id);
+    assert.equal(cross.error, undefined);
+    const privateUrl = "http://192.168.10.20/private-brief-fixture";
+    const privateSource = await saveEvidence(brandId, [
+      { rawUrl: privateUrl, citationOrigin: "consumer_visible", ownership: "third_party", pageStatus: "unknown" },
+    ]);
+    assert.equal(privateSource.error, undefined);
+    const foreignCitationId = cross.citations[0].id;
+    const privateCitationId = privateSource.citations[0].id;
+    await queryWithParameters(db, "UPDATE research_brief SET source_ids_json = ? WHERE id = ? AND brand_id = ?", [
+      JSON.stringify([posCitation.id, foreignCitationId, privateCitationId, limCitation.id]), briefId, brandId,
+    ]);
+    const history = await readCompetitorWorkspace(db, member.id, brandId, undefined, "model_api");
+    const [brief] = history.briefs;
+    assert.equal(brief.sourceCount, 4);
+    assert.deepEqual(brief.sources, [
+      { citationId: posCitation.id, observationId, citationOrigin: "consumer_visible", url: posUrl },
+      null,
+      { citationId: privateCitationId, observationId: null, citationOrigin: "consumer_visible", url: null },
+      { citationId: limCitation.id, observationId: null, citationOrigin: "consumer_visible", url: null },
+    ]);
+    const historyText = JSON.stringify(history);
+    for (const value of [crossUrl, foreignCitationId, cross.observation.id, privateUrl, privateSource.observation.id, limUrl]) {
+      assert.equal(historyText.includes(value), false);
     }
 
     // 3. outsider receives NOT_FOUND across all read and write commands without leaking data.

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
-import { citationOrigins, networkTriggers, sourceModes, triStateSchema } from "../evidence/contracts.ts";
+import { citationOrigins, networkTriggers, pageStatuses, sourceModes, triStateSchema } from "../evidence/contracts.ts";
 import { observationScope, type ScopedObservationInput } from "../evidence/dao.ts";
 
 type SourceMode = (typeof sourceModes)[number];
@@ -65,6 +65,27 @@ export function gapCandidatesQuery(scope: ScopedObservationInput, setId: string,
     CROSS JOIN selected_labels selected
     ORDER BY c.captured_at DESC, c.id DESC`,
     values: [...values, gapAnswerLimit + 1, ...labels, setId],
+  };
+}
+
+const researchBriefSourceRow = z.object({
+  citationId: brandIdSchema,
+  observationId: brandIdSchema,
+  citationOrigin: z.enum(citationOrigins),
+  rawUrl: z.string(),
+  pageStatus: z.enum(pageStatuses),
+  hasAnswer: z.coerce.number().transform((value) => value === 1),
+});
+
+export function researchBriefSourcesQuery(ownerId: string, brandId: string, citationIds: readonly string[]) {
+  return {
+    sql: `SELECT c.id AS "citationId", o.id AS "observationId", c.citation_origin AS "citationOrigin",
+      c.raw_url AS "rawUrl", c.page_status AS "pageStatus",
+      CASE WHEN TRIM(o.answer_text) <> '' THEN 1 ELSE 0 END AS "hasAnswer"
+      FROM answer_citation c
+      JOIN answer_observation o ON o.id = c.observation_id AND o.brand_id = c.brand_id
+      WHERE c.brand_id = ? AND o.owner_id = ? AND c.id IN (${citationIds.map(() => "?").join(", ")})`,
+    values: [brandId, ownerId, ...citationIds],
   };
 }
 
@@ -519,6 +540,12 @@ export class CompetitorDao {
       [ownerId, brandId],
     );
     return rows.map((row) => briefRow.parse(row));
+  }
+
+  async listBriefSources(ownerId: string, brandId: string, citationIds: readonly string[]) {
+    if (citationIds.length === 0) return [];
+    const { sql, values } = researchBriefSourcesQuery(ownerId, brandId, citationIds);
+    return z.array(researchBriefSourceRow).parse(await queryWithParameters(this.db, sql, values));
   }
 
   async lockBrief(ownerId: string, brandId: string, briefId: string) {
