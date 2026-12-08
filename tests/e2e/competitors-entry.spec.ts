@@ -361,16 +361,69 @@ test("competitor analysis stays readable for long names, citations and a missing
     }
     for (const copy of [
       { locale: "zh-CN", domains: "被引域名",
-        truncated: "本范围超过 200 条链接，暂无法显示完整的域名统计和链接复核。请缩小时间窗口或选择通道版本。" },
+        truncated: "本范围超过 200 条链接。请缩小时间窗口或选择通道版本，查看完整的域名和链接复核汇总。",
+        next: "下一页", end: "已到引用列表末页", open: "打开引用", back: "返回引用列表",
+        live: "页面仍可打开", readable: "正文可读", author: "作者或账号归属已知", save: "保存复核",
+        nonSupporting: "页面明确不支持" },
       { locale: "en", domains: "Cited domains",
-        truncated: "This scope has more than 200 links. Narrow the time window or select a channel version to see complete domain counts and link reviews." },
+        truncated: "This scope has more than 200 links. Narrow the time window or select a channel version to see complete domain and link review summaries.",
+        next: "Next page", end: "End of citations", open: "Open citation", back: "Back to citations",
+        live: "Page still opens", readable: "Body is readable", author: "Author or account is known", save: "Save review",
+        nonSupporting: "Page does not support" },
     ]) {
       await context.addCookies([{ name: "geo-locale", value: copy.locale, url: origin }]);
-      await page.goto(`/dashboard/monitoring/competitors?brandId=${brandId}&track=consumer_ui`);
+      const from = "2020-01-01T00:00:00.000Z";
+      await page.goto(`/dashboard/monitoring/competitors?${new URLSearchParams({
+        brandId: brandId!, track: "consumer_ui", version: "2", from,
+      })}`);
       await expect(main.getByText(copy.truncated, { exact: true })).toBeVisible();
       await expect(main.getByRole("region", { name: copy.domains, exact: true })).toHaveCount(0);
-      await expect(main.getByText(otherHostCandidate, { exact: true })).toHaveCount(0);
-      await expectNoOverflow(page);
+      const sources = main.locator("#citation-sources");
+      const ids = sources.locator("li > p.font-mono");
+      const next = sources.getByRole("link", { name: copy.next, exact: true });
+      const seen: string[] = [];
+      for (let index = 0; index < 4; index++) {
+        await expect(ids).toHaveCount(50);
+        const pageIds = (await ids.allTextContents()).map((line) => line.split(" · ")[0]);
+        seen.push(...pageIds);
+        await activateFromKeyboard(page, next);
+        await expect(page).toHaveURL(new RegExp(`version=2.*after=${pageIds.at(-1)}`));
+        expect(new URL(page.url()).searchParams.get("from")).toBe(from);
+      }
+      await expect(sources.getByText(copy.end, { exact: true })).toBeVisible();
+      await expect(next).toHaveCount(0);
+      const lastPageIds = (await ids.allTextContents()).map((line) => line.split(" · ")[0]);
+      expect(lastPageIds.length).toBeGreaterThan(0);
+      seen.push(...lastPageIds);
+      expect(seen.length).toBeGreaterThan(200);
+      expect(new Set(seen).size).toBe(seen.length);
+      const lastId = lastPageIds.at(-1);
+      const lastPage = page.url();
+      if (copy.locale === "zh-CN") {
+        await page.getByLabel("界面语言", { exact: true }).selectOption("en");
+        await expect(sources.getByText("End of citations", { exact: true })).toBeVisible();
+        await expect(page).toHaveURL(lastPage);
+        await page.getByLabel("Interface language", { exact: true }).selectOption("zh-CN");
+        await expect(sources.getByText(copy.end, { exact: true })).toBeVisible();
+      }
+      await activateFromKeyboard(page, sources.getByRole("link", { name: copy.open, exact: true }).last());
+      await expect(page).toHaveURL(new RegExp(`citationId=${lastId}`));
+      await expect(ids).toHaveCount(1);
+      await sources.getByRole("checkbox", { name: copy.live, exact: true }).check();
+      await sources.getByRole("checkbox", { name: copy.readable, exact: true }).check();
+      await sources.getByRole("checkbox", { name: copy.author, exact: true }).check();
+      await activateFromKeyboard(page, sources.getByRole("button", { name: copy.save, exact: true }));
+      await expect(sources.getByText(copy.nonSupporting, { exact: true })).toBeVisible();
+      await page.reload();
+      await expect(ids).toHaveText(new RegExp(`^${lastId} · `));
+      await expect(sources.getByText(copy.nonSupporting, { exact: true })).toBeVisible();
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expectNoOverflow(page);
+      }
+      await activateFromKeyboard(page, sources.getByRole("link", { name: copy.back, exact: true }));
+      await expect(page).toHaveURL(lastPage);
+      await expect(sources.getByText(copy.end, { exact: true })).toBeVisible();
     }
 
     const denied = await outsider.request.post("/api/monitoring/answers", {
@@ -684,6 +737,8 @@ test("citation inspection records explicit non-support and shows link review cou
       await setCheckbox("作者或账号归属已知", opts.author);
       await setCheckbox("正文支持本品牌", opts.supports);
       await inspectForm.getByRole("button", { name: "保存复核", exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`citationId=${citationId}`));
+      await main.getByRole("link", { name: "返回引用列表", exact: true }).click();
     };
 
     // 1 positive, 1 explicit non-support, 2 unreadable

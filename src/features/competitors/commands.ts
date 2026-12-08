@@ -33,6 +33,7 @@ import { isNativeCitationOrigin, type sourceModes } from "../evidence/contracts.
 import { authorizeBrandActor, authorizeBrandViewer, type BrandReadScope, type BrandScope } from "../team-access/brand-scope.ts";
 import type {
   BriefStatusInput,
+  CitationSelection,
   CompetitorError,
   InspectCitationInput,
   ProposeBriefInput,
@@ -338,7 +339,7 @@ function citationHosts(rows: readonly Pick<CitationSourceRow, "normalizedUrl" | 
 export async function inspectCitationSource(
   db: DatabaseConnection,
   actorId: string,
-  input: InspectCitationInput,
+  input: InspectCitationInput & { scope?: SupportScope & { sourceMode: (typeof sourceModes)[number] } },
   clock: Clock = () => new Date().toISOString(),
 ) {
   const judged = inspectSource(input);
@@ -348,7 +349,10 @@ export async function inspectCitationSource(
     if ("error" in access) return access;
     const ownerId = access.ownerId;
     const dao = new CompetitorDao(tx);
-    if (!await dao.citationOwned(ownerId, input.brandId, input.citationId)) return denied("NOT_FOUND");
+    const citation = input.scope
+      ? await dao.findCitationSource({ ...input.scope, ownerId, brandId: input.brandId }, input.citationId)
+      : await dao.citationOwned(ownerId, input.brandId, input.citationId);
+    if (!citation) return denied("NOT_FOUND");
     let factClaim: string | null = null;
     if (judged.support === "supports" && input.factVersionId) {
       const fact = await dao.approvedFact(ownerId, input.brandId, input.factVersionId);
@@ -391,35 +395,54 @@ export async function inspectCitationSource(
 
 async function readScopedSources(
   db: DatabaseConnection, access: BrandReadScope, brandId: string, track: (typeof sourceModes)[number], filters: SupportScope,
+  selection: CitationSelection,
 ) {
   const scope = { ...filters, ownerId: access.ownerId, brandId, sourceMode: track };
   const includeAnswers = canReadOriginalAnswer(access.role, access.isPlatformAdmin);
-  const [listed, supportSummary] = await Promise.all([
-    new CompetitorDao(db).listCitationSources(scope),
+  const dao = new CompetitorDao(db);
+  if (!includeAnswers && (selection.after || selection.citationId)) return denied("NOT_FOUND");
+  const detail = selection.citationId ? await dao.findCitationSource(scope, selection.citationId) : null;
+  if (selection.citationId && !detail) return denied("NOT_FOUND");
+  const [listed, summary, supportSummary] = await Promise.all([
+    includeAnswers && !detail
+      ? dao.listCitationSources(scope, selection.after)
+      : { rows: detail ? [detail] : [], nextCursor: null },
+    dao.listCitationSummary(scope),
     readAnswerSupport(db, scope, includeAnswers),
   ]);
-  const nativeRows = listed.rows.filter((row) => isNativeCitationOrigin(row.citationOrigin));
-  const links = linkSupportSummary(nativeRows.map(presentCitation));
-  const hosts = includeAnswers && !listed.truncated ? citationHosts(nativeRows) : [];
-  return { listed, supportSummary, linkSupportSummary: links, includeAnswers, hosts };
+  if (!listed) return denied("NOT_FOUND");
+  const nativeRows = summary.rows.filter((row) => isNativeCitationOrigin(row.citationOrigin));
+  const links = linkSupportSummary(nativeRows.map((row) => ({
+    state: row.state ?? "observed",
+    support: row.support ?? "unknown",
+    recorded: row.state !== null,
+  })));
+  const hosts = includeAnswers ? citationHosts(nativeRows) : [];
+  return {
+    listed, supportSummary, linkSupportSummary: links, hosts,
+    citationCount: summary.rows.length, sourcesTruncated: summary.truncated,
+  };
 }
 
 export async function readCitationSources(
   db: DatabaseConnection, actorId: string, brandId: string, requestedTrack?: (typeof sourceModes)[number], filters: SupportScope = {},
+  selection: CitationSelection = {},
 ) {
   const access = await authorizeCompetitorRead(db, actorId, brandId, new Date().toISOString());
   if ("error" in access) return access;
   const track = requestedTrack ?? await new CompetitorDao(db).defaultTrack(access.ownerId, brandId);
-  const { listed, supportSummary, linkSupportSummary, includeAnswers, hosts } = await readScopedSources(db, access, brandId, track, filters);
-  const allCitations = listed.rows.map(presentCitation);
+  const sources = await readScopedSources(db, access, brandId, track, filters, selection);
+  if ("error" in sources) return sources;
+  const { listed, supportSummary, linkSupportSummary, hosts, citationCount, sourcesTruncated } = sources;
   return {
     track,
-    citations: includeAnswers ? allCitations : [],
+    citations: listed.rows.map(presentCitation),
     hosts,
     supportSummary,
     linkSupportSummary,
-    citationCount: listed.truncated ? 0 : allCitations.length,
-    truncated: listed.truncated,
+    citationCount,
+    truncated: sourcesTruncated,
+    nextCursor: listed.nextCursor,
   };
 }
 
@@ -508,6 +531,7 @@ export async function readCompetitorWorkspace(
   version?: number,
   requestedTrack?: (typeof sourceModes)[number],
   filters: SupportScope = {},
+  selection: CitationSelection = {},
 ) {
   const access = await authorizeCompetitorRead(db, actorId, brandId, new Date().toISOString());
   if ("error" in access) return access;
@@ -522,12 +546,13 @@ export async function readCompetitorWorkspace(
   const [mentions, observations, sourceWorkspace, briefs, approvedFacts, channelRows] = await Promise.all([
     selected ? dao.listMentions(ownerId, brandId, selected.id, track) : Promise.resolve({ truncated: false as const, rows: [] }),
     isReadOnly ? Promise.resolve([]) : dao.listRecentObservations(ownerId, brandId, track),
-    readScopedSources(db, access, brandId, track, filters),
+    readScopedSources(db, access, brandId, track, filters, selection),
     dao.listBriefs(ownerId, brandId),
     isReadOnly ? Promise.resolve([]) : dao.listApprovedFacts(ownerId, brandId),
     evidenceDao.listScopedOfficialChannels({ ownerId, brandId, sourceMode: track }),
   ]);
-  const { listed: sources, supportSummary, linkSupportSummary, hosts } = sourceWorkspace;
+  if ("error" in sourceWorkspace) return sourceWorkspace;
+  const { listed: sources, supportSummary, linkSupportSummary, hosts, citationCount, sourcesTruncated } = sourceWorkspace;
   const channelNames = await evidenceDao.overviewCapabilities([...new Set(channelRows.flatMap((row) => row.channelId ? [row.channelId] : []))]);
   const channelOptions = channelRows.flatMap((row) => {
     const value = officialChannelKey(row.channelId, row.channelVersion);
@@ -557,11 +582,12 @@ export async function readCompetitorWorkspace(
     observations: isReadOnly ? [] : observations,
     citations: isReadOnly ? [] : allCitations,
     hosts: isReadOnly ? [] : hosts,
-    citationCount: sources.truncated ? 0 : allCitations.length,
+    citationCount,
     supportSummary,
     linkSupportSummary,
     channelOptions,
-    sourcesTruncated: sources.truncated,
+    sourcesTruncated,
+    nextCitationCursor: sources.nextCursor,
     briefs: briefs.map((row) => ({
       id: row.id,
       questionCluster: row.questionCluster,

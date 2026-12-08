@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
 import { inspectCitationSource, readCitationSources, readCompetitorWorkspace } from "../../src/features/competitors/commands.ts";
+import { CompetitorDao } from "../../src/features/competitors/dao.ts";
 import { supportedClaimRecord, linkSupportSummary } from "../../src/features/source-opportunities/rules.ts";
 import { submitManualEvidence } from "../../src/features/evidence/commands.ts";
 import { EvidenceDao } from "../../src/features/evidence/dao.ts";
@@ -105,8 +106,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     ], later);
     // Simulate a legacy duplicate that already exists in storage.
     const evidence = new EvidenceDao(db);
-    await evidence.insertCitations([{ ...a.citations[0], id: randomUUID(), rawUrl: url + "/a#legacy" }]);
-    await save("C", [citation(url + "/a", "consumer_visible")], time, "consumer_ui");
+    const legacy = { ...a.citations[0], id: randomUUID(), rawUrl: url + "/a#legacy" };
+    await evidence.insertCitations([legacy]);
+    const c = await save("C", [citation(url + "/a", "consumer_visible")], time, "consumer_ui");
 
     const source = await readCitationSources(db, owner, brand, "model_api");
     const workspace = await readCompetitorWorkspace(db, owner, brand, undefined, "model_api");
@@ -132,11 +134,32 @@ for (const kind of ["sqlite", "postgresql"]) {
       ...b.citations[0], id: randomUUID(), ...citation(`${url}/extra-${index}`, "search_candidate"),
       normalizedUrl: `${url}/extra-${index}`,
     }));
+    const statements = [];
+    const counted = new CompetitorDao({
+      kind,
+      query: async (sql, values) => {
+        const start = performance.now();
+        const rows = await db.query(sql, values);
+        statements.push({ sql, values, size: rows.length, ms: performance.now() - start });
+        return rows;
+      },
+    });
+    const scope = { ownerId: owner, brandId: brand, sourceMode: "model_api" };
+    assert.equal((await counted.listCitationSources(scope)).rows.length, 9);
+    assert.equal(statements.length, 1);
+    statements.length = 0;
     await evidence.insertCitations(extra.slice(1));
     const atLimit = await readCitationSources(db, owner, brand, "model_api");
     assert.equal(atLimit.truncated, false);
     assert.equal(atLimit.citationCount, 200);
     assert.deepEqual(atLimit.hosts, expected);
+    assert.ok(atLimit.nextCursor);
+    const nextAtLimit = await readCitationSources(db, owner, brand, "model_api", {}, { after: atLimit.nextCursor });
+    const nativeOnNextPage = nextAtLimit.citations.filter((row) => row.citationOrigin === "provider_native");
+    assert.ok(nativeOnNextPage.length < atLimit.linkSupportSummary.totalCount);
+    assert.deepEqual(nextAtLimit.hosts, atLimit.hosts);
+    assert.deepEqual(nextAtLimit.linkSupportSummary, atLimit.linkSupportSummary);
+    assert.equal(nextAtLimit.citationCount, 200);
     await evidence.insertCitations(extra.slice(0, 1));
     const overLimit = await readCitationSources(db, owner, brand, "model_api");
     const truncated = await readCompetitorWorkspace(db, owner, brand, undefined, "model_api");
@@ -144,7 +167,65 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(truncated.sourcesTruncated, true);
     assert.deepEqual(overLimit.hosts, []);
     assert.deepEqual(truncated.hosts, []);
-    assert.deepEqual(truncated.citations, []);
+    assert.equal(truncated.citations.length, 50);
+    assert.equal(truncated.nextCitationCursor, overLimit.nextCursor);
+    assert.equal(truncated.linkSupportSummary.totalCount, 0);
+
+    const seen = [];
+    // The first two stored links share a timestamp, as do the other 199.
+    const expectedIds = [[...a.citations, legacy], [...b.citations, ...extra]]
+      .flatMap((tier) => tier.map(({ id }) => id).sort());
+    let after;
+    for (const length of [50, 50, 50, 50, 1]) {
+      const page = await counted.listCitationSources(scope, after);
+      assert.equal(page.rows.length, length);
+      assert.equal(statements.length, after ? 2 : 1);
+      assert.equal(statements.at(-1).size, length === 50 ? 51 : 1);
+      assert.match(statements.at(-1).sql, /LIMIT 51$/);
+      seen.push(...page.rows.map((row) => row.citationId));
+      after = page.nextCursor;
+      assert.equal(after, length === 50 ? seen.at(-1) : null);
+      statements.length = 0;
+    }
+    assert.deepEqual(seen, expectedIds);
+    assert.equal(new Set(seen).size, 201);
+    await db.query("ANALYZE");
+    await counted.listCitationSources(scope, seen[49]);
+    const [{ sql: anchorSql, values: anchorValues }, { sql, values, ms }] = statements;
+    const explain = kind === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN (ANALYZE, COSTS OFF) ";
+    const plan = JSON.stringify(await db.query(explain + sql, values));
+    assert.match(plan, /answer_citation_brand_created_idx/);
+    assert.doesNotMatch(plan, /TEMP B-TREE FOR ORDER BY|"Sort Key"/i);
+    const anchorPlan = JSON.stringify(await db.query(explain + anchorSql, anchorValues));
+    assert.match(anchorPlan, kind === "sqlite" ? /sqlite_autoindex_answer_citation_1/ : /answer_citation_pkey/);
+
+    const last = seen.at(-1);
+    const otherBrand = randomUUID();
+    const otherOwner = await account(db);
+    await brands.insertBrand(otherOwner, otherBrand, time);
+    await brands.insertVersion(otherBrand, 1, fields, time);
+    for (const [actor, brandId, track, filters, cursor] of [
+      [otherOwner, otherBrand, "model_api", {}, seen[49]],
+      [owner, brand, "consumer_ui", {}, seen[49]],
+      [owner, brand, "model_api", {}, c.citations[0].id],
+      [owner, brand, "model_api", { from: later }, seen[0]],
+    ]) {
+      assert.deepEqual(await readCitationSources(db, actor, brandId, track, filters, { after: cursor }), { error: "NOT_FOUND" });
+      assert.deepEqual(await readCitationSources(db, actor, brandId, track, filters, { citationId: cursor }), { error: "NOT_FOUND" });
+    }
+    const update = { brandId: brand, citationId: last, pageLive: true, readable: true, authorKnown: true, supportsBrand: true };
+    assert.deepEqual(await inspectCitationSource(db, owner, { ...update, scope: { sourceMode: "consumer_ui" } }, clock),
+      { error: "NOT_FOUND" });
+    assert.equal((await inspectCitationSource(db, owner, { ...update, scope: { sourceMode: "model_api" } }, clock)).support, "supports");
+    statements.length = 0;
+    assert.equal((await counted.findCitationSource(scope, last)).support, "supports");
+    assert.equal(statements.length, 1);
+    const detailPlan = JSON.stringify(await db.query(explain + statements[0].sql, statements[0].values));
+    assert.match(detailPlan, kind === "sqlite" ? /sqlite_autoindex_answer_citation_1/ : /answer_citation_pkey/);
+    t.diagnostic(`201 links; continuation uses answer_citation_brand_created_idx (${ms.toFixed(3)} ms in this run); anchor and detail use the citation primary key`);
+    const detail = await readCitationSources(db, owner, brand, "model_api", {}, { citationId: last });
+    assert.deepEqual(detail.citations.map(({ citationId, support }) => [citationId, support]), [[last, "supports"]]);
+    assert.equal(detail.nextCursor, null);
     assert.deepEqual((await readCitationSources(db, owner, brand, "consumer_ui")).hosts,
       [{ host, pages: 1, answers: 1 }]);
   });

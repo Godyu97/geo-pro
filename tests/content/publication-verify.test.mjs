@@ -352,6 +352,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         const text = JSON.stringify(plan);
         assert.match(text, /answer_observation_brand_capture_idx/);
         assert.match(text, /answer_citation_(brand_idx|observation_idx)/);
+        assert.match(text, /(?:Index Cond:|SEARCH c)[^"]*observation_id\s*=/);
         t.diagnostic(`${kind} query plan ${text}`);
       }
     };

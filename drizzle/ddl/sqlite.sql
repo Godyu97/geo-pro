@@ -813,6 +813,7 @@ CREATE TABLE `answer_citation` (
 
 CREATE INDEX `answer_citation_observation_idx` ON `answer_citation` (`observation_id`,`id`);
 CREATE INDEX `answer_citation_brand_idx` ON `answer_citation` (`brand_id`,`observation_id`);
+CREATE INDEX `answer_citation_brand_created_idx` ON `answer_citation` (`brand_id`,`created_at`,`id`);
 CREATE TABLE `answer_observation` (
 	`id` text PRIMARY KEY NOT NULL,
 	`brand_id` text NOT NULL,

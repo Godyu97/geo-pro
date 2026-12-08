@@ -388,6 +388,14 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal((await readCompetitorWorkspace(db, member.id, brandId)).error, "NOT_FOUND");
     assert.equal((await readCompetitorShare(db, member.id, brandId)).error, "NOT_FOUND");
     assert.equal((await readCitationSources(db, member.id, brandId)).error, "NOT_FOUND");
+    assert.deepEqual(await readCitationSources(db, member.id, brandId, "consumer_ui", {}, { after: posCitation.id }),
+      { error: "NOT_FOUND" });
+    assert.deepEqual(await readCitationSources(db, member.id, brandId, "consumer_ui", {}, { citationId: posCitation.id }),
+      { error: "NOT_FOUND" });
+    assert.deepEqual(await inspectCitationSource(db, member.id, {
+      brandId, citationId: posCitation.id, pageLive: true, readable: true, authorKnown: true, supportsBrand: true,
+      scope: { sourceMode: "consumer_ui" },
+    }, clock), { error: "NOT_FOUND" });
     assert.equal((await readResearchBriefs(db, member.id, brandId)).error, "NOT_FOUND");
     assert.equal((await saveCompetitorSet(db, member.id, { brandId, labels: ["竞品丙"] }, clock)).error, "NOT_FOUND");
   });

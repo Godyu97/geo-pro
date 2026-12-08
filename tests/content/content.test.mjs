@@ -943,7 +943,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const citationsPlan = JSON.stringify(await explainSql(ownedPageCitationsQuery(ownerA, brandA, 200)));
     const pubsPlan = JSON.stringify(await explainSql(clusterPublicationsQuery(ownerA, brandA, 200)));
     assert.match(batchPlan, /content_brief_version_rev_uidx|content_brief_version_brand_idx|sqlite_autoindex/);
-    assert.match(citationsPlan, /answer_observation_(owner_idx|brand_idx|brand_capture_idx)|answer_citation_(brand_idx|observation_idx)/);
+    assert.match(citationsPlan, /answer_observation_(owner_idx|brand_idx|brand_capture_idx)|answer_citation_(brand_created_idx|brand_idx|observation_idx)/);
     assert.match(pubsPlan, /content_publication_(brand_idx|owner_idx)/);
   });
 

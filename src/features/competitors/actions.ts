@@ -16,6 +16,7 @@ import {
 } from "./commands";
 import {
   briefStatusSchema,
+  citationSelectionSchema,
   inspectCitationSchema,
   proposeBriefSchema,
   recordMentionsSchema,
@@ -24,7 +25,7 @@ import {
   supportScopeFromFields,
 } from "./contracts";
 
-function finish(formData: FormData, brandId: string, error?: string, reason?: string): never {
+function finish(formData: FormData, brandId: string, error?: string, reason?: string, citationId?: string): never {
   const params = new URLSearchParams();
   if (brandId) params.set("brandId", brandId);
   const track = sourceModes.find((mode) => mode === formData.get("track"));
@@ -41,8 +42,20 @@ function finish(formData: FormData, brandId: string, error?: string, reason?: st
   }
   if (error) params.set("error", error);
   if (reason) params.set("reason", reason);
+  if (citationId) {
+    const selection = citationSelectionSchema.safeParse({
+      after: formData.get("after") ?? undefined,
+      citationId,
+    });
+    if (selection.success) {
+      params.set("citationId", citationId);
+      if (selection.data.after) params.set("after", selection.data.after);
+    }
+    const version = formData.get("version");
+    if (typeof version === "string" && /^[1-9]\d*$/.test(version)) params.set("version", version);
+  }
   revalidatePath("/dashboard/monitoring/competitors");
-  redirect(`/dashboard/monitoring/competitors?${params.toString()}`);
+  redirect(`/dashboard/monitoring/competitors?${params.toString()}${citationId ? "#citation-sources" : ""}`);
 }
 
 export async function saveCompetitorSetAction(formData: FormData): Promise<void> {
@@ -94,10 +107,18 @@ export async function inspectCitationAction(formData: FormData): Promise<void> {
     supportedClaim: String(formData.get("supportedClaim") ?? ""),
     factVersionId: String(formData.get("factVersionId") ?? "") || null,
   });
-  if (!parsed.success) finish(formData, brandId, "INVALID_INPUT");
-  const result = await inspectCitationSource(getConnection(), session.user.id, parsed.data);
+  const sourceMode = sourceModes.find((mode) => mode === formData.get("track"));
+  const filters = supportScopeFromFields({
+    channel: formData.get("channel") ?? undefined,
+    from: formData.get("from") ?? undefined,
+    to: formData.get("to") ?? undefined,
+  });
+  if (!parsed.success || !sourceMode || !filters.success) finish(formData, brandId, "INVALID_INPUT");
+  const result = await inspectCitationSource(getConnection(), session.user.id, {
+    ...parsed.data, scope: { ...filters.data, sourceMode },
+  });
   if ("error" in result) finish(formData, brandId, result.error);
-  finish(formData, brandId);
+  finish(formData, brandId, undefined, undefined, result.inspection.citationId);
 }
 
 export async function proposeBriefAction(formData: FormData): Promise<void> {

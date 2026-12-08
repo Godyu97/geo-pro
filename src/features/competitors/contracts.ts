@@ -10,6 +10,12 @@ export const supportScopeSchema = z.strictObject({
 
 export type SupportScope = z.infer<typeof supportScopeSchema>;
 
+export const citationSelectionSchema = z.object({
+  after: brandIdSchema.optional(),
+  citationId: brandIdSchema.optional(),
+});
+export type CitationSelection = z.infer<typeof citationSelectionSchema>;
+
 export function supportScopeFromFields(fields: { channel?: unknown; from?: unknown; to?: unknown }) {
   return supportScopeSchema.safeParse({
     channel: fields.channel === "" ? undefined : fields.channel,

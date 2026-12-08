@@ -74,6 +74,7 @@ export const answerCitation = pgTable("answer_citation", {
   foreignKey({ name: "answer_citation_observation_fk", columns: [table.observationId], foreignColumns: [answerObservation.id] }).onDelete("cascade"),
   index("answer_citation_observation_idx").on(table.observationId, table.id),
   index("answer_citation_brand_idx").on(table.brandId, table.observationId),
+  index("answer_citation_brand_created_idx").on(table.brandId, table.createdAt, table.id),
   check("answer_citation_state_check", sql`${table.citationOrigin} in ('provider_native', 'consumer_visible', 'search_candidate', 'analyst_found', 'custom_pipeline')
     and ${table.ownership} in ('owned_domain', 'owned_account', 'competitor', 'third_party', 'unknown')
     and ${table.pageStatus} in ('unknown', 'reachable', 'restricted', 'not_applicable')`),

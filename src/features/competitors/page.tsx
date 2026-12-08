@@ -22,7 +22,7 @@ import {
   saveCompetitorSetAction,
 } from "./actions";
 import { readCompetitorWorkspace } from "./commands";
-import { supportScopeFromFields } from "./contracts";
+import { citationSelectionSchema, supportScopeFromFields, type CitationSelection } from "./contracts";
 import { AnswerSupportPanel, SupportScopeFields } from "./support-panel";
 
 const actionClass = "h-auto max-w-full whitespace-normal text-left";
@@ -115,6 +115,7 @@ export default async function CompetitorAnalysisPage({
   const requestedTrack = sourceModes.find((track) => track === params.track);
   const parsedFilters = supportScopeFromFields(params);
   const filters = parsedFilters.success ? parsedFilters.data : {};
+  const selection = citationSelectionSchema.safeParse(params);
   const error = typeof params.error === "string" ? params.error : "";
   const reason = typeof params.reason === "string" ? params.reason : "";
   const relatedLabel = t("relatedEntries");
@@ -143,7 +144,9 @@ export default async function CompetitorAnalysisPage({
     );
   }
 
-  const workspace = await readCompetitorWorkspace(connection, session.user.id, brandId, version, requestedTrack, filters);
+  const workspace = selection.success
+    ? await readCompetitorWorkspace(connection, session.user.id, brandId, version, requestedTrack, filters, selection.data)
+    : { error: "INVALID_INPUT" };
   if ("error" in workspace) {
     const recoveryHref = defaultScope ? "/dashboard/monitoring/competitors" : "/dashboard/brands";
     return (
@@ -176,14 +179,18 @@ export default async function CompetitorAnalysisPage({
     channelId: workspace.track === "consumer_ui" ? filters.channel?.split("@")[0] : undefined,
   };
   const trackLabel = (track: typeof workspace.track) => te(track === "model_api" ? "trackApi" : "trackConsumer");
-  const competitorHref = (track: typeof workspace.track, selectedVersion?: number) => {
+  const competitorHref = (track: typeof workspace.track, selectedVersion?: number, citations?: CitationSelection) => {
     const query = new URLSearchParams({ brandId, track });
     if (selectedVersion !== undefined) query.set("version", String(selectedVersion));
     if (track === workspace.track && filters.channel) query.set("channel", filters.channel);
     if (filters.from) query.set("from", filters.from);
     if (filters.to) query.set("to", filters.to);
+    if (citations?.after) query.set("after", citations.after);
+    if (citations?.citationId) query.set("citationId", citations.citationId);
     return `/dashboard/monitoring/competitors?${query.toString()}`;
   };
+  const { after, citationId } = selection.data ?? {};
+  const sourcesHref = (citations: CitationSelection) => `${competitorHref(workspace.track, version, citations)}#citation-sources`;
   const notice = reason === "copied_replacement"
     ? t("copied")
     : reason === "missing_evidence"
@@ -596,7 +603,7 @@ export default async function CompetitorAnalysisPage({
       </section>
 
       {parsedFilters.success ? (
-      <section className="min-w-0 space-y-3">
+      <section id="citation-sources" className="min-w-0 space-y-3">
         <h2 className="text-lg font-semibold">{t("sources")}</h2>
         <Link href={answerListPath("/dashboard/monitoring/answers", answerScope, {})} prefetch={false} className={linkClass}>
           {te("viewTrackAnswers", { track: trackLabel(workspace.track) })}
@@ -661,10 +668,10 @@ export default async function CompetitorAnalysisPage({
             )}
           </section>
         ) : null}
-        {!hasCitations && !workspace.sourcesTruncated ? (
-          <p className={emptyClass}>{t("sourcesEmpty")}</p>
-        ) : isReadOnly && !workspace.sourcesTruncated ? (
+        {isReadOnly && (hasCitations || workspace.sourcesTruncated) ? (
           <p className={emptyClass}>{t("readOnlySourcesNotice")}</p>
+        ) : !hasCitations && !workspace.sourcesTruncated ? (
+          <p className={emptyClass}>{t("sourcesEmpty")}</p>
         ) : workspace.citations.length > 0 ? (
           <ul className="min-w-0 space-y-3">
             {workspace.citations.map((citation) => (
@@ -675,6 +682,11 @@ export default async function CompetitorAnalysisPage({
                 <p className="mt-1 [overflow-wrap:anywhere]">{citation.rawUrl}</p>
                 <p className="mt-1">{t(citation.citationOrigin)}</p>
                 <div className="mt-2 flex min-w-0 flex-wrap gap-2">
+                  {!citationId ? (
+                    <Link href={sourcesHref({ after, citationId: citation.citationId })} prefetch={false} className={linkClass}>
+                      {t("openCitation")}
+                    </Link>
+                  ) : null}
                   {citation.cluster ? (
                     <Link
                       href={answerListPath("/dashboard/monitoring/answers", {
@@ -719,12 +731,30 @@ export default async function CompetitorAnalysisPage({
             ))}
           </ul>
         ) : null}
+        {!isReadOnly && (citationId || after || workspace.citations.length > 0) ? (
+          <nav aria-label={t("citationNavigation")} className="flex min-w-0 flex-wrap items-center gap-2">
+            {citationId ? (
+              <Link href={sourcesHref({ after })} prefetch={false} className={linkClass}>{t("backToCitations")}</Link>
+            ) : (
+              <>
+                {after ? <Link href={sourcesHref({})} prefetch={false} className={linkClass}>{t("firstCitationPage")}</Link> : null}
+                {workspace.nextCitationCursor ? (
+                  <Link href={sourcesHref({ after: workspace.nextCitationCursor })} prefetch={false} className={linkClass}>
+                    {t("nextCitationPage")}
+                  </Link>
+                ) : <p className="text-sm text-muted-foreground">{t("lastCitationPage")}</p>}
+              </>
+            )}
+          </nav>
+        ) : null}
         {canWrite && workspace.citations.length > 0 ? (
           <form action={inspectCitationAction} className={`${panelClass}`}>
             <h3 className="font-medium">{t("inspect")}</h3>
             <p className="text-xs leading-6 text-muted-foreground">{t("inspectHint")}</p>
             <input type="hidden" name="brandId" value={brandId} />
             <input type="hidden" name="track" value={workspace.track} />
+            {after ? <input type="hidden" name="after" value={after} /> : null}
+            {version !== undefined ? <input type="hidden" name="version" value={version} /> : null}
             <SupportScopeFields scope={filters} />
             <label className="block min-w-0 text-sm">
               <span className="mb-1 block text-muted-foreground">{t("sources")}</span>

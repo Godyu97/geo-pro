@@ -33,11 +33,13 @@ const matchRow = z.object({
   citationSetState: z.enum(["complete", "partial"]),
 });
 
-// Probe the existing (brand_id, observation_id) index for each windowed answer.
+// Use observation and citation ID order to probe each answer's citations.
+// The brand/time index serves ordered scans across answers.
 const citationMatch = `o.citation_set_state IN ('complete', 'partial') AND (
   SELECT 1 FROM answer_citation c
   WHERE c.observation_id = o.id AND c.brand_id = o.brand_id
     AND c.normalized_url = ? AND c.citation_origin IN (?, ?)
+  ORDER BY c.id
   LIMIT 1
 ) = 1`;
 

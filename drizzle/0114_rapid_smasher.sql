@@ -1,0 +1,1 @@
+CREATE INDEX "answer_citation_brand_created_idx" ON "answer_citation" USING btree ("brand_id","created_at","id");

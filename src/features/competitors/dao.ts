@@ -1,7 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
-import { queryWithParameters, type QueryConnection } from "../../lib/db/connection.ts";
+import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { citationOrigins, sourceModes } from "../evidence/contracts.ts";
 import { observationScope, type ScopedObservationInput } from "../evidence/dao.ts";
@@ -81,6 +81,35 @@ const citationWorkspaceRow = citationViewRow.extend({
   channelVersion: z.coerce.number().int().positive().nullable(),
   channelDisplayName: z.string().nullable(),
 });
+
+const citationColumns = `c.id AS "citationId", c.observation_id AS "observationId", c.raw_url AS "rawUrl",
+  c.normalized_url AS "normalizedUrl", c.citation_origin AS "citationOrigin", c.ownership, c.page_status AS "pageStatus",
+  i.state, i.support, i.page_live AS "pageLive", i.readable,
+  i.author_known AS "authorKnown", i.supports_brand AS "supportsBrand",
+  i.supported_claim AS "supportedClaim", i.fact_version_id AS "factVersionId",
+  o.question_text AS "questionText", r.prompt_set_id AS "promptSetId",
+  CASE WHEN r.id IS NOT NULL THEN s.question_id END AS "questionId",
+  CASE WHEN r.id IS NOT NULL THEN s.channel_id END AS "channelId",
+  CASE WHEN r.id IS NOT NULL THEN s.channel_version END AS "channelVersion",
+  cv.display_name AS "channelDisplayName"`;
+const citationInspectionJoin = `LEFT JOIN source_inspection i
+  ON i.citation_id = c.id AND i.brand_id = c.brand_id AND i.owner_id = o.owner_id`;
+const citationChannelJoin = `LEFT JOIN capability_version cv ON r.id IS NOT NULL
+  AND cv.channel_id = s.channel_id AND cv.version = s.channel_version`;
+const citationPageSize = 50;
+const citationSummaryLimit = 200;
+const citationSummaryRow = citationViewRow.pick({
+  observationId: true, normalizedUrl: true, citationOrigin: true, state: true, support: true,
+});
+
+function citationScope(scope: ScopedObservationInput) {
+  const { sql, filters, values } = observationScope(scope);
+  return {
+    from: `${sql} JOIN answer_citation c ON c.observation_id = o.id AND c.brand_id = o.brand_id`,
+    where: `c.brand_id = ? AND ${filters.join(" AND ")}`,
+    values: [scope.brandId, ...values],
+  };
+}
 
 export type SourceInspectionRow = z.infer<typeof inspectionRow>;
 export type CitationSourceRow = z.infer<typeof citationViewRow>;
@@ -308,31 +337,54 @@ export class CompetitorDao {
     return rows.map((row) => z.object({ id: brandIdSchema, content: z.string() }).parse(row));
   }
 
-  async listCitationSources(scope: ScopedObservationInput) {
-    const { sql, filters, values } = observationScope(scope);
+  async listCitationSources(scope: ScopedObservationInput, after?: string) {
+    const { from, where, values } = citationScope(scope);
+    let boundary = "";
+    const boundaryValues: QueryValue[] = [];
+    if (after) {
+      const [anchor] = await queryWithParameters(
+        this.db, `SELECT c.created_at ${from} WHERE ${where} AND c.id = ?`, [...values, after],
+      );
+      if (!anchor) return null;
+      boundary = " AND (c.created_at, c.id) > (?, ?)";
+      boundaryValues.push(z.string().parse(anchor.created_at), after);
+    }
     const rows = await queryWithParameters(
       this.db,
-      `SELECT c.id AS "citationId", c.observation_id AS "observationId", c.raw_url AS "rawUrl",
-              c.normalized_url AS "normalizedUrl", c.citation_origin AS "citationOrigin", c.ownership, c.page_status AS "pageStatus",
-              i.state, i.support, i.page_live AS "pageLive", i.readable,
-              i.author_known AS "authorKnown", i.supports_brand AS "supportsBrand",
-              i.supported_claim AS "supportedClaim", i.fact_version_id AS "factVersionId",
-              o.question_text AS "questionText", r.prompt_set_id AS "promptSetId",
-              CASE WHEN r.id IS NOT NULL THEN s.question_id END AS "questionId",
-              CASE WHEN r.id IS NOT NULL THEN s.channel_id END AS "channelId",
-              CASE WHEN r.id IS NOT NULL THEN s.channel_version END AS "channelVersion",
-              cv.display_name AS "channelDisplayName"
-       ${sql}
-       JOIN answer_citation c ON c.observation_id = o.id AND c.brand_id = o.brand_id
-       LEFT JOIN source_inspection i ON i.citation_id = c.id AND i.brand_id = c.brand_id AND i.owner_id = o.owner_id
-       LEFT JOIN capability_version cv ON r.id IS NOT NULL AND cv.channel_id = s.channel_id
-         AND cv.version = s.channel_version
-       WHERE ${filters.join(" AND ")}
-       ORDER BY c.created_at ASC, c.id ASC LIMIT 201`,
+      `SELECT ${citationColumns}
+       ${from} ${citationInspectionJoin} ${citationChannelJoin}
+       WHERE ${where}${boundary}
+       ORDER BY c.created_at ASC, c.id ASC LIMIT ${citationPageSize + 1}`,
+      [...values, ...boundaryValues],
+    );
+    const page = rows.slice(0, citationPageSize).map((row) => citationWorkspaceRow.parse(row));
+    return { rows: page, nextCursor: rows.length > citationPageSize ? page.at(-1)?.citationId ?? null : null };
+  }
+
+  async findCitationSource(scope: ScopedObservationInput, citationId: string) {
+    const { from, where, values } = citationScope(scope);
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT ${citationColumns}
+       ${from} ${citationInspectionJoin} ${citationChannelJoin}
+       WHERE ${where} AND c.id = ?`,
+      [...values, citationId],
+    );
+    return row ? citationWorkspaceRow.parse(row) : null;
+  }
+
+  async listCitationSummary(scope: ScopedObservationInput) {
+    const { from, where, values } = citationScope(scope);
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT c.observation_id AS "observationId", c.normalized_url AS "normalizedUrl",
+              c.citation_origin AS "citationOrigin", i.state, i.support
+       ${from} ${citationInspectionJoin}
+       WHERE ${where} LIMIT ${citationSummaryLimit + 1}`,
       values,
     );
-    if (rows.length > 200) return { truncated: true as const, rows: [] as z.infer<typeof citationWorkspaceRow>[] };
-    return { truncated: false as const, rows: rows.map((row) => citationWorkspaceRow.parse(row)) };
+    if (rows.length > citationSummaryLimit) return { truncated: true, rows: [] };
+    return { truncated: false, rows: rows.map((row) => citationSummaryRow.parse(row)) };
   }
 
   async listRecentObservations(ownerId: string, brandId: string, track: SourceMode) {
