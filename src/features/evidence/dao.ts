@@ -219,6 +219,10 @@ function chunkIds(ids: string[]) {
   return chunks;
 }
 
+export const observationChannelJoins = `LEFT JOIN monitoring_slot s ON s.id = o.slot_id AND s.brand_id = o.brand_id
+       LEFT JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = o.brand_id
+         AND r.owner_id = o.owner_id AND r.track = o.source_mode`;
+
 export function observationScope(input: ScopedObservationInput) {
   const values: QueryValue[] = [input.ownerId, input.brandId, input.sourceMode, functionalMockMarker];
   const filters = [
@@ -260,10 +264,7 @@ export function observationScope(input: ScopedObservationInput) {
     values.push(input.to);
   }
   return {
-    sql: `FROM answer_observation o
-       LEFT JOIN monitoring_slot s ON s.id = o.slot_id AND s.brand_id = o.brand_id
-       LEFT JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = o.brand_id
-         AND r.owner_id = o.owner_id AND r.track = o.source_mode`,
+    sql: `FROM answer_observation o ${observationChannelJoins}`,
     filters,
     values,
   };

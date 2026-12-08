@@ -232,7 +232,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       plan: planPlan.indexed,
       snapshot: snapshotPlan.indexed,
     };
-    assert.match(JSON.stringify(indexed.observation), /answer_observation_(owner_idx|brand_idx|slot_uidx)/);
+    assert.match(JSON.stringify(indexed.observation), /answer_observation_(owner_idx|brand_idx|brand_capture_idx|slot_uidx)/);
     assert.match(JSON.stringify(indexed.task), /optimization_task_(owner_idx|brand_status_idx|open_dedupe_uidx)/);
     assert.match(JSON.stringify(indexed.plan), /content_plan_(owner_idx|brand_idx|cluster_uidx)/);
     assert.match(JSON.stringify(indexed.snapshot), /report_snapshot_(owner_idx|brand_idx|operation_uidx|predecessor_idx)/);

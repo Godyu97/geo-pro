@@ -22,6 +22,15 @@ import {
   verifyPublication,
 } from "../../src/features/content/commands.ts";
 import { ContentDao } from "../../src/features/content/dao.ts";
+import { readPublicationCitations } from "../../src/features/content/publication-citations.ts";
+import { publicationCitationQuery } from "../../src/features/content/publication-citation-scope.ts";
+import { ApprovalPolicyDao } from "../../src/features/approval-policy/dao.ts";
+import { EvidenceDao } from "../../src/features/evidence/dao.ts";
+import { normalizeUrl } from "../../src/features/evidence/normalize-url.ts";
+import {
+  publicationCitationGroupsQuery, publicationCitationPageQuery,
+} from "../../src/features/evidence/publication-citations-dao.ts";
+import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import {
   evaluateManualEvidence,
   evaluatePublicCheck,
@@ -30,6 +39,7 @@ import {
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { fetchPublicPage } from "../../src/lib/http/public-page-fetch.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
+import { seedFrozenQuestions } from "../evidence/frozen-question-fixture.mjs";
 
 const time = "2026-11-20T12:00:00.000Z";
 const later = "2026-11-20T13:00:00.000Z";
@@ -213,6 +223,147 @@ test("pure AC helpers: draft / public / manual", () => {
 });
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: publication citations count each saved native answer in its own window and channel`, async (t) => {
+    const ctx = await setup(t, kind);
+    const { db, owner, outsider, brandId } = ctx;
+    const query = (sql, values) => queryWithParameters(db, sql, values);
+    const evidence = new EvidenceDao(db);
+    const readAt = "2026-11-20T14:00:00.000Z";
+    const before = "2026-11-20T11:59:59.999Z";
+    const between = "2026-11-20T12:30:00.000Z";
+    const original = await submitPublication(db, owner, publicationInput(ctx, {
+      pageUrl: trackedPageUrl, claimedPublishedAt: before, fixturePage: publicPage,
+    }), clock);
+    assert.equal(original.status, "verified_public");
+    const replacement = await submitPublication(db, owner, publicationInput(ctx, {
+      predecessorId: original.publicationId,
+    }), laterClock);
+    const load = (id, filters = {}, actor = owner) => readPublicationCitations(db, actor, id, filters, readAt);
+    assert.equal((await load(replacement.publicationId)).state, "unverified");
+    const empty = await load(original.publicationId);
+    assert.deepEqual(empty.groups, []);
+    assert.deepEqual(empty.matches, []);
+
+    const fixture = await seedFrozenQuestions(query, { brandId, ownerId: owner, entityVersion: 1 });
+    const [first, second] = fixture.first;
+    const setTime = (id, at) => query("UPDATE answer_observation SET captured_at = ? WHERE id = ?", [at, id]);
+    const native = "provider_native";
+    const cite = (observationId, rawUrl = pageUrl, citationOrigin = native) => evidence.insertCitations([{
+      id: randomUUID(), observationId, brandId, rawUrl, normalizedUrl: normalizeUrl(rawUrl), citationOrigin,
+      positionLabel: null, ownership: "unknown", pageStatus: "unknown", createdAt: time,
+    }]);
+    for (const [id, at] of [[first, time], [second, between], [fixture.other, before], [fixture.unverified, later]]) {
+      await setTime(id, at);
+      await cite(id);
+    }
+    await cite(first, trackedPageUrl);
+    await query("UPDATE answer_observation SET citation_set_state = 'partial' WHERE id = ?", [second]);
+    await setTime(fixture.second, between);
+    await query(`UPDATE monitoring_slot SET channel_version = 2
+      WHERE id = (SELECT slot_id FROM answer_observation WHERE id = ?)`, [fixture.second]);
+    await cite(fixture.second, "https://wu.example.com/another?sku=1");
+    await cite(fixture.second, "https://wu.example.com/guide?sku=2");
+    await cite(fixture.second, pageUrl, "search_candidate");
+    await cite(fixture.second, pageUrl, "analyst_found");
+    const sample = async (citationSetState, extras = {}) => {
+      const id = randomUUID();
+      await evidence.insertObservation({
+        id, ownerId: owner, brandId, slotId: null, attemptId: null, sourceMode: "consumer_ui",
+        captureMethod: "manual", questionText: "Synthetic citation question", answerText: "Synthetic answer",
+        fingerprint: id.padEnd(64, "0"), capturedAt: between, region: "CN", language: "zh-CN",
+        requestedNetworkMode: "off", entityVersion: 1, citationSetState, evidenceState: "complete",
+        locatorRef: "isolated:test", collectorId: owner, missingReason: null, createdAt: time,
+        targetRegion: "CN", observedRegion: "CN", newSession: "true", productMode: "true",
+        networkTrigger: "unknown", ...extras,
+      });
+      return id;
+    };
+    for (const state of ["unsupported", "missing", "partial"]) await sample(state);
+    await cite(await sample("complete", { sourceMode: "model_api", captureMethod: "isolated" }));
+    await cite(await sample("complete", { evidenceState: "draft_evidence" }), pageUrl, "consumer_visible");
+    await cite(await sample("complete", { answerText: "[FUNCTIONAL-MOCK] Synthetic answer" }), pageUrl, "consumer_visible");
+
+    const officialKey = `model_api:${fixture.channel}`;
+    const otherVersionKey = officialKey.replace(/@1$/, "@2");
+    const selected = await load(original.publicationId, { group: officialKey, asOf: between });
+    assert.deepEqual({ from: selected.from, to: selected.to, grade: selected.grade, endExclusive: selected.endExclusive },
+      { from: time, to: between, grade: "public", endExclusive: false });
+    assert.deepEqual(selected.matches.map(({ observationId, citationSetState }) => [observationId, citationSetState]),
+      [[second, "partial"], [first, "complete"]]);
+    const counts = ({ selected }) => selected && [selected.matches, selected.complete, selected.limited];
+    assert.deepEqual(counts(selected), [2, 1, 1]);
+    assert.deepEqual(counts(await load(original.publicationId, { group: otherVersionKey })), [0, 1, 0]);
+    assert.deepEqual(counts(await load(original.publicationId, { group: "consumer_ui:unknown" })), [0, 0, 3]);
+    const pendingWindow = await load(original.publicationId, { group: officialKey });
+    assert.equal(pendingWindow.matches[0].observationId, fixture.unverified);
+    const manual = await submitManualEvidence(db, owner, {
+      action: "submit-manual-evidence", brandId, publicationId: replacement.publicationId, operationId: randomUUID(),
+      screenshotRef: "isolated-evidence", pageMarker: pageUrl, observedAt: before, bodyExcerpt: claimText,
+    }, laterClock);
+    assert.equal(manual.status, "verified_manual");
+    const closed = await load(original.publicationId, { group: officialKey });
+    assert.equal(closed.to, later);
+    assert.equal(closed.endExclusive, true);
+    assert.deepEqual(closed.matches.map(({ observationId }) => observationId), [second, first]);
+    const next = await load(replacement.publicationId, { group: officialKey, asOf: later });
+    assert.equal(next.grade, "manual");
+    assert.deepEqual(next.matches.map(({ observationId }) => observationId), [fixture.unverified]);
+
+    const member = await account(db);
+    const reader = await account(db);
+    await grantBrandMember(db, owner, { brandId, userId: member, role: "member" }, time);
+    await grantBrandMember(db, owner, { brandId, userId: reader, role: "read_only" }, time);
+    assert.equal((await load(original.publicationId, { group: officialKey }, member)).matches.length, 2);
+    const summary = await load(original.publicationId, { group: officialKey }, reader);
+    assert.deepEqual(counts(summary), [2, 1, 1]);
+    assert.deepEqual(summary.matches, []);
+    assert.equal(summary.pageUrl, null);
+    assert.equal(JSON.stringify(summary).includes(first), false);
+    assert.deepEqual(await load(original.publicationId, {}, outsider), { state: "notFound" });
+    const approvals = new ApprovalPolicyDao(db);
+    await approvals.upsertPolicy({ id: randomUUID(), brandId, dualControl: 1, updatedAt: time, updatedBy: owner });
+    await approvals.replaceDuties(brandId, [{ id: randomUUID(), userId: outsider, factApprover: 0, contentApprover: 1 }], time);
+    assert.equal((await readPublication(db, outsider, original.publicationId)).publication.id, original.publicationId);
+    assert.deepEqual(await load(original.publicationId, {}, outsider), { state: "notFound" });
+    assert.equal(publicationCitationQuery({ group: "model_api:api:channel@2" }).success, true);
+    assert.equal(publicationCitationQuery({ group: ["model_api:unknown", "consumer_ui:unknown"] }).success, false);
+
+    for (let index = 0; index < 26; index += 1) await cite(await sample("complete"), pageUrl, "consumer_visible");
+    const traced = [];
+    const tracedDb = { kind, query(sql, values) { traced.push(sql); return db.query(sql, values); } };
+    const getPage = (page) => readPublicationCitations(tracedDb, owner, original.publicationId, { group: "consumer_ui:unknown", page }, readAt);
+    const pageOne = await getPage(1);
+    const queryCount = traced.length;
+    assert.equal(traced.filter((sql) => sql.includes("FROM answer_observation o")).length, 2);
+    assert.equal(traced.filter((sql) => sql.includes("OFFSET") && sql.includes("FROM answer_observation o")).length, 1);
+    traced.length = 0;
+    const pageTwo = await getPage(2);
+    assert.equal(traced.length, queryCount);
+    assert.deepEqual(counts(pageOne), [26, 26, 3]);
+    assert.deepEqual(counts(pageTwo), counts(pageOne));
+    assert.equal(pageOne.matches.length, 25);
+    assert.equal(pageTwo.matches.length, 1);
+    assert.equal(new Set([...pageOne.matches, ...pageTwo.matches].map(({ observationId }) => observationId)).size, 26);
+
+    const window = { brandId, ownerId: owner, from: time, to: later, endExclusive: true, normalizedUrl: pageUrl };
+    const plans = async (connection) => {
+      for (const spec of [publicationCitationGroupsQuery(window), publicationCitationPageQuery(window, pageOne.selected, 25, 0)]) {
+        const plan = await queryWithParameters(connection, `${kind === "sqlite" ? "EXPLAIN QUERY PLAN" : "EXPLAIN (ANALYZE, COSTS OFF)"} ${spec.sql}`, spec.values);
+        const text = JSON.stringify(plan);
+        assert.match(text, /answer_observation_brand_capture_idx/);
+        assert.match(text, /answer_citation_(brand_idx|observation_idx)/);
+        t.diagnostic(`${kind} query plan ${text}`);
+      }
+    };
+    if (kind === "postgresql") {
+      await db.transaction(async (tx) => {
+        await tx.query("SET LOCAL enable_seqscan = off");
+        await plans(tx);
+      });
+    } else await plans(db);
+    t.diagnostic(`${kind}: ${queryCount} SQL statements per authorized page, 2 evidence queries`);
+  });
+
   test(`${kind}: history projects each stored check against the pinned approved claims`, async (t) => {
     const ctx = await setup(t, kind);
     const { db, owner, brandId, factId } = ctx;

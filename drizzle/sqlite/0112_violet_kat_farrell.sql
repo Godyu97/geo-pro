@@ -1,0 +1,1 @@
+CREATE INDEX `answer_observation_brand_capture_idx` ON `answer_observation` (`brand_id`,`captured_at`,`id`);

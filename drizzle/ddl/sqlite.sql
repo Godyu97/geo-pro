@@ -867,6 +867,7 @@ CREATE TABLE `answer_observation` (
 
 CREATE UNIQUE INDEX `answer_observation_slot_uidx` ON `answer_observation` (`slot_id`) WHERE "answer_observation"."slot_id" is not null and "answer_observation"."evidence_state" in ('complete', 'incomplete', 'contested');
 CREATE INDEX `answer_observation_brand_idx` ON `answer_observation` (`brand_id`,`created_at`,`id`);
+CREATE INDEX `answer_observation_brand_capture_idx` ON `answer_observation` (`brand_id`,`captured_at`,`id`);
 CREATE INDEX `answer_observation_owner_idx` ON `answer_observation` (`owner_id`,`created_at`,`id`);
 CREATE TABLE `optimization_action_draft` (
 	`id` text PRIMARY KEY NOT NULL,

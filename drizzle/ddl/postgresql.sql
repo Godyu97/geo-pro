@@ -3241,6 +3241,7 @@ CREATE INDEX "answer_citation_observation_idx" ON "answer_citation" USING btree 
 CREATE INDEX "answer_citation_brand_idx" ON "answer_citation" USING btree ("brand_id","observation_id");
 CREATE UNIQUE INDEX "answer_observation_slot_uidx" ON "answer_observation" USING btree ("slot_id") WHERE "answer_observation"."slot_id" is not null and "answer_observation"."evidence_state" in ('complete', 'incomplete', 'contested');
 CREATE INDEX "answer_observation_brand_idx" ON "answer_observation" USING btree ("brand_id","created_at","id");
+CREATE INDEX "answer_observation_brand_capture_idx" ON "answer_observation" USING btree ("brand_id","captured_at","id");
 CREATE INDEX "answer_observation_owner_idx" ON "answer_observation" USING btree ("owner_id","created_at","id");
 CREATE INDEX "optimization_action_draft_owner_idx" ON "optimization_action_draft" USING btree ("owner_id","brand_id","status","created_at","id");
 CREATE INDEX "optimization_finding_brand_idx" ON "optimization_finding" USING btree ("brand_id","created_at","id");

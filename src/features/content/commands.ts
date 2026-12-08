@@ -3296,6 +3296,7 @@ export async function readPublication(
     actions: actions.map((item) => readOnly && item.kind === "confirm_removal" ? { ...item, reason: null } : item),
     actors,
     version: { id: version.id, title: version.title, status: version.status },
+    canViewCitationSummary: Boolean(viewerScope),
     readOnly,
     readOnlyReason: viewerScope?.role === "read_only" || viewerScope?.isPlatformAdmin
       ? ("grant" as const)

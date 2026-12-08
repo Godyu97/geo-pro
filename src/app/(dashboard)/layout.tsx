@@ -22,6 +22,7 @@ import { assistantBrandUnavailable } from "@/features/assistant/brand-access";
 import { brandIntakeDecision, type BrandIntakeMode } from "@/features/brands/intake";
 import { feedbackBrandUnavailable } from "@/features/business-feedback/workspace";
 import { calendarBrandUnavailable } from "@/features/content/calendar-workspace";
+import { publicationCitationPathUnavailable } from "@/features/content/publication-citations";
 import { dataConnectionsBrandUnavailable } from "@/features/data-connections/brand-access";
 import { entityBrandUnavailable } from "@/features/entity-accuracy/access";
 import { retestBrandUnavailable } from "@/features/formal-retest/workspace";
@@ -54,6 +55,7 @@ export default async function DashboardLayout({
     || await retestBrandUnavailable(user.id, requestPath)
     || await feedbackBrandUnavailable(user.id, requestPath)
     || await calendarBrandUnavailable(user.id, requestPath)
+    || await publicationCitationPathUnavailable(connection, user.id, requestPath)
     || await scopedWorkspaceBrandUnavailable(connection, user.id, requestPath)) notFound();
   const isPlatformAdmin = await getUserPlatformRole(connection, user.id)
     .then((role) => role === "admin")

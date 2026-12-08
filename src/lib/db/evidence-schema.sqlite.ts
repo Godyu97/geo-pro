@@ -35,6 +35,7 @@ export const answerObservation = sqliteTable("answer_observation", {
   foreignKey({ name: "answer_observation_attempt_fk", columns: [table.attemptId], foreignColumns: [monitoringAttempt.id] }).onDelete("set null"),
   uniqueIndex("answer_observation_slot_uidx").on(table.slotId).where(sql`${table.slotId} is not null and ${table.evidenceState} in ('complete', 'incomplete', 'contested')`),
   index("answer_observation_brand_idx").on(table.brandId, table.createdAt, table.id),
+  index("answer_observation_brand_capture_idx").on(table.brandId, table.capturedAt, table.id),
   index("answer_observation_owner_idx").on(table.ownerId, table.createdAt, table.id),
   check("answer_observation_state_check", sql`${table.sourceMode} in ('model_api', 'consumer_ui')
     and ${table.captureMethod} in ('official_api', 'manual', 'assisted', 'isolated')

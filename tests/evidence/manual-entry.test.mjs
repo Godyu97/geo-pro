@@ -231,6 +231,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     );
     const planText = plan.map((row) => JSON.stringify(row)).join("\n");
     console.log(`${kind} draft update plan\n${planText}`);
-    assert.match(planText, kind === "postgresql" ? /Index Scan using answer_observation_owner_idx/ : /sqlite_autoindex_answer_observation_1/);
+    assert.match(planText, kind === "postgresql"
+      ? /Index Scan using answer_observation_(pkey|owner_idx|brand_capture_idx)/
+      : /sqlite_autoindex_answer_observation_1/);
   });
 }

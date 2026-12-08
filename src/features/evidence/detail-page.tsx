@@ -5,6 +5,8 @@ import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import { formatMinorUnits } from "../monitoring/format";
+import { publicationCitationReturn, publicationCitationsPath } from "../content/publication-citation-scope";
+import { canReturnToPublicationCitations } from "../content/publication-citations";
 import { Button } from "@/components/ui/button";
 import { listActionDrafts } from "../optimization/action-drafts";
 import { generateOptimizationAction } from "../optimization/actions";
@@ -55,10 +57,15 @@ export default async function EvidenceDetailPage({
   const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels } = detail;
   const { requestedModel, reportedModel } = officialModels ?? {};
   const evidenceMessages = getMessages(locale).evidence;
-  const [actionDrafts, writeScope] = await Promise.all([
+  const citationReturn = publicationCitationReturn(query);
+  const [actionDrafts, writeScope, returnAllowed] = await Promise.all([
     listActionDrafts(getConnection(), session.user.id, observation.brandId, observation.id),
     authorizeBrandActor(getConnection(), session.user.id, observation.brandId, "write"),
+    citationReturn && canReturnToPublicationCitations(getConnection(), session.user.id, citationReturn.publicationId, observation.brandId),
   ]);
+  const publicationHref = citationReturn && returnAllowed
+    ? `${publicationCitationsPath(citationReturn.publicationId, citationReturn.scope)}#answer-${observation.id}`
+    : null;
   const canWrite = Boolean(writeScope);
   const label = (value: "true" | "false" | "unknown") => t(value);
   const requestedNetwork = observation.requestedNetworkMode === "on"
@@ -101,7 +108,12 @@ export default async function EvidenceDetailPage({
         <h1 className="wrap-anywhere text-2xl font-semibold tracking-tight">{t("title")}</h1>
         <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("description")}</p>
         <nav aria-label={overview("relatedEntries")} className="flex flex-wrap gap-2">
-          <Button asChild className={returnActionClass}>
+          {publicationHref ? (
+            <Button asChild className={returnActionClass}>
+              <Link href={publicationHref} prefetch={false}>{getMessages(locale).publicationCitations.backToMatches}</Link>
+            </Button>
+          ) : null}
+          <Button asChild variant={publicationHref ? "outline" : "default"} className={returnActionClass}>
             <Link href={answersHref} prefetch={false}>{overview("backAnswers")}</Link>
           </Button>
           <Button asChild variant="outline" className={returnActionClass}>

@@ -5,6 +5,8 @@ import { createServer } from "node:http";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { registerTestAccount } from "./auth-helpers";
 import { publishedRetentionVersion } from "./retention-version";
+import zhCN from "../../src/lib/i18n/messages/zh-CN.json" with { type: "json" };
+import en from "../../src/lib/i18n/messages/en.json" with { type: "json" };
 
 const origin = "http://localhost:3100";
 const versionTitle = `合成发布标题${"w".repeat(160)}`;
@@ -113,6 +115,7 @@ test("publication backfill keeps the next check readable and recoverable", async
   const ownerEmail = `content-publication-${randomUUID()}@example.invalid`;
   const outsiderEmail = `content-publication-other-${randomUUID()}@example.invalid`;
   const outsider = await browser.newContext({ baseURL: origin, viewport: { width: 375, height: 800 } });
+  const member = await browser.newContext({ baseURL: origin, viewport: { width: 375, height: 800 } });
   const accounts: Array<{ userId: string; email: string; brandId?: string }> = [];
   const observedPages: string[] = [];
   const publicPages = createServer((request, response) => {
@@ -337,6 +340,7 @@ test("publication backfill keeps the next check readable and recoverable", async
     await expect(stranger.getByText(publicationId)).toHaveCount(0);
     await expectNoOverflow(stranger);
     await stranger.screenshot({ path: `${shots}/content-publication-hidden-en-375.png`, fullPage: false });
+    expect((await stranger.goto(`${href}/citations`))?.status()).toBe(404);
 
     const readRecord = async (id: string) => {
       const result = await context.request.get(`/api/content/publications/${id}`);
@@ -520,9 +524,66 @@ test("publication backfill keeps the next check readable and recoverable", async
       before: { supersededBy: null, successorStatus: "submitted", successorEffectiveAt: null },
       after: { previousEffectiveAt: original.effectiveAt, successorEffectiveAt: replacement.effectiveAt, grades: ["public", "manual"] },
     }));
+
+    const memberEmail = `content-publication-member-${randomUUID()}@example.invalid`;
+    accounts.push({ userId: await register(member, memberEmail), email: memberEmail });
+    const memberGrant = await context.request.post("/api/settings/team/grants", {
+      headers: { Origin: origin }, data: { brandId, email: memberEmail, role: "member" },
+    });
+    expect(memberGrant.ok(), memberGrant.ok() ? "" : await memberGrant.text()).toBeTruthy();
+    const question = `隔离测试采购问题 ${"W".repeat(170)}`;
+    const answer = "Synthetic consumer answer used in the isolated publication fixture.";
+    const sampled = await context.request.post("/api/monitoring/answers", {
+      headers: { Origin: origin },
+      data: {
+        action: "submit-manual", brandId, operationId: randomUUID(), questionText: question, answerText: answer,
+        region: "CN", language: "zh-CN", requestedNetworkMode: "off", entityVersion: 1,
+        citationSetState: "partial", citations: [{ rawUrl: longUrl, citationOrigin: "consumer_visible" }],
+        locatorRef: "fixture:content-publication", collectorId: ownerId, brandName: "合成发布品牌",
+      },
+    });
+    expect(sampled.ok(), sampled.ok() ? "" : await sampled.text()).toBeTruthy();
+    const observationId = (await sampled.json()).observation.id as string;
+    const citationsPage = await member.newPage();
+    for (const [locale, messages] of [["zh-CN", zhCN], ["en", en]] as const) {
+      await member.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      const t = messages.publicationCitations;
+      for (const width of [375, 768, 1440]) {
+        await citationsPage.setViewportSize({ width, height: 800 });
+        await citationsPage.goto(updateHref);
+        await activateFromKeyboard(citationsPage, citationsPage.getByRole("link", { name: t.title, exact: true }));
+        await expect(citationsPage.locator("html")).toHaveAttribute("lang", locale);
+        await expect(citationsPage.getByRole("heading", { name: t.title, exact: true })).toBeVisible();
+        const main = citationsPage.getByRole("main");
+        await expect(main.getByText(t.manual, { exact: true })).toBeVisible();
+        await expect(main.getByText(t.partial, { exact: true })).toBeVisible();
+        await expect(main.getByRole("heading", { name: question })).toBeVisible();
+        await expect(main.getByText(answer)).toHaveCount(0);
+        await expectNoOverflow(citationsPage);
+        if (width !== 375) continue;
+        const evidenceLink = main.getByRole("link", { name: messages.evidence.openEvidence, exact: true });
+        const detailUrl = new URL((await evidenceLink.getAttribute("href")) ?? "", origin);
+        const asOf = detailUrl.searchParams.get("asOf");
+        expect(asOf).toBeTruthy();
+        await activateFromKeyboard(citationsPage, evidenceLink);
+        await expect(main.getByText(answer, { exact: true })).toBeVisible();
+        await activateFromKeyboard(citationsPage, main.getByRole("link", { name: t.backToMatches, exact: true }));
+        await expect(citationsPage).toHaveURL(`${updateHref}/citations?group=consumer_ui%3Aunknown&asOf=${encodeURIComponent(asOf ?? "")}#answer-${observationId}`);
+        await expect(main.getByRole("heading", { name: question })).toBeVisible();
+        await citationsPage.reload();
+        await expect(main.getByRole("heading", { name: question })).toBeVisible();
+      }
+    }
+    const readonlyCitations = await outsider.request.get(`${updateHref}/citations`);
+    expect(readonlyCitations.status()).toBe(200);
+    const readonlyHtml = await readonlyCitations.text();
+    expect(readonlyHtml).toContain(en.publicationCitations.summaryOnly);
+    for (const privateValue of [updatedUrl, observationId, question, answer]) expect(readonlyHtml).not.toContain(privateValue);
+    expect((await outsider.request.get(`/api/monitoring/answers/${observationId}`)).status()).toBe(404);
   } finally {
     await new Promise<void>((resolve) => publicPages.close(() => resolve()));
     await outsider.close();
+    await member.close();
     for (const account of accounts) {
       execFileSync(process.execPath, [
         "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "cleanup",

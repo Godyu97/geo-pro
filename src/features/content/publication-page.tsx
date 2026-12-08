@@ -12,6 +12,8 @@ import { Button } from "@/components/ui/button";
 import { submitManualEvidenceAction, verifyPublicationAction } from "./actions";
 import { readPublication } from "./commands";
 import type { PublicationStatus } from "./contracts";
+import { publicationCitationsPath } from "./publication-citation-scope";
+import { publicationCitationGrade } from "./publication-citations";
 import { formatContentActor } from "./rules";
 import type { publicationCheckEvidence } from "./verify";
 
@@ -231,6 +233,7 @@ export default async function ContentPublicationPage({
   const evidenceError = evidenceErrorCode(query.evidenceError);
   const verificationError = evidenceErrorCode(query.verificationError);
   const [t, locale] = await Promise.all([getTranslator("content"), getLocale()]);
+  const citationText = await getTranslator("publicationCitations");
   const liveFetchEnabled = isPublicPageFetchEnabled();
   const href = `/dashboard/content/publications/${publicationId}`;
   const back = [{ href: "/dashboard/content", label: t("backToList") }];
@@ -264,6 +267,10 @@ export default async function ContentPublicationPage({
   const action = headerAction(status, readOnly);
   const backHref = `/dashboard/content?brandId=${encodeURIComponent(publication.brandId)}`;
   const links = [
+    ...(detail.canViewCitationSummary && publicationCitationGrade(publication) ? [{
+      href: publicationCitationsPath(publication.id),
+      label: citationText("title"),
+    }] : []),
     ...(publication.predecessorId ? [{
       href: `/dashboard/content/publications/${publication.predecessorId}`,
       label: t(publication.effectiveAt ? "publicationPredecessor" : "publicationPredecessorPending"),
