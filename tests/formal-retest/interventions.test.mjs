@@ -1,12 +1,27 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { emptyFields } from "../../src/features/brand-facts/rules.ts";
+import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
+import {
+  approveContent,
+  confirmBrief,
+  generateBatch,
+  markPublicationRemoved,
+  saveBriefDraft,
+  submitManualEvidence,
+  submitPublication,
+  submitReview,
+} from "../../src/features/content/commands.ts";
 import {
   createInterventionBatch,
   getInterventionBatch,
   listInterventionBatches,
+  listVerifiedInterventionPublications,
   registerInterventionPage,
 } from "../../src/features/formal-retest/intervention-commands.ts";
 import {
@@ -18,8 +33,9 @@ import {
   interventionBatchListQuery,
   interventionBatchPageListQuery,
 } from "../../src/features/formal-retest/intervention-dao.ts";
+import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
-import { structure, testDatabase } from "../maintenance/helpers.mjs";
+import { migrateThrough, structure, testDatabase } from "../maintenance/helpers.mjs";
 
 const time = "2026-11-22T08:00:00.000Z";
 const t1 = "2026-11-01T00:00:00.000Z";
@@ -51,6 +67,16 @@ test("intervention input rejects a planned date and keeps an empty verification"
   assert.equal(parsed.success, true);
   assert.equal(parsed.data.pageKey, keyA);
   assert.equal(parsed.data.verifiedAt, null);
+
+  assert.equal(registerInterventionPageSchema.safeParse({ publicationId: brandId }).success, true);
+  assert.equal(registerInterventionPageSchema.safeParse({
+    pageKey: ` ${keyA} `,
+    verifiedAt: t3,
+    publicationId: brandId,
+  }).success, true);
+  assert.equal(registerInterventionPageSchema.safeParse({ pageKey: " ", publicationId: brandId }).success, false);
+  assert.equal(registerInterventionPageSchema.safeParse({ pageKey: keyA }).success, false);
+  assert.equal(registerInterventionPageSchema.safeParse({ verifiedAt: null }).success, false);
 });
 
 test("intervention copy states that a missing verification leaves the batch ineffective", async () => {
@@ -65,6 +91,8 @@ test("intervention copy states that a missing verification leaves the batch inef
   assert.equal(en.interventionBatches.effectiveLine.includes("{time}"), true);
   assert.equal(zhCN.reports.openInterventions.length > 0, true);
   assert.equal(en.reports.openInterventions.length > 0, true);
+  assert.equal(zhCN.interventionBatches.openPublication.length > 0, true);
+  assert.equal(en.interventionBatches.openPublication.length > 0, true);
 });
 
 function watch(db) {
@@ -128,6 +156,8 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.match(defined, /intervention_batch_page_state_check/);
         if (db.kind === "postgresql") assert.match(defined, /intervention_batch_page_batch_fk/);
         else assert.match(defined, /FOREIGN KEY \(`batch_id`\) REFERENCES `intervention_batch`/);
+        if (db.kind === "postgresql") assert.match(defined, /intervention_batch_page_publication_fk/);
+        else assert.match(defined, /FOREIGN KEY \(`publication_id`\) REFERENCES `content_publication`/);
 
         const [owner, outsider] = await Promise.all([account(db), account(db)]);
         const brand = randomUUID();
@@ -365,5 +395,379 @@ for (const kind of ["sqlite", "postgresql"]) {
     } finally {
       await fixture.cleanup();
     }
+  });
+
+  test(`${kind}: verified publication association updates batch effective point, rejects invalid targets, and keeps legacy manual rows`, async (t) => {
+    const fixture = await testDatabase(kind, { migrateNow: false });
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const journal = JSON.parse(readFileSync(
+      kind === "sqlite" ? "drizzle/sqlite/meta/_journal.json" : "drizzle/meta/_journal.json",
+      "utf8",
+    ));
+    await migrateThrough(db, journal.entries.at(-2).tag);
+
+    const [owner, member, readOnly, outsider] = await Promise.all([
+      account(db),
+      account(db),
+      account(db),
+      account(db),
+    ]);
+    const brands = new BrandDao(db);
+    const brandId = randomUUID();
+    const otherBrandId = randomUUID();
+    await brands.insertBrand(owner, brandId, time);
+    await brands.insertBrand(outsider, otherBrandId, time);
+    const brandFields = (website) => ({
+      name: "干预发布测试品牌",
+      description: "Synthetic brand for intervention publication tests",
+      website,
+      aliases: [],
+      region: "CN",
+      language: "zh-CN",
+      competitors: [],
+      questions: [],
+    });
+    await brands.insertVersion(brandId, 1, brandFields("https://owner.example"), time);
+    await brands.insertVersion(otherBrandId, 1, brandFields("https://outsider.example"), time);
+
+    const legacyPendingBatchId = randomUUID();
+    const legacyEffectiveBatchId = randomUUID();
+    await queryWithParameters(
+      db,
+      `INSERT INTO intervention_batch (id, brand_id, owner_id, status, effective_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'pending', NULL, ?, ?), (?, ?, ?, 'effective', ?, ?, ?)`,
+      [legacyPendingBatchId, brandId, owner, time, time, legacyEffectiveBatchId, brandId, owner, t2, time, time],
+    );
+    await queryWithParameters(
+      db,
+      `INSERT INTO intervention_batch_page (id, batch_id, brand_id, owner_id, page_key, verified_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [randomUUID(), legacyPendingBatchId, brandId, owner, "legacy-pending", time, time,
+        randomUUID(), legacyEffectiveBatchId, brandId, owner, "legacy-manual", t2, time, time],
+    );
+
+    execFileSync("pnpm", ["db:migrate"], {
+      env: { ...process.env, ...fixture.env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const migratedLegacy = await listInterventionBatches(db, owner, brandId);
+    assert.equal(migratedLegacy.batches.length, 2);
+    const legacyManual = migratedLegacy.batches.find((b) => b.id === legacyEffectiveBatchId);
+    assert.equal(legacyManual.status, "effective");
+    assert.equal(legacyManual.effectiveAt, t2);
+    assert.equal(legacyManual.pages[0].publicationId, null);
+    assert.equal(legacyManual.pages[0].evidenceGrade, null);
+
+    await grantBrandMember(db, owner, { brandId, userId: member, role: "member", operationId: randomUUID() }, time);
+    await grantBrandMember(db, owner, { brandId, userId: readOnly, role: "read_only", operationId: randomUUID() }, time);
+
+    async function seedApprovedVersion(targetOwner, targetBrand, domain) {
+      const claimText = "Synthetic verified claim";
+      const factId = randomUUID();
+      const factClock = () => new Date(time);
+      const runFact = (cmd) => executeFactCommand(db, { ownerId: targetOwner, brandId: targetBrand }, cmd, factClock);
+      assert.deepEqual(await runFact({
+        action: "create",
+        id: factId,
+        previousId: null,
+        fields: {
+          ...emptyFields,
+          category: "price",
+          title: "Synthetic price",
+          claim: claimText,
+          sourceType: "url",
+          sourceReference: `${domain}/pricing`,
+          sourceLocator: "Section 1",
+          sourceExcerpt: "Excerpt",
+          sourceDate: "2026-11-01",
+          permission: "public",
+          validity: "dated",
+          validThrough: "2026-12-31",
+        },
+      }), { id: factId });
+      assert.deepEqual(await runFact({ action: "submit", id: factId, revision: 1 }), { id: factId });
+      assert.deepEqual(await runFact({
+        action: "approve", id: factId, revision: 2, confirmed: true, conflictId: null, revokeConflict: false,
+      }), { id: factId });
+
+      const saved = await saveBriefDraft(db, targetOwner, {
+        action: "save-brief-draft",
+        brandId: targetBrand,
+        operationId: randomUUID(),
+        questionCluster: `cluster-${randomUUID()}`,
+        fields: {
+          audience: "Ops",
+          targetGap: "Clarity",
+          applicableBoundary: "Public",
+          primaryPage: `${domain}/pricing`,
+          conversionAction: "Book",
+          templateKind: "fact_faq",
+          titleCandidates: ["Guide"],
+          factVersionIds: [factId],
+          competitorSource: null,
+        },
+      }, () => time);
+      assert.equal(saved.error, undefined);
+      assert.equal((await confirmBrief(db, targetOwner, {
+        action: "confirm-brief", brandId: targetBrand, briefId: saved.briefId, operationId: randomUUID(),
+      }, () => time)).error, undefined);
+      const batch = await generateBatch(db, targetOwner, {
+        action: "generate-batch", brandId: targetBrand, operationId: randomUUID(), briefIds: [saved.briefId],
+      }, () => time);
+      const versionId = batch.units[0].contentVersionId;
+      assert.equal((await submitReview(db, targetOwner, {
+        action: "submit-review", brandId: targetBrand, versionId, operationId: randomUUID(),
+      }, () => time)).error, undefined);
+      assert.equal((await approveContent(db, targetOwner, {
+        action: "approve-content", brandId: targetBrand, versionId, operationId: randomUUID(),
+      }, () => time)).error, undefined);
+      return { versionId, claimText };
+    }
+
+    const { versionId, claimText } = await seedApprovedVersion(owner, brandId, "https://owner.example");
+    const otherVersion = await seedApprovedVersion(outsider, otherBrandId, "https://outsider.example");
+
+    const t09 = "2026-11-20T09:00:00.000Z";
+    const t11 = "2026-11-20T11:00:00.000Z";
+    const t12 = "2026-11-20T12:00:00.000Z";
+    const urlA = "https://owner.example/page-a";
+    const urlB = "https://owner.example/page-b";
+
+    const pubA = await submitPublication(db, owner, {
+      action: "submit-publication",
+      brandId,
+      versionId,
+      operationId: randomUUID(),
+      targetAccount: "site",
+      pageUrl: urlA,
+      publisherId: owner,
+      claimedPublishedAt: t09,
+      channelDeclaration: "primary_page",
+      fixturePage: { accessClass: "public", httpStatus: 200, title: "Page A", bodyText: claimText },
+    }, () => t09);
+    assert.equal(pubA.status, "verified_public");
+
+    const pubBSubmit = await submitPublication(db, owner, {
+      action: "submit-publication",
+      brandId,
+      versionId,
+      operationId: randomUUID(),
+      targetAccount: "site",
+      pageUrl: urlB,
+      publisherId: owner,
+      claimedPublishedAt: t11,
+      channelDeclaration: "primary_page",
+      fixturePage: { accessClass: "login_wall", httpStatus: 401, title: "Login", bodyText: "" },
+    }, () => t11);
+    assert.equal(pubBSubmit.status, "access_limited");
+    const pubBManual = await submitManualEvidence(db, owner, {
+      action: "submit-manual-evidence",
+      brandId,
+      publicationId: pubBSubmit.publicationId,
+      operationId: randomUUID(),
+      screenshotRef: "s3://evidence/page-b.png",
+      pageMarker: "page-b",
+      observedAt: t11,
+      bodyExcerpt: claimText,
+    }, () => t11);
+    assert.equal(pubBManual.status, "verified_manual");
+
+    const pubPending = await submitPublication(db, owner, {
+      action: "submit-publication",
+      brandId,
+      versionId,
+      operationId: randomUUID(),
+      targetAccount: "site",
+      pageUrl: "https://owner.example/pending-page",
+      publisherId: owner,
+      claimedPublishedAt: t09,
+      channelDeclaration: "primary_page",
+    }, () => t09);
+    assert.equal(pubPending.status, "submitted");
+    assert.equal(pubPending.effectiveAt, null);
+
+    const pubDraft = await submitPublication(db, owner, {
+      action: "submit-publication",
+      brandId,
+      versionId,
+      operationId: randomUUID(),
+      targetAccount: "site",
+      pageUrl: "https://owner.example/draft-page",
+      publisherId: owner,
+      claimedPublishedAt: t09,
+      channelDeclaration: "primary_page",
+      fixturePage: { accessClass: "draft_box", httpStatus: 200, title: "Draft", bodyText: claimText },
+    }, () => t09);
+    assert.equal(pubDraft.status, "draft_only");
+    assert.equal(pubDraft.effectiveAt, null);
+
+    const pubRemovedTarget = await submitPublication(db, owner, {
+      action: "submit-publication",
+      brandId,
+      versionId,
+      operationId: randomUUID(),
+      targetAccount: "site",
+      pageUrl: "https://owner.example/removed-page",
+      publisherId: owner,
+      claimedPublishedAt: t09,
+      channelDeclaration: "primary_page",
+      fixturePage: { accessClass: "public", httpStatus: 200, title: "Removed", bodyText: claimText },
+    }, () => t09);
+    await markPublicationRemoved(db, owner, {
+      action: "mark-publication-removed",
+      brandId,
+      publicationId: pubRemovedTarget.publicationId,
+      operationId: randomUUID(),
+      reason: "Page removed",
+    }, () => t11);
+
+    const pubOtherBrand = await submitPublication(db, outsider, {
+      action: "submit-publication",
+      brandId: otherBrandId,
+      versionId: otherVersion.versionId,
+      operationId: randomUUID(),
+      targetAccount: "site",
+      pageUrl: urlA,
+      publisherId: outsider,
+      claimedPublishedAt: t12,
+      channelDeclaration: "primary_page",
+      fixturePage: { accessClass: "public", httpStatus: 200, title: "Other", bodyText: otherVersion.claimText },
+    }, () => t12);
+    assert.equal(pubOtherBrand.status, "verified_public");
+
+    const options = await listVerifiedInterventionPublications(db, member, brandId);
+    assert.deepEqual(
+      options.publications.map((item) => item.id).sort(),
+      [pubA.publicationId, pubBSubmit.publicationId].sort(),
+    );
+    assert.deepEqual(await listVerifiedInterventionPublications(db, outsider, brandId), { error: "NOT_FOUND" });
+
+    const clock = clockFrom([
+      "2026-11-20T08:00:00.000Z",
+      "2026-11-20T08:01:00.000Z",
+      "2026-11-20T08:02:00.000Z",
+      "2026-11-20T08:03:00.000Z",
+      "2026-11-20T08:04:00.000Z",
+      "2026-11-20T08:05:00.000Z",
+    ]);
+    const createdBatch = await createInterventionBatch(db, member, { brandId }, clock);
+    const batchId = createdBatch.batch.id;
+    await registerInterventionPage(db, member, batchId, { pageKey: urlA, verifiedAt: null }, clock);
+    await registerInterventionPage(db, member, batchId, { pageKey: urlB, verifiedAt: null }, clock);
+
+    const afterA = await registerInterventionPage(
+      db,
+      member,
+      batchId,
+      { pageKey: urlA, publicationId: pubA.publicationId },
+      clock,
+    );
+    assert.equal(afterA.batch.status, "pending");
+    assert.equal(afterA.batch.effectiveAt, null);
+    assert.equal(afterA.batch.pages.length, 2);
+    assert.deepEqual(
+      afterA.batch.pages.find((p) => p.pageKey === urlA),
+      {
+        ...afterA.batch.pages.find((p) => p.pageKey === urlA),
+        verifiedAt: t09,
+        publicationId: pubA.publicationId,
+        evidenceGrade: "public",
+      },
+    );
+    assert.equal(afterA.batch.pages.find((p) => p.pageKey === urlB).verifiedAt, null);
+
+    // Passing a forged verifiedAt must not override the server-verified publication effectiveAt.
+    const afterB = await registerInterventionPage(
+      db,
+      member,
+      batchId,
+      { pageKey: urlB, verifiedAt: "2026-11-20T23:59:00.000Z", publicationId: pubBSubmit.publicationId },
+      clock,
+    );
+    assert.equal(afterB.batch.status, "effective");
+    assert.equal(afterB.batch.effectiveAt, t11);
+    assert.equal(afterB.batch.pages.length, 2);
+    assert.deepEqual(
+      afterB.batch.pages.find((p) => p.pageKey === urlB),
+      {
+        ...afterB.batch.pages.find((p) => p.pageKey === urlB),
+        verifiedAt: t11,
+        publicationId: pubBSubmit.publicationId,
+        evidenceGrade: "manual",
+      },
+    );
+
+    const repeatedB = await registerInterventionPage(
+      db,
+      member,
+      batchId,
+      { publicationId: pubBSubmit.publicationId },
+      clock,
+    );
+    assert.equal(repeatedB.batch.pages.length, 2);
+    assert.equal(repeatedB.batch.effectiveAt, t11);
+    assert.equal(await pageCount(db, batchId), 2);
+
+    assert.deepEqual(
+      await registerInterventionPage(db, member, batchId, {
+        pageKey: "https://owner.example/pending-page",
+        publicationId: pubPending.publicationId,
+      }, clock),
+      { error: "INVALID_INPUT" },
+    );
+    assert.deepEqual(
+      await registerInterventionPage(db, member, batchId, {
+        pageKey: "https://owner.example/draft-page",
+        publicationId: pubDraft.publicationId,
+      }, clock),
+      { error: "INVALID_INPUT" },
+    );
+    assert.deepEqual(
+      await registerInterventionPage(db, member, batchId, {
+        pageKey: "https://owner.example/removed-page",
+        publicationId: pubRemovedTarget.publicationId,
+      }, clock),
+      { error: "INVALID_INPUT" },
+    );
+    assert.deepEqual(
+      await registerInterventionPage(db, member, batchId, {
+        pageKey: urlA,
+        publicationId: pubOtherBrand.publicationId,
+      }, clock),
+      { error: "NOT_FOUND" },
+    );
+    assert.deepEqual(
+      await registerInterventionPage(db, member, batchId, {
+        pageKey: urlA,
+        publicationId: pubBSubmit.publicationId,
+      }, clock),
+      { error: "INVALID_INPUT" },
+    );
+    assert.deepEqual(
+      await registerInterventionPage(db, member, batchId, {
+        pageKey: "non-url-key",
+        publicationId: pubA.publicationId,
+      }, clock),
+      { error: "INVALID_INPUT" },
+    );
+    assert.deepEqual(
+      await registerInterventionPage(db, readOnly, batchId, {
+        pageKey: urlA,
+        publicationId: pubA.publicationId,
+      }, clock),
+      { error: "FORBIDDEN" },
+    );
+    assert.deepEqual(
+      await registerInterventionPage(db, outsider, batchId, {
+        pageKey: urlA,
+        publicationId: pubA.publicationId,
+      }, clock),
+      { error: "NOT_FOUND" },
+    );
+
+    const readBack = await getInterventionBatch(db, readOnly, batchId);
+    assert.deepEqual(readBack, repeatedB);
   });
 }

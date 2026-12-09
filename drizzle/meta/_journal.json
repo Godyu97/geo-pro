@@ -806,6 +806,13 @@
       "when": 1796747690496,
       "tag": "0114_rapid_smasher",
       "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1796806164495,
+      "tag": "0115_cold_stone_men",
+      "breakpoints": true
     }
   ]
 }

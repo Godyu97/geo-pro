@@ -1228,6 +1228,19 @@ export class ContentDao {
     return z.array(publicationRow).parse(rows);
   }
 
+  async listVerifiedPublicationsForBrand(ownerId: string, brandId: string, limit: number) {
+    const rows = await this.query(
+      `SELECT ${publicationColumns} FROM content_publication
+       WHERE owner_id = ? AND brand_id = ?
+         AND status IN ('verified_public', 'verified_manual')
+         AND effective_at IS NOT NULL
+         AND evidence_grade IN ('public', 'manual')
+       ORDER BY effective_at DESC, updated_at DESC, id DESC LIMIT ?`,
+      [ownerId, brandId, limit],
+    );
+    return z.array(publicationRow).parse(rows);
+  }
+
   async listPublicationPredecessors(ownerId: string, brandId: string, limit: number) {
     const rows = await this.query(
       `SELECT id, target_account AS "targetAccount", page_url AS "pageUrl", effective_at AS "effectiveAt"

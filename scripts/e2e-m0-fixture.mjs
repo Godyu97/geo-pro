@@ -141,6 +141,47 @@ try {
       status: "pending_check", evidenceGrade: null, effectiveAt: null,
     });
     console.log(JSON.stringify({ publicId, manualId, pendingId }));
+  } else if (command === "intervention-publications") {
+    const { userId, brandId, otherUserId, otherBrandId } = payload;
+    const dao = new ContentDao(db);
+    const seedId = await seedVerifiedPublication(db, userId, brandId, "2026-11-20T09:00:00.000Z");
+    const seedRow = await dao.getPublication(userId, seedId);
+    const pubAId = randomUUID();
+    const pubBId = randomUUID();
+    const pendingId = randomUUID();
+    const urlA = "https://intervention.example.com/verified-a";
+    const urlB = "https://intervention.example.com/verified-b";
+    const pendingUrl = "https://intervention.example.com/pending-c";
+    await dao.insertPublication({
+      ...seedRow, id: pubAId, operationId: randomUUID(), pageUrl: urlA,
+      status: "verified_public", evidenceGrade: "public", effectiveAt: "2026-11-20T09:00:00.000Z",
+    });
+    await dao.insertPublication({
+      ...seedRow, id: pubBId, operationId: randomUUID(), pageUrl: urlB,
+      status: "verified_manual", evidenceGrade: "manual", effectiveAt: "2026-11-20T11:00:00.000Z",
+    });
+    await dao.insertPublication({
+      ...seedRow, id: pendingId, operationId: randomUUID(), pageUrl: pendingUrl,
+      status: "pending_check", evidenceGrade: null, effectiveAt: null,
+    });
+    let other = null;
+    if (otherUserId && otherBrandId) {
+      const otherSeedId = await seedVerifiedPublication(db, otherUserId, otherBrandId, "2026-11-20T12:00:00.000Z");
+      const otherSeed = await dao.getPublication(otherUserId, otherSeedId);
+      const otherId = randomUUID();
+      const otherUrl = "https://other.example.com/verified-other";
+      await dao.insertPublication({
+        ...otherSeed, id: otherId, operationId: randomUUID(), pageUrl: otherUrl,
+        status: "verified_public", evidenceGrade: "public", effectiveAt: "2026-11-20T12:00:00.000Z",
+      });
+      other = { id: otherId, pageUrl: otherUrl };
+    }
+    process.stdout.write(JSON.stringify({
+      pubA: { id: pubAId, pageUrl: urlA, effectiveAt: "2026-11-20T09:00:00.000Z" },
+      pubB: { id: pubBId, pageUrl: urlB, effectiveAt: "2026-11-20T11:00:00.000Z" },
+      pubPending: { id: pendingId, pageUrl: pendingUrl },
+      other,
+    }));
   } else if (command === "report-window-write-counts") {
     const [row] = await queryWithParameters(db, `SELECT
       (SELECT COUNT(*) FROM monitoring_run WHERE brand_id = ?) AS "runs",

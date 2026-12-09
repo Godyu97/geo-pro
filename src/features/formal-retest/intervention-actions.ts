@@ -16,6 +16,11 @@ function finish(brandId?: string, error?: string): never {
   redirect(retestHref(interventionsPath, brandId, error && pageErrors.has(error) ? error : undefined));
 }
 
+function optionalText(value: FormDataEntryValue | null) {
+  const text = String(value ?? "").trim();
+  return text.length === 0 ? undefined : text;
+}
+
 function verifiedAt(value: FormDataEntryValue | null) {
   const text = String(value ?? "").trim();
   return text.length === 0 ? null : text;
@@ -34,9 +39,12 @@ export async function registerInterventionPageAction(formData: FormData) {
   const brandId = brandIdSchema.safeParse(formData.get("brandId"));
   if (!brandId.success) finish(undefined, "INVALID_INPUT");
   const batchId = brandIdSchema.safeParse(formData.get("batchId"));
+  const pageKey = optionalText(formData.get("pageKey"));
+  const publicationId = optionalText(formData.get("publicationId"));
   const command = registerInterventionPageSchema.safeParse({
-    pageKey: formData.get("pageKey"),
+    ...(pageKey !== undefined ? { pageKey } : {}),
     verifiedAt: verifiedAt(formData.get("verifiedAt")),
+    ...(publicationId !== undefined ? { publicationId } : {}),
   });
   if (!batchId.success || !command.success) finish(brandId.data, "INVALID_INPUT");
   const result = await registerInterventionPage(getConnection(), session.user.id, { id: batchId.data, brandId: brandId.data }, command.data);

@@ -235,6 +235,110 @@ test("intervention batches show the next action and keep the verified effective 
     });
     expect(refusedWrite.status()).toBe(404);
     expect(await readBatch(context, batchId)).toEqual(effective);
+
+    const otherBrand = await outsider.request.post("/api/brands", {
+      headers: { Origin: origin },
+      data: {
+        action: "submit", actorId: accounts[1].userId, operationId: randomUUID(), target: null, expectedDraft: null,
+        acceptedPolicyVersion: publishedRetentionVersion(),
+        fields: {
+          name: "非授权对比品牌", description: "仅用于隔离测试跨品牌发布隔离。",
+          website: "https://other.example.com", aliases: [],
+          region: "CN", language: "zh-CN", competitors: [], questions: [],
+        },
+      },
+    });
+    expect(otherBrand.status()).toBe(200);
+    const otherBrandId = (await otherBrand.json()).id as string;
+
+    const seeded = JSON.parse(execFileSync(process.execPath, [
+      "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "intervention-publications",
+      JSON.stringify({ userId: owner.userId, brandId, otherUserId: accounts[1].userId, otherBrandId }),
+    ], { encoding: "utf8" })) as {
+      pubA: { id: string; pageUrl: string; effectiveAt: string };
+      pubB: { id: string; pageUrl: string; effectiveAt: string };
+      pubPending: { id: string; pageUrl: string };
+      other: { id: string; pageUrl: string };
+    };
+
+    await visit(page, "zh-CN", 1440);
+    await activate(page, main.getByRole("button", { name: copy["zh-CN"].create, exact: true }));
+    await expect(page.locator("input[name='batchId']")).toHaveCount(2);
+    const pubBatchId = await page.locator("input[name='batchId']").first().inputValue();
+    expect(pubBatchId).not.toBe(batchId);
+    const pubCard = page.locator("section", { has: page.locator(`input[name='batchId'][value='${pubBatchId}']`) });
+
+    async function submitPendingKey(key: string) {
+      await pubCard.locator("input[name='pageKey']").fill(key);
+      await pubCard.locator("input[name='verifiedAt']").fill("");
+      await activate(page, pubCard.getByRole("button", { name: copy["zh-CN"].save, exact: true }));
+      await expect(pubCard.locator("input[name='pageKey']")).toHaveValue("");
+    }
+    await submitPendingKey(seeded.pubA.pageUrl);
+    await submitPendingKey(seeded.pubB.pageUrl);
+
+    const select = pubCard.locator("select[name='publicationId']");
+    const optionTexts = await select.locator("option").allTextContents();
+    expect(optionTexts.some((text) => text.includes(seeded.pubA.pageUrl))).toBe(true);
+    expect(optionTexts.some((text) => text.includes(seeded.pubB.pageUrl))).toBe(true);
+    expect(optionTexts.some((text) => text.includes(seeded.pubPending.pageUrl))).toBe(false);
+    expect(optionTexts.some((text) => text.includes(seeded.other.pageUrl))).toBe(false);
+
+    await select.selectOption(seeded.pubA.id);
+    await expect(pubCard.locator("input[name='pageKey']")).toHaveValue(seeded.pubA.pageUrl);
+    await activate(page, pubCard.getByRole("button", { name: copy["zh-CN"].save, exact: true }));
+    await expect(pubCard.locator("input[name='pageKey']")).toHaveValue("");
+    await expect(select).toHaveValue("");
+    await expect(pubCard.getByText(copy["zh-CN"].pendingLine, { exact: true })).toBeVisible();
+    await expect(pubCard.getByText(`核验时间 ${seeded.pubA.effectiveAt}`, { exact: true })).toBeVisible();
+    await expect(pubCard.getByText("公开核验", { exact: true })).toBeVisible();
+
+    await select.selectOption(seeded.pubB.id);
+    await expect(pubCard.locator("input[name='pageKey']")).toHaveValue(seeded.pubB.pageUrl);
+    await pubCard.locator("input[name='verifiedAt']").fill("2026-11-20T23:59:00.000Z");
+    await activate(page, pubCard.getByRole("button", { name: copy["zh-CN"].save, exact: true }));
+    await expect(pubCard.locator("input[name='pageKey']")).toHaveValue("");
+    await expect(pubCard.locator("input[name='verifiedAt']")).toHaveValue("");
+    await expect(pubCard.getByText(`生效点 ${seeded.pubB.effectiveAt}`, { exact: true })).toBeVisible();
+    await expect(pubCard.getByText("人工核验", { exact: true })).toBeVisible();
+
+    await select.selectOption(seeded.pubB.id);
+    await expect(pubCard.locator("input[name='pageKey']")).toHaveValue(seeded.pubB.pageUrl);
+    await activate(page, pubCard.getByRole("button", { name: copy["zh-CN"].save, exact: true }));
+    await expect(pubCard.locator("input[name='pageKey']")).toHaveValue("");
+    await expect(select).toHaveValue("");
+    const repeatedState = await readBatch(context, pubBatchId);
+    expect(repeatedState.pages).toHaveLength(2);
+    expect(repeatedState.effectiveAt).toBe(seeded.pubB.effectiveAt);
+
+    await pubCard.locator("input[name='pageKey']").fill(seeded.pubA.pageUrl);
+    await select.selectOption(seeded.pubB.id);
+    await expect(pubCard.locator("input[name='pageKey']")).toHaveValue(seeded.pubA.pageUrl);
+    await activate(page, pubCard.getByRole("button", { name: copy["zh-CN"].save, exact: true }));
+    await expect(main.getByRole("alert")).toHaveText(copy["zh-CN"].invalid);
+    expect(await readBatch(context, pubBatchId)).toEqual(repeatedState);
+
+    for (const locale of ["zh-CN", "en"] as const) {
+      for (const width of [375, 768, 1440]) {
+        await visit(page, locale, width);
+        const reloadedCard = page.locator("section", { has: page.locator(`input[name='batchId'][value='${pubBatchId}']`) });
+        const pubALink = reloadedCard.locator(`a[href='/dashboard/content/publications/${seeded.pubA.id}']`);
+        const pubBLink = reloadedCard.locator(`a[href='/dashboard/content/publications/${seeded.pubB.id}']`);
+        await expect(pubALink).toBeVisible();
+        await expect(pubBLink).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      }
+    }
+
+    await visit(page, "en", 1440);
+    const reloadedEn = page.locator("section", { has: page.locator(`input[name='batchId'][value='${pubBatchId}']`) });
+    await expect(reloadedEn.getByText("Publicly verified", { exact: true })).toBeVisible();
+    await expect(reloadedEn.getByText("Manually verified", { exact: true })).toBeVisible();
+    await reloadedEn.locator(`a[href='/dashboard/content/publications/${seeded.pubA.id}']`).click();
+    await expect(page).toHaveURL(new RegExp(`/dashboard/content/publications/${seeded.pubA.id}$`));
+    await page.goBack();
+    await reloadedEn.locator(`a[href='/dashboard/content/publications/${seeded.pubB.id}']`).click();
+    await expect(page).toHaveURL(new RegExp(`/dashboard/content/publications/${seeded.pubB.id}$`));
   } finally {
     await outsider.close();
     for (const { userId, email } of accounts) {

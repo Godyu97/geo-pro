@@ -2,9 +2,16 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
+import { ContentDao } from "../content/dao.ts";
+import { normalizeUrl } from "../evidence/normalize-url.ts";
 import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import { authorizeRetestWrite, type RetestResourceRef } from "./brand-access.ts";
-import type { CreateInterventionBatchInput, RegisterInterventionPageInput } from "./intervention-contracts.ts";
+import {
+  pageKeySchema,
+  type CreateInterventionBatchInput,
+  type PublicationEvidenceGrade,
+  type RegisterInterventionPageInput,
+} from "./intervention-contracts.ts";
 import {
   InterventionBatchDao,
   type InterventionBatchRecord,
@@ -20,6 +27,8 @@ export type InterventionPageView = {
   id: string;
   pageKey: string;
   verifiedAt: string | null;
+  publicationId: string | null;
+  evidenceGrade: PublicationEvidenceGrade | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -34,11 +43,20 @@ export type InterventionBatchView = {
   pages: InterventionPageView[];
 };
 
+export type InterventionPublicationOption = {
+  id: string;
+  pageUrl: string;
+  effectiveAt: string;
+  evidenceGrade: PublicationEvidenceGrade;
+};
+
 function toPage(row: InterventionPageRecord): InterventionPageView {
   return {
     id: row.id,
     pageKey: row.pageKey,
     verifiedAt: row.verifiedAt,
+    publicationId: row.publicationId,
+    evidenceGrade: row.evidenceGrade,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -62,8 +80,20 @@ function pointFrom(verifiedAt: readonly (string | null)[]) {
   return { status: "effective" as const, effectiveAt };
 }
 
-type BatchResult = { batch: InterventionBatchView } | { error: "NOT_FOUND" | "FORBIDDEN" };
+function publicationEvidenceGrade(publication: {
+  status: string;
+  effectiveAt: string | null;
+  evidenceGrade: string | null;
+}): PublicationEvidenceGrade | null {
+  if (!publication.effectiveAt) return null;
+  if (publication.status === "verified_public" && publication.evidenceGrade === "public") return "public";
+  if (publication.status === "verified_manual" && publication.evidenceGrade === "manual") return "manual";
+  return null;
+}
+
+type BatchResult = { batch: InterventionBatchView } | { error: "NOT_FOUND" | "FORBIDDEN" | "INVALID_INPUT" };
 type ListResult = { batches: InterventionBatchView[] } | { error: "NOT_FOUND" };
+type PublicationListResult = { publications: InterventionPublicationOption[] } | { error: "NOT_FOUND" };
 type EffectiveSync =
   | { error: "NOT_FOUND" }
   | { status: "pending"; effectiveAt: null; pages: InterventionPageRecord[] }
@@ -93,6 +123,30 @@ export async function listInterventionBatches(db: DatabaseConnection, actorId: s
     const batches = await dao.batchesForBrand(ownerId, brandId);
     const pages = await dao.pagesForBatches(ownerId, batches.map((batch) => batch.id));
     return { batches: batches.map((batch) => toBatch(batch, pages)) };
+  });
+}
+
+export async function listVerifiedInterventionPublications(
+  db: DatabaseConnection,
+  actorId: string,
+  brandId: string,
+): Promise<PublicationListResult> {
+  return db.transaction(async (tx) => {
+    const access = await authorizeBrandActor(tx, actorId, brandId, "read");
+    if (!access) return { error: "NOT_FOUND" as const };
+    const rows = await new ContentDao(tx).listVerifiedPublicationsForBrand(access.ownerId, brandId, 50);
+    const publications: InterventionPublicationOption[] = [];
+    for (const row of rows) {
+      const evidenceGrade = publicationEvidenceGrade(row);
+      if (!evidenceGrade || !row.effectiveAt) continue;
+      publications.push({
+        id: row.id,
+        pageUrl: row.pageUrl,
+        effectiveAt: row.effectiveAt,
+        evidenceGrade,
+      });
+    }
+    return { publications };
   });
 }
 
@@ -156,13 +210,57 @@ export async function registerInterventionPage(
     const batch = await dao.batchForOwner(ownerId, batchId, true);
     if (!batch || batch.brandId !== brandId) return { error: "NOT_FOUND" as const };
     const now = clock();
+    let pageKey = input.pageKey;
+    let verifiedAt = input.verifiedAt ?? null;
+    let publicationId: string | null = null;
+    let evidenceGrade: PublicationEvidenceGrade | null = null;
+
+    if (input.publicationId) {
+      const publication = await new ContentDao(tx).getPublication(ownerId, input.publicationId);
+      if (!publication || publication.brandId !== batch.brandId) {
+        return { error: "NOT_FOUND" as const };
+      }
+      const grade = publicationEvidenceGrade(publication);
+      if (!grade || !publication.effectiveAt) {
+        return { error: "INVALID_INPUT" as const };
+      }
+      const normalizedPublicationUrl = normalizeUrl(publication.pageUrl);
+      if (pageKey !== undefined && normalizeUrl(pageKey) !== normalizedPublicationUrl) {
+        return { error: "INVALID_INPUT" as const };
+      }
+      const existingPages = await dao.pagesForBatch(ownerId, batch.id);
+      const exactMatch = pageKey !== undefined
+        ? existingPages.find((page) => page.pageKey === pageKey)
+        : undefined;
+      const normalizedMatches = existingPages.filter(
+        (page) => normalizeUrl(page.pageKey) === normalizedPublicationUrl,
+      );
+      if (exactMatch) {
+        pageKey = exactMatch.pageKey;
+      } else if (normalizedMatches.length === 1) {
+        pageKey = normalizedMatches[0].pageKey;
+      } else if (pageKey === undefined) {
+        const parsedKey = pageKeySchema.safeParse(publication.pageUrl);
+        if (!parsedKey.success) return { error: "INVALID_INPUT" as const };
+        pageKey = parsedKey.data;
+      }
+      // Server-verified effective time overrides any caller-supplied timestamp.
+      verifiedAt = publication.effectiveAt;
+      publicationId = publication.id;
+      evidenceGrade = grade;
+    } else if (pageKey === undefined) {
+      return { error: "INVALID_INPUT" as const };
+    }
+
     await dao.upsertPage({
       id: randomUUID(),
       batchId: batch.id,
       brandId: batch.brandId,
       ownerId,
-      pageKey: input.pageKey,
-      verifiedAt: input.verifiedAt,
+      pageKey,
+      verifiedAt,
+      publicationId,
+      evidenceGrade,
       createdAt: now,
       updatedAt: now,
     });

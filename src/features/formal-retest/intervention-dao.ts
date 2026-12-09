@@ -6,7 +6,9 @@ import { brandIdSchema } from "../brands/contracts.ts";
 import {
   interventionStatusSchema,
   pageKeySchema,
+  publicationEvidenceGradeSchema,
   verifiedAtSchema,
+  type PublicationEvidenceGrade,
 } from "./intervention-contracts.ts";
 
 const timestampSchema = z.iso.datetime({ precision: 3 });
@@ -30,8 +32,16 @@ const pageRow = z.object({
   batchId: brandIdSchema,
   pageKey: pageKeySchema,
   verifiedAt: verifiedAtSchema,
+  publicationId: brandIdSchema.nullable(),
+  evidenceGrade: publicationEvidenceGradeSchema.nullable(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
+}).superRefine((row, ctx) => {
+  const hasPublication = row.publicationId !== null;
+  const hasGrade = row.evidenceGrade !== null;
+  if (hasPublication !== hasGrade || (hasPublication && row.verifiedAt === null)) {
+    ctx.addIssue({ code: "custom", message: "publication" });
+  }
 });
 
 export type InterventionBatchRecord = z.infer<typeof batchRow>;
@@ -44,6 +54,8 @@ export type InterventionPageInsert = {
   ownerId: string;
   pageKey: string;
   verifiedAt: string | null;
+  publicationId: string | null;
+  evidenceGrade: PublicationEvidenceGrade | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -52,6 +64,7 @@ const batchColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", status,
   effective_at AS "effectiveAt", created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 const pageColumns = `id, batch_id AS "batchId", page_key AS "pageKey", verified_at AS "verifiedAt",
+  publication_id AS "publicationId", evidence_grade AS "evidenceGrade",
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 export function interventionBatchListQuery(ownerId: string, brandId: string) {
@@ -141,12 +154,17 @@ export class InterventionBatchDao {
     await queryWithParameters(
       this.db,
       `INSERT INTO intervention_batch_page (
-        id, batch_id, brand_id, owner_id, page_key, verified_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        id, batch_id, brand_id, owner_id, page_key, verified_at, publication_id, evidence_grade, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (batch_id, page_key) DO UPDATE SET
         verified_at = excluded.verified_at,
+        publication_id = excluded.publication_id,
+        evidence_grade = excluded.evidence_grade,
         updated_at = excluded.updated_at`,
-      [row.id, row.batchId, row.brandId, row.ownerId, row.pageKey, row.verifiedAt, row.createdAt, row.updatedAt],
+      [
+        row.id, row.batchId, row.brandId, row.ownerId, row.pageKey, row.verifiedAt,
+        row.publicationId, row.evidenceGrade, row.createdAt, row.updatedAt,
+      ],
     );
   }
 

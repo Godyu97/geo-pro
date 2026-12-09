@@ -2319,12 +2319,20 @@ CREATE TABLE "intervention_batch_page" (
 	"verified_at" text,
 	"created_at" text NOT NULL,
 	"updated_at" text NOT NULL,
+	"publication_id" text,
+	"evidence_grade" text,
 	CONSTRAINT "intervention_batch_page_state_check" CHECK (length("intervention_batch_page"."id") = 36
     and length("intervention_batch_page"."batch_id") = 36
     and length("intervention_batch_page"."brand_id") = 36
     and length("intervention_batch_page"."owner_id") between 1 and 128
     and length("intervention_batch_page"."page_key") between 1 and 300
     and ("intervention_batch_page"."verified_at" is null or length("intervention_batch_page"."verified_at") between 20 and 40)
+    and (
+      ("intervention_batch_page"."publication_id" is null and "intervention_batch_page"."evidence_grade" is null)
+      or (length("intervention_batch_page"."publication_id") = 36
+        and "intervention_batch_page"."evidence_grade" in ('public', 'manual')
+        and "intervention_batch_page"."verified_at" is not null)
+    )
     and length("intervention_batch_page"."created_at") between 20 and 40
     and length("intervention_batch_page"."updated_at") between 20 and 40)
 );
@@ -3122,6 +3130,7 @@ ALTER TABLE "image_asset_use" ADD CONSTRAINT "image_asset_use_asset_fk" FOREIGN 
 ALTER TABLE "intervention_batch" ADD CONSTRAINT "intervention_batch_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "intervention_batch_page" ADD CONSTRAINT "intervention_batch_page_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "intervention_batch_page" ADD CONSTRAINT "intervention_batch_page_batch_fk" FOREIGN KEY ("batch_id") REFERENCES "public"."intervention_batch"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "intervention_batch_page" ADD CONSTRAINT "intervention_batch_page_publication_fk" FOREIGN KEY ("publication_id") REFERENCES "public"."content_publication"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "capture_attempt" ADD CONSTRAINT "capture_attempt_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "capture_attempt" ADD CONSTRAINT "capture_attempt_sheet_fk" FOREIGN KEY ("sheet_id") REFERENCES "public"."capture_sheet"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "capture_attempt" ADD CONSTRAINT "capture_attempt_observation_fk" FOREIGN KEY ("observation_id") REFERENCES "public"."answer_observation"("id") ON DELETE set null ON UPDATE no action;

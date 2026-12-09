@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { check, foreignKey, index, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { brand } from "./brand-schema.sqlite";
+import { contentPublication } from "./content-schema.sqlite";
 
 export const interventionBatch = sqliteTable("intervention_batch", {
   id: text("id").primaryKey(),
@@ -34,12 +35,19 @@ export const interventionBatchPage = sqliteTable("intervention_batch_page", {
   verifiedAt: text("verified_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
+  publicationId: text("publication_id"),
+  evidenceGrade: text("evidence_grade"),
 }, (table) => [
   foreignKey({
     name: "intervention_batch_page_batch_fk",
     columns: [table.batchId],
     foreignColumns: [interventionBatch.id],
   }).onDelete("cascade"),
+  foreignKey({
+    name: "intervention_batch_page_publication_fk",
+    columns: [table.publicationId],
+    foreignColumns: [contentPublication.id],
+  }).onDelete("restrict"),
   uniqueIndex("intervention_batch_page_key_uidx").on(table.batchId, table.pageKey),
   check("intervention_batch_page_state_check", sql`length(${table.id}) = 36
     and length(${table.batchId}) = 36
@@ -47,6 +55,12 @@ export const interventionBatchPage = sqliteTable("intervention_batch_page", {
     and length(${table.ownerId}) between 1 and 128
     and length(${table.pageKey}) between 1 and 300
     and (${table.verifiedAt} is null or length(${table.verifiedAt}) between 20 and 40)
+    and (
+      (${table.publicationId} is null and ${table.evidenceGrade} is null)
+      or (length(${table.publicationId}) = 36
+        and ${table.evidenceGrade} in ('public', 'manual')
+        and ${table.verifiedAt} is not null)
+    )
     and length(${table.createdAt}) between 20 and 40
     and length(${table.updatedAt}) between 20 and 40`),
 ]);

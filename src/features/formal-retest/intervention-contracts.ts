@@ -3,6 +3,8 @@ import { brandIdSchema } from "../brands/contracts.ts";
 
 export const interventionStatuses = ["pending", "effective"] as const;
 export const interventionStatusSchema = z.enum(interventionStatuses);
+export const publicationEvidenceGrades = ["public", "manual"] as const;
+export const publicationEvidenceGradeSchema = z.enum(publicationEvidenceGrades);
 
 export const verifiedAtSchema = z.iso.datetime({ precision: 3 }).nullable();
 
@@ -16,8 +18,18 @@ export const createInterventionBatchSchema = z.strictObject({
 });
 
 export const registerInterventionPageSchema = z.strictObject({
-  pageKey: pageKeySchema,
-  verifiedAt: verifiedAtSchema,
+  pageKey: pageKeySchema.optional(),
+  verifiedAt: verifiedAtSchema.optional(),
+  publicationId: brandIdSchema.nullable().optional(),
+}).superRefine((value, ctx) => {
+  if (!value.publicationId) {
+    if (value.pageKey === undefined) {
+      ctx.addIssue({ code: "custom", path: ["pageKey"], message: "pageKey is required" });
+    }
+    if (value.verifiedAt === undefined) {
+      ctx.addIssue({ code: "custom", path: ["verifiedAt"], message: "verifiedAt is required" });
+    }
+  }
 });
 
 export const interventionBatchErrors = {
@@ -30,5 +42,6 @@ export const interventionBatchErrors = {
 
 export type InterventionBatchError = keyof typeof interventionBatchErrors;
 export type InterventionStatus = z.infer<typeof interventionStatusSchema>;
+export type PublicationEvidenceGrade = z.infer<typeof publicationEvidenceGradeSchema>;
 export type CreateInterventionBatchInput = z.infer<typeof createInterventionBatchSchema>;
 export type RegisterInterventionPageInput = z.infer<typeof registerInterventionPageSchema>;
