@@ -142,6 +142,54 @@ export async function authorizeBrandViewer(
   return null;
 }
 
+export type WorkspaceBrandOption = {
+  brandId: string;
+  name: string;
+  role: TeamRole;
+  delegated: boolean;
+  isOwn: boolean;
+};
+
+export type WorkspaceBrandContext = {
+  brands: WorkspaceBrandOption[];
+  defaultBrandId: string | null;
+};
+
+export async function loadWorkspaceBrandContext(
+  db: QueryConnection,
+  actorId: string,
+  now = new Date().toISOString(),
+): Promise<WorkspaceBrandContext> {
+  const dao = new TeamAccessDao(db);
+  const accessible = await dao.accessibleBrands(actorId, now);
+  if (!accessible.length) return { brands: [], defaultBrandId: null };
+
+  const own = accessible.find((row) => !row.delegated && row.ownerId === actorId && row.role === "owner");
+  const internal = accessible.find((row) => !row.delegated);
+  const defaultBrandId = (own ?? internal ?? accessible[0])?.brandId ?? null;
+
+  const scopes = await dao.brandScopes(accessible.map((row) => row.brandId));
+  const nameById = new Map(scopes.map((scope) => [scope.brandId, scope.name]));
+
+  const brands: WorkspaceBrandOption[] = accessible
+    .map((row) => ({
+      brandId: row.brandId,
+      name: nameById.get(row.brandId) ?? row.brandId,
+      role: row.role,
+      delegated: row.delegated,
+      isOwn: !row.delegated && row.ownerId === actorId && row.role === "owner",
+    }))
+    .sort((left, right) => {
+      const leftRank = left.isOwn ? 0 : left.delegated ? 2 : 1;
+      const rightRank = right.isOwn ? 0 : right.delegated ? 2 : 1;
+      if (leftRank !== rightRank) return leftRank - rightRank;
+      const byName = left.name.localeCompare(right.name);
+      return byName !== 0 ? byName : left.brandId.localeCompare(right.brandId);
+    });
+
+  return { brands, defaultBrandId };
+}
+
 export async function workspaceBrandViewer(
   db: QueryConnection,
   actorId: string,

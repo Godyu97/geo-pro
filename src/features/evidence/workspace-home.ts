@@ -17,8 +17,9 @@ export async function readWorkspaceHome(
   db: DatabaseConnection,
   ownerId: string,
   cache: CacheStore = openCache(),
+  requestedBrandId?: string,
 ): Promise<WorkspaceHome> {
-  const scope = await workspaceBrand(db, ownerId, undefined, "read");
+  const scope = await workspaceBrand(db, ownerId, requestedBrandId, "read");
   if (!scope) return { state: "no-brand" };
 
   const overview = await readEvidenceOverview(db, ownerId, {

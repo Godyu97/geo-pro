@@ -5,7 +5,7 @@
 | 官网首页 | `/` · `src/app/(marketing)/page.tsx` | 公开展示与会话分流；`src/features/marketing/home-page.tsx` | `src/features/marketing/` · `src/features/capabilities/service.ts` |
 | 登录页 | `/login` · `src/app/(auth)/login/page.tsx` | 邮箱密码登录与找回入口；`src/components/layout/auth-form.tsx` | `src/lib/auth/` · `src/app/api/auth/[...all]/route.ts` |
 | 账号验证与找回 | `/account-access` · `src/app/(auth)/account-access/page.tsx` | 验证邮件与密码重设；`src/features/account/email/access-form.tsx` | `src/features/account/email/` · `src/app/api/account-email/route.ts` |
-| 工作台总览 | `/dashboard` · `src/app/(dashboard)/dashboard/page.tsx` | 通道状态与指标入口；`src/features/capabilities/settings-panel.tsx`、`retry-button.tsx` | `src/features/capabilities/service.ts` · `src/features/functional-mock/` |
+| 工作台总览 | `/dashboard` · `src/app/(dashboard)/dashboard/page.tsx` | 全局品牌切换器、通道状态与指标入口；`src/components/layout/brand-switcher.tsx`、`src/features/capabilities/settings-panel.tsx`、`retry-button.tsx` | `src/features/team-access/brand-scope.ts`、`src/features/capabilities/service.ts` · `src/features/functional-mock/` |
 | 品牌列表 | `/dashboard/brands` · `src/app/(dashboard)/dashboard/brands/page.tsx` | 品牌台账与状态切换；`src/features/brands/pages.tsx`、`brand-status-button.tsx` | `src/features/brands/`（`commands.ts`、`service.ts`、`dao.ts`）· `src/app/api/brands/` |
 | 新建品牌 | `/dashboard/brands/new` · `src/app/(dashboard)/dashboard/brands/new/page.tsx` | 品牌建档与准入；`src/features/brands/brand-form.tsx` | `src/features/brands/`（`commands.ts`、`service.ts`、`dao.ts`）· `src/app/api/brands/route.ts` |
 | 品牌详情 | `/dashboard/brands/[id]` · `src/app/(dashboard)/dashboard/brands/[id]/page.tsx` | 实体编辑、保留策略与监测准备；`src/features/brands/brand-form.tsx` | `src/features/brands/` · `src/features/monitoring/service.ts` · `src/app/api/brands/[id]/` |

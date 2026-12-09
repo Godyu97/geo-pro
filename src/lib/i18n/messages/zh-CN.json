@@ -189,7 +189,16 @@
     "metricsTitle": "当前范围的三项指标",
     "entriesTitle": "从这里继续",
     "openEntry": "打开{title}",
-    "nextTitle": "下一步"
+    "nextTitle": "下一步",
+    "brandSwitcherLabel": "切换当前品牌",
+    "brandSwitcherSelect": "选择品牌",
+    "brandSwitcherEmpty": "暂无品牌 · 前往建档",
+    "brandSwitcherManage": "管理全部品牌",
+    "brandSwitcherDelegated": "外部受托",
+    "brandSwitcherRoleOwner": "负责人",
+    "brandSwitcherRoleMember": "运营成员",
+    "brandSwitcherRoleReadOnly": "只读成员",
+    "brandSwitcherCurrent": "当前"
   },
   "modules": {
     "brandsTitle": "品牌资料",

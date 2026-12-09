@@ -189,7 +189,16 @@
     "metricsTitle": "Three metrics for the current scope",
     "entriesTitle": "Continue from here",
     "openEntry": "Open {title}",
-    "nextTitle": "Next step"
+    "nextTitle": "Next step",
+    "brandSwitcherLabel": "Switch active brand",
+    "brandSwitcherSelect": "Select brand",
+    "brandSwitcherEmpty": "No brand · Create brand",
+    "brandSwitcherManage": "All brands",
+    "brandSwitcherDelegated": "Delegated",
+    "brandSwitcherRoleOwner": "Owner",
+    "brandSwitcherRoleMember": "Operator",
+    "brandSwitcherRoleReadOnly": "Read-only",
+    "brandSwitcherCurrent": "Current"
   },
   "modules": {
     "brandsTitle": "Brand information",

@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 
 import { AppSidebar } from "@/components/layout/app-sidebar";
+import { BrandSwitcher } from "@/components/layout/brand-switcher";
 import { SessionMonitor } from "@/components/layout/session-monitor";
 import { WorkspaceAccountControls } from "@/components/layout/workspace-account-controls";
 import { WorkspaceLocation } from "@/components/layout/workspace-location";
@@ -28,7 +29,7 @@ import { entityBrandUnavailable } from "@/features/entity-accuracy/access";
 import { retestBrandUnavailable } from "@/features/formal-retest/workspace";
 import { localPresenceBrandUnavailable } from "@/features/local-presence/brand-access";
 import { questionEntryBrandUnavailable } from "@/features/prompts/service";
-import { scopedWorkspaceBrandUnavailable } from "@/features/team-access/brand-scope";
+import { loadWorkspaceBrandContext, scopedWorkspaceBrandUnavailable } from "@/features/team-access/brand-scope";
 import { getUserPlatformRole } from "@/features/team-access/platform-role";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -57,9 +58,14 @@ export default async function DashboardLayout({
     || await calendarBrandUnavailable(user.id, requestPath)
     || await publicationCitationPathUnavailable(connection, user.id, requestPath)
     || await scopedWorkspaceBrandUnavailable(connection, user.id, requestPath)) notFound();
-  const isPlatformAdmin = await getUserPlatformRole(connection, user.id)
-    .then((role) => role === "admin")
-    .catch(() => false);
+  const [isPlatformAdmin, brandContext] = await Promise.all([
+    getUserPlatformRole(connection, user.id)
+      .then((role) => role === "admin")
+      .catch(() => false),
+    loadWorkspaceBrandContext(connection, user.id)
+      .then((context) => ({ loaded: true as const, ...context }))
+      .catch(() => ({ loaded: false as const, brands: [], defaultBrandId: null })),
+  ]);
   const locale = await getLocale();
   const messages = getMessages(locale);
   const t = await getTranslator("common");
@@ -99,6 +105,14 @@ export default async function DashboardLayout({
               <SidebarTrigger aria-label={t("toggleSidebar")} />
               <Separator orientation="vertical" className="h-5!" />
               <WorkspaceLocation currentLocation={t("currentLocation")} labels={locationLabels} />
+              <Separator orientation="vertical" className="hidden h-5! sm:block" />
+              <BrandSwitcher
+                brands={brandContext.brands}
+                defaultBrandId={brandContext.defaultBrandId}
+                loaded={brandContext.loaded}
+                brandIntake={brandIntake}
+                messages={messages.dashboard}
+              />
             </div>
             <div className="flex min-w-0 flex-wrap items-center gap-3">
               <span className="hidden max-w-36 truncate text-xs text-muted-foreground sm:inline">

@@ -18,13 +18,19 @@ function formatRate(locale: "zh-CN" | "en", value: number | null) {
   return formatPercent(locale, value);
 }
 
-export async function WorkspaceHomePanel({ ownerId }: { ownerId: string }) {
+export async function WorkspaceHomePanel({
+  ownerId,
+  brandId,
+}: {
+  ownerId: string;
+  brandId?: string;
+}) {
   const locale = await getLocale();
   const dashboard = await getTranslator("dashboard");
   const overview = await getTranslator("evidenceOverview");
   const evidence = await getTranslator("evidence");
   const messages = getMessages(locale);
-  const home = await readWorkspaceHome(getConnection(), ownerId);
+  const home = await readWorkspaceHome(getConnection(), ownerId, undefined, brandId);
   const entries = entryOrder.map((id) => ({ id, href: workspaceEntryHrefs[id] }));
 
   if (home.state === "no-brand") {
@@ -54,6 +60,14 @@ export async function WorkspaceHomePanel({ ownerId }: { ownerId: string }) {
   }
 
   const view = home.overview;
+  const scopedEntries = brandId
+    ? entryOrder.map((id) => ({
+      id,
+      href: id === "brands"
+        ? `/dashboard/brands/${encodeURIComponent(view.scope.brandId)}`
+        : `${workspaceEntryHrefs[id]}?brandId=${encodeURIComponent(view.scope.brandId)}`,
+    }))
+    : entries;
   const metrics = [
     ["mentionRate", view.metrics.mentioned] as const,
     ["recommendRate", view.metrics.recommended] as const,
@@ -70,7 +84,7 @@ export async function WorkspaceHomePanel({ ownerId }: { ownerId: string }) {
         </p>
         <EntryNav
           label={dashboard("entriesTitle")}
-          entries={entries}
+          entries={scopedEntries}
           titleFor={(id) => messages.modules[moduleTitleKey(id)]}
           openLabel={(title) => dashboard("openEntry", { title })}
         />
