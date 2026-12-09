@@ -13,6 +13,7 @@ import {
   linkMediaReview,
   generateBatch,
   listBriefs,
+  listContentVersions,
   markPublicationRemoved,
   pauseBatch,
   readBatch,
@@ -40,6 +41,7 @@ import {
   type ExportBlocker,
 } from "./commands";
 import { openContentMaintenance, readContentCalendar, scanExpiredContentMaintenance, settleContentMaintenance } from "./maintenance";
+import { parseContentFilter } from "./filters";
 import { draftContentFromBrief } from "./fact-drafts";
 import { PACKAGE_FILE_NAMES } from "./package";
 import {
@@ -80,9 +82,26 @@ export async function contentListResponse(request: Request) {
   const query = listContentQuerySchema.safeParse(Object.fromEntries(entries));
   if (!query.success) return errorResponse("INVALID_INPUT");
 
-  const result = await listBriefs(getConnection(), session.user.id, query.data.brandId, query.data.limit);
+  const filter = parseContentFilter({
+    q: query.data.q,
+    briefStatus: query.data.briefStatus,
+    versionStatus: query.data.versionStatus ?? query.data.filter,
+    channel: query.data.channel,
+  });
+  const db = getConnection();
+  const [result, versionResult] = await Promise.all([
+    listBriefs(db, session.user.id, query.data.brandId, query.data.limit, undefined, filter),
+    listContentVersions(db, session.user.id, query.data.brandId, query.data.limit, filter),
+  ]);
   if ("error" in result) return errorResponse(result.error);
-  return Response.json(result, { headers });
+  return Response.json({
+    ...result,
+    ...("error" in versionResult ? {} : {
+      versions: versionResult.versions,
+      versionTotalCount: versionResult.totalCount,
+      channels: versionResult.channels,
+    }),
+  }, { headers });
 }
 
 export async function contentBriefResponse(request: Request, briefId: string) {

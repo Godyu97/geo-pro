@@ -17,6 +17,7 @@ import {
 } from "./actions";
 import { brandIdSchema } from "../brands/contracts";
 import { readContentVersion, readExportJob, readRegisteredAsset } from "./commands";
+import { safeContentReturnTo } from "./filters";
 import { exportUiError, MAX_VERSION_IMAGES, type ContentVersionImageOption, type VersionStatus } from "./contracts";
 import { ExternalActionPreview } from "./external-action-preview";
 import { ImageExportBlockers } from "./image-export-blockers";
@@ -190,9 +191,11 @@ export default async function ContentVersionPage({
   const session = await requireSession();
   const { versionId } = await params;
   const query = await searchParams;
+  const rawReturnTo = Array.isArray(query.returnTo) ? query.returnTo[0] : query.returnTo;
+  const fallbackReturnTo = safeContentReturnTo(rawReturnTo);
   const t = await getTranslator("content");
   const href = `/dashboard/content/versions/${versionId}`;
-  const back = [{ href: "/dashboard/content", label: t("backToVersions") }];
+  const back = [{ href: fallbackReturnTo ?? "/dashboard/content", label: t("backToList") }];
   let detail: Awaited<ReturnType<typeof readContentVersion>>;
   try {
     detail = await readContentVersion(getConnection(), session.user.id, versionId);
@@ -248,8 +251,10 @@ export default async function ContentVersionPage({
   const canPreviewExternalAction = headerPreflight && detail.canPreviewExternalAction;
   const previewOpen = canPreviewExternalAction && query.preview === "external";
   const external = canPreviewExternalAction ? await getTranslator("externalConnections") : null;
+  const backHref = safeContentReturnTo(rawReturnTo, version.brandId)
+    ?? `/dashboard/content?brandId=${encodeURIComponent(version.brandId)}`;
   const links = [
-    { href: `/dashboard/content?brandId=${encodeURIComponent(version.brandId)}`, label: t("backToVersions") },
+    { href: backHref, label: t("backToList") },
     { href: `/dashboard/content/versions/${version.id}/variants`, label: t("openChannelVariants") },
     { href: `/dashboard/brands/${version.brandId}/facts`, label: t("brandFactsLink") },
     ...(canEdit ? [{ href: "#version-media-reviews", label: t("manageMediaReviews") }] : []),

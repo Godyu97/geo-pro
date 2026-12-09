@@ -462,6 +462,11 @@ export type ContentWriteInput = z.infer<typeof contentWriteSchema>;
 export const listContentQuerySchema = z.strictObject({
   brandId: brandIdSchema,
   limit: z.coerce.number().int().min(1).max(50).default(20),
+  q: z.string().max(200).optional(),
+  briefStatus: briefStatusSchema.optional(),
+  versionStatus: z.enum(["all", "pending_review", "deliverable", "published"]).optional(),
+  filter: z.enum(["pending_review", "deliverable"]).optional(),
+  channel: targetChannelSchema.optional(),
 });
 export type ListContentQuery = z.infer<typeof listContentQuerySchema>;
 

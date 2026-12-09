@@ -57,6 +57,7 @@ import {
   verifyPublicationSchema,
 } from "./contracts";
 import { scanExpiredContentMaintenance, settleContentMaintenance } from "./maintenance";
+import { contentListHref, parseContentFilter } from "./filters";
 import { MAX_BATCH_BRIEFS, parseSelectedBatchBriefIds } from "./rules";
 
 export async function saveBriefAction(formData: FormData): Promise<void> {
@@ -126,7 +127,7 @@ export async function confirmBriefAction(formData: FormData): Promise<void> {
 export async function generateBatchAction(formData: FormData): Promise<void> {
   const session = await requireSession();
   const brandId = String(formData.get("brandId") ?? "");
-  const target = contentListPath(brandId, String(formData.get("filter") ?? ""));
+  const target = contentListPathFromForm(brandId, formData);
   const briefIds = parseSelectedBatchBriefIds(
     formData.getAll("briefId").map((value) => String(value)),
     String(formData.get("briefIds") ?? ""),
@@ -193,11 +194,23 @@ function versionPath(versionId: string) {
 }
 
 function contentListPath(brandId: string, filter: string) {
-  const search = new URLSearchParams();
-  if (brandId) search.set("brandId", brandId);
-  if (filter === "pending_review" || filter === "deliverable") search.set("filter", filter);
-  const query = search.toString();
-  return query ? `/dashboard/content?${query}` : "/dashboard/content";
+  return contentListHref(brandId, parseContentFilter({ filter }));
+}
+
+function contentListPathFromForm(brandId: string, formData: FormData) {
+  const parsed = parseContentFilter({
+    q: formDataString(formData, "q"),
+    briefStatus: formDataString(formData, "briefStatus"),
+    versionStatus: formDataString(formData, "versionStatus"),
+    filter: formDataString(formData, "filter"),
+    channel: formDataString(formData, "channel"),
+  });
+  return contentListHref(brandId, parsed);
+}
+
+function formDataString(formData: FormData, key: string): string | undefined {
+  const value = formData.get(key);
+  return typeof value === "string" ? value : undefined;
 }
 
 function withSearch(path: string, extra: Record<string, string | undefined>) {
@@ -213,7 +226,7 @@ function withSearch(path: string, extra: Record<string, string | undefined>) {
 function exportTarget(formData: FormData, versionId: string) {
   const brandId = String(formData.get("brandId") ?? "");
   if (String(formData.get("source") ?? "") === "list") {
-    return contentListPath(brandId, String(formData.get("filter") ?? ""));
+    return contentListPathFromForm(brandId, formData);
   }
   return versionId ? versionPath(versionId) : contentListPath(brandId, "");
 }

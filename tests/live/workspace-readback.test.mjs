@@ -123,6 +123,18 @@ test("persistent development workspace", async (t) => {
     });
   }
 
+  await t.test("content briefs and versions support filtered readback", async (check) => {
+    const unfiltered = await readJson(await request(base, "/api/content", { cookie: ownerCookie, query }), 200, "unfiltered content");
+    assert.ok(Array.isArray(unfiltered.briefs) && Array.isArray(unfiltered.versions));
+    const filtered = await readJson(await request(base, "/api/content", {
+      cookie: ownerCookie,
+      query: { ...query, briefStatus: "confirmed", versionStatus: "published", channel: "primary_page" },
+    }), 200, "filtered content");
+    assert.ok(filtered.briefs.every((item) => item.brief.status === "confirmed"));
+    assert.ok(filtered.versions.every((item) => item.isPublished === true && item.targetChannel === "primary_page"));
+    check.diagnostic(`Filtered briefs=${filtered.briefs.length}, published primary_page versions=${filtered.versions.length}`);
+  });
+
   await t.test("persisted read-only grant can read but cannot export", async (check) => {
     const cookie = await signIn(check, base, accounts?.readonly, "read-only");
     const grant = await readJson(await request(base, "/api/settings/team/grants", { cookie, query }), 200, "read-only grant");

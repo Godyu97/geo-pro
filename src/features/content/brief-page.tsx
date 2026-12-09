@@ -9,6 +9,7 @@ import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { safeOptimizationReturnTo } from "../optimization/filters";
+import { safeContentReturnTo } from "./filters";
 import { confirmBriefAction, saveBriefAction } from "./actions";
 import { BriefPrimaryPageFocus } from "./brief-primary-page-focus";
 import { BriefStoreFields } from "./brief-store-fields";
@@ -86,15 +87,15 @@ export default async function ContentBriefPage({
   const session = await requireSession();
   const { briefId } = await params;
   const { draftsPage, returnTo, storeError: rawStoreError } = await searchParams;
-  const optimizationReturnTo = safeOptimizationReturnTo(
-    Array.isArray(returnTo) ? returnTo[0] : returnTo,
-  );
+  const rawReturnTo = Array.isArray(returnTo) ? returnTo[0] : returnTo;
+  const optimizationReturnTo = safeOptimizationReturnTo(rawReturnTo);
+  const fallbackContentReturnTo = safeContentReturnTo(rawReturnTo);
   const page = versionsPageSchema.parse(draftsPage);
   const t = await getTranslator("content");
   const locale = await getLocale();
   const href = `/dashboard/content/briefs/${briefId}`;
   const related = [
-    { href: "/dashboard/content", label: t("backToList") },
+    { href: fallbackContentReturnTo ?? "/dashboard/content", label: t("backToList") },
   ];
   let detail: Awaited<ReturnType<typeof readBriefDetail>>;
   try {
@@ -154,7 +155,8 @@ export default async function ContentBriefPage({
   const primaryPageMissing = gaps.some((gap) => gap.code === "primaryPageMissing");
   const nextGapCode = primaryPageMissing ? "primaryPageMissing" : gaps[0]?.code;
   const nextGap = nextGapCode ? gapFields[nextGapCode] : null;
-  const backHref = `/dashboard/content?brandId=${encodeURIComponent(brief.brandId)}`;
+  const backHref = safeContentReturnTo(rawReturnTo, brief.brandId)
+    ?? `/dashboard/content?brandId=${encodeURIComponent(brief.brandId)}`;
   const optHref = optimizationReturnTo ?? (brief.optimizationTaskId ? `/dashboard/optimization?brandId=${encodeURIComponent(brief.brandId)}` : null);
   const links = [
     { href: backHref, label: t("backToList") },

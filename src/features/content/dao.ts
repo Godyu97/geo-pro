@@ -26,6 +26,18 @@ import {
   unitStatusSchema,
   versionStatusSchema,
 } from "./contracts.ts";
+import type { BriefStatusFilter, VersionStatusFilter } from "./filters.ts";
+
+function likePattern(value: string): string {
+  const escaped = value.trim().toLowerCase().replace(/[!%_]/g, (char) => `!${char}`);
+  return `%${escaped}%`;
+}
+
+function parseSqlCount(value: unknown): number {
+  const parsed = z.union([z.number(), z.string()]).parse(value ?? 0);
+  const count = Number(parsed);
+  return Number.isFinite(count) ? count : 0;
+}
 
 const planRow = z.object({
   id: brandIdSchema,
@@ -371,6 +383,132 @@ const versionColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", brief_
   created_at AS "createdAt", updated_at AS "updatedAt",
   author_id AS "authorId", submitted_by AS "submittedBy"`;
 
+function prefixColumns(columns: string, alias: string) {
+  return columns
+    .split(",")
+    .map((part) => {
+      const trimmed = part.trim();
+      const asMatch = trimmed.match(/^([a-z_]+)(\s+AS\s+.+)$/i);
+      if (asMatch) return `${alias}.${asMatch[1]}${asMatch[2]}`;
+      return `${alias}.${trimmed}`;
+    })
+    .join(", ");
+}
+
+const prefixedBriefColumns = prefixColumns(briefColumns, "b");
+const prefixedVersionColumns = prefixColumns(versionColumns, "v");
+
+const publishedVersionPredicate = `EXISTS (
+  SELECT 1 FROM content_publication p
+  WHERE p.owner_id = v.owner_id
+    AND p.brand_id = v.brand_id
+    AND p.content_version_id = v.id
+    AND p.status IN ('verified_public', 'verified_manual')
+    AND p.effective_at IS NOT NULL
+)`;
+
+export function filteredBriefsQuery(
+  ownerId: string,
+  brandId: string,
+  filter: { q?: string; briefStatus?: BriefStatusFilter },
+  limit: number,
+) {
+  const q = filter.q?.trim() ?? "";
+  const clauses = ["b.owner_id = ?", "b.brand_id = ?"];
+  const values: QueryValue[] = [ownerId, brandId];
+
+  if (filter.briefStatus) {
+    clauses.push("b.status = ?");
+    values.push(filter.briefStatus);
+  }
+
+  const joins = q
+    ? `LEFT JOIN content_brief_version v ON v.id = (
+         SELECT id FROM content_brief_version
+         WHERE brief_id = b.id AND brand_id = b.brand_id
+         ORDER BY revision DESC LIMIT 1
+       )
+       LEFT JOIN content_plan p
+         ON p.id = b.plan_id AND p.brand_id = b.brand_id AND p.owner_id = b.owner_id`
+    : "";
+
+  if (q) {
+    const pattern = likePattern(q);
+    clauses.push(`(
+      lower(b.id) LIKE ? ESCAPE '!'
+      OR lower(COALESCE(v.title_candidates_json, '')) LIKE ? ESCAPE '!'
+      OR lower(COALESCE(v.target_gap, '')) LIKE ? ESCAPE '!'
+      OR lower(COALESCE(v.audience, '')) LIKE ? ESCAPE '!'
+      OR lower(COALESCE(v.primary_page, '')) LIKE ? ESCAPE '!'
+      OR lower(COALESCE(v.applicable_boundary, '')) LIKE ? ESCAPE '!'
+      OR lower(COALESCE(v.conversion_action, '')) LIKE ? ESCAPE '!'
+      OR lower(COALESCE(p.question_cluster, '')) LIKE ? ESCAPE '!'
+    )`);
+    values.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+  }
+
+  const fromWhere = `FROM content_brief b ${joins} WHERE ${clauses.join(" AND ")}`;
+  return {
+    sql: `SELECT ${prefixedBriefColumns} ${fromWhere} ORDER BY b.updated_at DESC, b.id DESC LIMIT ?`,
+    values: [...values, limit] as QueryValue[],
+    countSql: `SELECT COUNT(*) AS "totalCount" ${fromWhere}`,
+    countValues: values as QueryValue[],
+  };
+}
+
+export function filteredContentVersionsQuery(
+  ownerId: string,
+  brandId: string,
+  filter: { q?: string; versionStatus?: VersionStatusFilter; channel?: string },
+  limit: number,
+) {
+  const q = filter.q?.trim() ?? "";
+  const clauses = ["v.owner_id = ?", "v.brand_id = ?"];
+  const values: QueryValue[] = [ownerId, brandId];
+
+  if (filter.versionStatus === "pending_review") {
+    clauses.push("v.status = ?");
+    values.push("in_review");
+  } else if (filter.versionStatus === "deliverable") {
+    clauses.push("v.status = ?");
+    values.push("approved");
+  } else if (filter.versionStatus === "published") {
+    clauses.push(publishedVersionPredicate);
+  }
+
+  if (filter.channel?.trim()) {
+    clauses.push("v.target_channel = ?");
+    values.push(filter.channel.trim());
+  }
+
+  const joins = q
+    ? `LEFT JOIN content_brief_version bv
+         ON bv.id = v.brief_version_id AND bv.brand_id = v.brand_id`
+    : "";
+
+  if (q) {
+    const pattern = likePattern(q);
+    clauses.push(`(
+      lower(v.id) LIKE ? ESCAPE '!'
+      OR lower(v.title) LIKE ? ESCAPE '!'
+      OR lower(v.body_markdown) LIKE ? ESCAPE '!'
+      OR lower(v.target_channel) LIKE ? ESCAPE '!'
+      OR lower(v.template_kind) LIKE ? ESCAPE '!'
+      OR lower(COALESCE(bv.primary_page, '')) LIKE ? ESCAPE '!'
+      OR lower(COALESCE(bv.target_gap, '')) LIKE ? ESCAPE '!'
+    )`);
+    values.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+  }
+
+  const fromWhere = `FROM content_version v ${joins} WHERE ${clauses.join(" AND ")}`;
+  return {
+    sql: `SELECT ${prefixedVersionColumns}, CASE WHEN ${publishedVersionPredicate} THEN 1 ELSE 0 END AS "isPublished" ${fromWhere} ORDER BY v.created_at DESC, v.id DESC LIMIT ?`,
+    values: [...values, limit] as QueryValue[],
+    countSql: `SELECT COUNT(*) AS "totalCount" ${fromWhere}`,
+    countValues: values as QueryValue[],
+  };
+}
+
 const approvalColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", content_version_id AS "contentVersionId",
   content_fingerprint AS "contentFingerprint", fact_version_ids_json AS "factVersionIdsJson",
   decision, actor_id AS "actorId", created_at AS "createdAt"`;
@@ -632,6 +770,23 @@ export class ContentDao {
       [ownerId, brandId, limit],
     );
     return rows.map((row) => briefRow.parse(row));
+  }
+
+  async listFilteredBriefs(
+    ownerId: string,
+    brandId: string,
+    filter: { q?: string; briefStatus?: BriefStatusFilter },
+    limit: number,
+  ) {
+    const spec = filteredBriefsQuery(ownerId, brandId, filter, limit);
+    const [rows, countRows] = await Promise.all([
+      this.query(spec.sql, spec.values),
+      this.query(spec.countSql, spec.countValues),
+    ]);
+    return {
+      briefs: rows.map((row) => briefRow.parse(row)),
+      totalCount: parseSqlCount(countRows[0]?.totalCount),
+    };
   }
 
   async listBriefsByPlan(ownerId: string, brandId: string, planId: string, limit = 100) {
@@ -896,6 +1051,37 @@ export class ContentDao {
       [ownerId, brandId, ...(statuses?.length ? statuses : []), limit],
     );
     return rows.map((row) => versionRow.parse(row));
+  }
+
+  async listFilteredContentVersions(
+    ownerId: string,
+    brandId: string,
+    filter: { q?: string; versionStatus?: VersionStatusFilter; channel?: string },
+    limit: number,
+  ) {
+    const spec = filteredContentVersionsQuery(ownerId, brandId, filter, limit);
+    const [rows, countRows, channelRows] = await Promise.all([
+      this.query(spec.sql, spec.values),
+      this.query(spec.countSql, spec.countValues),
+      this.query(
+        `SELECT DISTINCT target_channel AS "targetChannel"
+         FROM content_version
+         WHERE owner_id = ? AND brand_id = ?
+         ORDER BY target_channel ASC
+         LIMIT 100`,
+        [ownerId, brandId],
+      ),
+    ]);
+    const filteredRowSchema = versionRow.extend({ isPublished: flag });
+    return {
+      versions: rows.map((row) => {
+        const parsed = filteredRowSchema.parse(row);
+        const { isPublished, ...rest } = parsed;
+        return { ...rest, isPublished: isPublished === 1 };
+      }),
+      totalCount: parseSqlCount(countRows[0]?.totalCount),
+      channels: channelRows.map((row) => z.string().min(1).parse(row.targetChannel)),
+    };
   }
 
   async listContentVersionsForBrief(ownerId: string, brandId: string, briefId: string, limit: number, offset: number) {

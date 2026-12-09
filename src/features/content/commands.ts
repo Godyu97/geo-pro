@@ -78,6 +78,7 @@ import {
 } from "./contracts.ts";
 import { BrandStoreDao } from "../local-presence/store-dao.ts";
 import { ContentDao, type AssetRow, type BriefVersionRow, type ChannelVariantRow, type ContentVersionRow, type PackageRow, type PublicationRow, type UnitRow } from "./dao.ts";
+import type { ContentListFilter, VersionStatusFilter } from "./filters.ts";
 import { ContentMaintenanceAbort, openLinkedPublicationMaintenance } from "./maintenance.ts";
 import { ChannelProfileDao } from "../channel-variants/dao.ts";
 import {
@@ -1116,6 +1117,7 @@ export async function listBriefs(
   brandId: string,
   limit = 20,
   now = new Date().toISOString(),
+  filter?: Pick<Partial<ContentListFilter>, "q" | "briefStatus">,
 ) {
   const adopted = await authorizeBrandViewer(db, ownerId, brandId, now);
   if (!adopted) return denied("NOT_FOUND");
@@ -1125,36 +1127,46 @@ export async function listBriefs(
   if (!brand) return denied("NOT_FOUND");
   const readOnlyReason = resolveReadOnlyReason(adopted.role, brand.status);
   const dao = new ContentDao(db);
-  const [briefs, plans, ownedCitations, publications] = await Promise.all([
-    dao.listBriefs(ownerId, brandId, limit),
+  const hasBriefFilter = Boolean(filter?.q?.trim() || filter?.briefStatus);
+  const [filteredResult, planBriefs, plans, ownedCitations, publications] = await Promise.all([
+    dao.listFilteredBriefs(ownerId, brandId, { q: filter?.q, briefStatus: filter?.briefStatus }, limit),
+    hasBriefFilter ? dao.listBriefs(ownerId, brandId, limit) : Promise.resolve(null),
     dao.listPlans(ownerId, brandId, limit),
     adopted.role === "read_only" ? [] : dao.listOwnedPageCitations(ownerId, brandId, 200),
     dao.listClusterPublications(ownerId, brandId, 200),
   ]);
+  const briefs = filteredResult.briefs;
+  const allBriefsForPlans = planBriefs ?? briefs;
   const versionsByBrief = await dao.latestBriefVersionsByBriefIds(
     brandId,
-    briefs.map((brief) => brief.id),
+    [...briefs, ...allBriefsForPlans].map((brief) => brief.id),
   );
   const withVersions = briefs.map((brief) => {
     const version = versionsByBrief.get(brief.id) ?? null;
     const gaps: BriefGap[] = version ? contentBriefGaps(parseFields(version)) : [];
     return { brief, version, gaps };
   });
-  const clusterPlans = buildClusterPlanViews({
-    plans,
-    briefs: withVersions.map(({ brief, version, gaps }) => ({
+  const planBriefInputs = allBriefsForPlans.map((brief) => {
+    const version = versionsByBrief.get(brief.id) ?? null;
+    const gaps: BriefGap[] = version ? contentBriefGaps(parseFields(version)) : [];
+    return {
       id: brief.id,
       planId: brief.planId,
       status: brief.status,
       title: briefDisplayTitle(brief.id, version),
       primaryPage: version?.primaryPage ?? "",
       gaps,
-    })),
+    };
+  });
+  const clusterPlans = buildClusterPlanViews({
+    plans,
+    briefs: planBriefInputs,
     ownedCitations,
     publications,
   });
   return {
     briefs: withVersions,
+    briefTotalCount: filteredResult.totalCount,
     plans,
     clusterPlans,
     readOnly: readOnlyReason !== null,
@@ -1371,23 +1383,28 @@ export async function readContentVersion(
   };
 }
 
-export type ContentVersionFilter = "pending_review" | "deliverable";
+export type ContentVersionFilter = VersionStatusFilter;
 
 export async function listContentVersions(
   db: DatabaseConnection,
   ownerId: string,
   brandId: string,
   limit = 20,
-  filter?: ContentVersionFilter,
+  filter?: ContentVersionFilter | Pick<Partial<ContentListFilter>, "q" | "versionStatus" | "channel">,
 ) {
   const adopted = await authorizeBrandViewer(db, ownerId, brandId);
   if (!adopted) return denied("NOT_FOUND");
   ownerId = adopted.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, brandId);
   if (!brand) return denied("NOT_FOUND");
-  const statuses = filter === "pending_review" ? ["in_review"] : filter === "deliverable" ? ["approved"] : undefined;
-  const versions = await new ContentDao(db).listContentVersionsForBrand(ownerId, brandId, limit, statuses);
-  return { versions };
+  const normalized = typeof filter === "string"
+    ? { versionStatus: filter }
+    : {
+        q: filter?.q ?? "",
+        versionStatus: filter?.versionStatus ?? "all",
+        channel: filter?.channel ?? "",
+      };
+  return new ContentDao(db).listFilteredContentVersions(ownerId, brandId, normalized, limit);
 }
 
 export async function readDeliveryPackage(

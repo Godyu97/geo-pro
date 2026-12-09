@@ -3,8 +3,8 @@ import Link from "next/link";
 import { headers } from "next/headers";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
-import { formatNumber } from "@/lib/i18n/format";
-import { getLocale, getTranslator } from "@/lib/i18n/server";
+import { formatCount, formatNumber } from "@/lib/i18n/format";
+import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandFixtureOrigin, brandIntakeOrigin } from "../brands/intake";
 import { ApplyMockContentButton, ApplyMockPublicationButton } from "@/features/functional-mock/run-buttons";
 import { safeOptimizationReturnTo } from "../optimization/filters";
@@ -15,10 +15,19 @@ import { Button } from "@/components/ui/button";
 import { exportConfirmAction, exportPreflightAction, generateBatchAction, saveBriefAction } from "./actions";
 import { BatchBriefPicker } from "./batch-brief-picker";
 import { BriefStoreFields } from "./brief-store-fields";
+import { ContentFilterBar } from "./content-filter-bar";
+import {
+  contentBriefDetailHref,
+  contentListHref,
+  contentVersionDetailHref,
+  hasActiveContentFilter,
+  parseContentFilter,
+  type ContentListFilter,
+} from "./filters";
 import { ImageExportBlockers } from "./image-export-blockers";
 import { MediaExportBlockers } from "./version-media-reviews";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
-import { listApprovedBriefFacts, listBriefs, listBriefStores, listContentVersions, readExportJob, type ContentVersionFilter } from "./commands";
+import { listApprovedBriefFacts, listBriefs, listBriefStores, listContentVersions, readExportJob } from "./commands";
 import { batchUiError, briefStoreErrorSchema, exportUiError, type ContentGapCode, type ExportUiError } from "./contracts";
 import { briefDisplayTitle, MAX_BATCH_BRIEFS, normalizeBriefPrimaryPage, type ClusterPlanView, type PageEvidenceBasis } from "./rules";
 
@@ -59,12 +68,16 @@ function ClusterPlanCard({
   cluster,
   brandId,
   canEdit,
+  filter,
+  optimizationReturnTo,
   locale,
   t,
 }: {
   cluster: ClusterPlanView;
   brandId: string;
   canEdit: boolean;
+  filter: ContentListFilter;
+  optimizationReturnTo: string | null;
   locale: Awaited<ReturnType<typeof getLocale>>;
   t: ContentTranslator;
 }) {
@@ -117,7 +130,7 @@ function ClusterPlanCard({
                         {activeBriefs.length > 0 ? activeBriefs.map((brief) => (
                           <Link
                             key={brief.briefId}
-                            href={`/dashboard/content/briefs/${brief.briefId}`}
+                            href={contentBriefDetailHref(brief.briefId, brandId, filter, optimizationReturnTo)}
                             prefetch={false}
                             className={relatedClass}
                           >
@@ -153,7 +166,7 @@ function ClusterPlanCard({
                         {page.linkedBriefs.map((brief) => (
                           <Link
                             key={brief.briefId}
-                            href={`/dashboard/content/briefs/${brief.briefId}`}
+                            href={contentBriefDetailHref(brief.briefId, brandId, filter, optimizationReturnTo)}
                             prefetch={false}
                             className={`${inlineLinkClass} text-xs`}
                           >
@@ -186,7 +199,7 @@ function ClusterPlanCard({
                         {page.linkedBriefs.map((brief) => (
                           <Link
                             key={brief.briefId}
-                            href={`/dashboard/content/briefs/${brief.briefId}`}
+                            href={contentBriefDetailHref(brief.briefId, brandId, filter, optimizationReturnTo)}
                             prefetch={false}
                             className={`${inlineLinkClass} text-xs`}
                           >
@@ -211,7 +224,7 @@ function ClusterPlanCard({
                   <li key={item.briefId} className="min-w-0 space-y-1 rounded-xl border bg-background px-3 py-3">
                     <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
                       <Link
-                        href={`/dashboard/content/briefs/${item.briefId}`}
+                        href={contentBriefDetailHref(item.briefId, brandId, filter, optimizationReturnTo)}
                         prefetch={false}
                         className={`${inlineLinkClass} min-w-0 flex-1 break-words`}
                       >
@@ -240,7 +253,7 @@ function ClusterPlanCard({
                   <li key={item.briefId} className="min-w-0 space-y-1 rounded-xl border border-dashed bg-background px-3 py-3">
                     <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
                       <Link
-                        href={`/dashboard/content/briefs/${item.briefId}`}
+                        href={contentBriefDetailHref(item.briefId, brandId, filter, optimizationReturnTo)}
                         prefetch={false}
                         className={`${inlineLinkClass} min-w-0 flex-1 break-words`}
                       >
@@ -292,10 +305,14 @@ type ListedVersion = Exclude<Awaited<ReturnType<typeof listContentVersions>>, { 
 
 function VersionItems({
   versions,
+  brandId,
+  filter,
   selectable,
   t,
 }: {
   versions: ListedVersion[];
+  brandId: string;
+  filter: ContentListFilter;
   selectable: boolean;
   t: ContentTranslator;
 }) {
@@ -315,19 +332,35 @@ function VersionItems({
                 />
               ) : null}
               <Link
-                href={`/dashboard/content/versions/${version.id}`}
+                href={contentVersionDetailHref(version.id, brandId, filter)}
                 prefetch={false}
                 className="min-w-0 break-words font-medium underline-offset-4 hover:underline"
               >
                 {version.title}
               </Link>
             </div>
-            <Badge variant="secondary">{version.status}</Badge>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {version.isPublished ? (
+                <Badge variant="outline">{t("versionPublishedBadge")}</Badge>
+              ) : null}
+              <Badge variant="secondary">{version.status}</Badge>
+            </div>
           </div>
           <p className="mt-2 break-all text-xs leading-5 text-muted-foreground">{version.targetChannel} · {version.updatedAt}</p>
         </li>
       ))}
     </ul>
+  );
+}
+
+function HiddenFilterInputs({ filter }: { filter: ContentListFilter }) {
+  return (
+    <>
+      {filter.q ? <input type="hidden" name="q" value={filter.q} /> : null}
+      {filter.briefStatus ? <input type="hidden" name="briefStatus" value={filter.briefStatus} /> : null}
+      {filter.versionStatus !== "all" ? <input type="hidden" name="versionStatus" value={filter.versionStatus} /> : null}
+      {filter.channel ? <input type="hidden" name="channel" value={filter.channel} /> : null}
+    </>
   );
 }
 
@@ -380,6 +413,7 @@ export default async function ContentListPage({
   const session = await requireSession();
   const params = await searchParams;
   const locale = await getLocale();
+  const messages = getMessages(locale);
   const t = await getTranslator("content");
   const connection = getConnection();
   const requested = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
@@ -401,7 +435,10 @@ export default async function ContentListPage({
     );
   }
 
-  const listed = await listBriefs(connection, session.user.id, brandId, 50);
+  const filter = parseContentFilter(params);
+  const hasFilter = hasActiveContentFilter(filter);
+  const filterKey = `${brandId}:${filter.q}:${filter.briefStatus}:${filter.versionStatus}:${filter.channel}`;
+  const listed = await listBriefs(connection, session.user.id, brandId, 50, undefined, filter);
   if ("error" in listed) {
     return (
       <ContentCanvas
@@ -419,9 +456,6 @@ export default async function ContentListPage({
       ? t("readOnly")
       : null;
 
-  const filter: ContentVersionFilter | undefined = params.filter === "pending_review" || params.filter === "deliverable"
-    ? params.filter
-    : undefined;
   const requestedStoreId = brandIdSchema.safeParse(params.storeId).data;
   const [versionList, approvedFacts, stores] = await Promise.all([
     listContentVersions(connection, session.user.id, brandId, 50, filter),
@@ -432,11 +466,29 @@ export default async function ContentListPage({
   const storeError = briefStoreErrorSchema.safeParse(params.storeError).data
     ?? (params.storeId !== undefined && !initialStore ? "BRIEF_STORE_UNAVAILABLE" : undefined);
   const versions = "versions" in versionList ? versionList.versions : [];
-  const filters = [
-    { key: undefined, label: t("filterAll") },
-    { key: "pending_review", label: t("filterPending") },
-    { key: "deliverable", label: t("filterDeliverable") },
-  ] as const;
+  const versionTotalCount = "totalCount" in versionList ? versionList.totalCount : versions.length;
+  const channels = "channels" in versionList ? versionList.channels : [];
+  const briefTotalCount = listed.briefTotalCount;
+  const briefCountText = formatCount(locale, briefTotalCount, {
+    one: messages.content.briefResultCountOne,
+    other: messages.content.briefResultCountOther,
+  });
+  const briefTruncated = briefTotalCount > listed.briefs.length
+    ? t("filterResultTruncated", {
+      shown: formatNumber(locale, listed.briefs.length),
+      total: formatNumber(locale, briefTotalCount),
+    })
+    : null;
+  const versionCountText = formatCount(locale, versionTotalCount, {
+    one: messages.content.versionResultCountOne,
+    other: messages.content.versionResultCountOther,
+  });
+  const versionTruncated = versionTotalCount > versions.length
+    ? t("filterResultTruncated", {
+      shown: formatNumber(locale, versions.length),
+      total: formatNumber(locale, versionTotalCount),
+    })
+    : null;
 
   const confirmedBriefs = listed.briefs
     .filter(({ brief, gaps }) => brief.status === "confirmed" && !gaps.some((gap) => gap.code === "primaryPageMissing"))
@@ -503,6 +555,17 @@ export default async function ContentListPage({
           />
         </div>
       )}
+
+      <ContentFilterBar
+        key={filterKey}
+        locale={locale}
+        brandId={brandId}
+        filter={filter}
+        channels={channels}
+        briefCount={briefTotalCount}
+        versionCount={versionTotalCount}
+        messages={messages.content}
+      />
 
       {canEdit ? (
         <section className={panelClass} aria-labelledby="new-brief-heading">
@@ -598,9 +661,22 @@ export default async function ContentListPage({
       ) : null}
 
       <section className="min-w-0 space-y-3" aria-labelledby="briefs-heading">
-        <h2 id="briefs-heading" className="text-lg font-semibold">{t("briefs")}</h2>
+        <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
+          <h2 id="briefs-heading" className="text-lg font-semibold">{t("briefs")}</h2>
+          <p aria-live="polite" className="min-w-0 text-sm text-muted-foreground tabular-nums">
+            {briefCountText}
+            {briefTruncated ? ` (${briefTruncated})` : null}
+          </p>
+        </div>
         {listed.briefs.length === 0 ? (
-          <p className={emptyClass}>{t("empty")}</p>
+          <div className={emptyClass}>
+            <p>{hasFilter ? t("briefFilterEmpty") : t("empty")}</p>
+            {hasFilter ? (
+              <Button asChild variant="outline" size="sm" className={`${actionClass} mt-2`}>
+                <Link href={contentListHref(brandId, {})} prefetch={false}>{t("filterReset")}</Link>
+              </Button>
+            ) : null}
+          </div>
         ) : (
           <ul className="space-y-3">
             {listed.briefs.map(({ brief, version, gaps }) => (
@@ -608,9 +684,7 @@ export default async function ContentListPage({
                 <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <Link
-                      href={optimizationReturnTo
-                        ? `/dashboard/content/briefs/${brief.id}?returnTo=${encodeURIComponent(optimizationReturnTo)}`
-                        : `/dashboard/content/briefs/${brief.id}`}
+                      href={contentBriefDetailHref(brief.id, brandId, filter, optimizationReturnTo)}
                       prefetch={false}
                       className="break-words font-medium underline-offset-4 hover:underline"
                     >
@@ -637,40 +711,44 @@ export default async function ContentListPage({
         ) : (
           <ul className="space-y-3">
             {listed.clusterPlans.map((cluster) => (
-              <ClusterPlanCard key={cluster.planId} cluster={cluster} brandId={brandId} canEdit={canEdit} locale={locale} t={t} />
+              <ClusterPlanCard
+                key={cluster.planId}
+                cluster={cluster}
+                brandId={brandId}
+                canEdit={canEdit}
+                filter={filter}
+                optimizationReturnTo={optimizationReturnTo}
+                locale={locale}
+                t={t}
+              />
             ))}
           </ul>
         )}
       </section>
 
       <section className="min-w-0 space-y-3" aria-labelledby="versions-heading">
-        <h2 id="versions-heading" className="text-lg font-semibold">{t("versions")}</h2>
-        <nav className="flex min-w-0 flex-wrap gap-2 text-sm" aria-label={t("versions")}>
-          {filters.map((item) => {
-            const search = new URLSearchParams({ brandId });
-            if (item.key) search.set("filter", item.key);
-            if (operationId) search.set("op", operationId);
-            return (
-              <Link
-                key={item.label}
-                href={`/dashboard/content?${search.toString()}`}
-                prefetch={false}
-                aria-current={item.key === filter ? "page" : undefined}
-                className={`inline-flex min-h-9 max-w-full items-center rounded-full border px-3 py-1 break-words outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 ${item.key === filter ? "bg-muted font-medium" : "bg-card"}`}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
+        <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
+          <h2 id="versions-heading" className="text-lg font-semibold">{t("versions")}</h2>
+          <p aria-live="polite" className="min-w-0 text-sm text-muted-foreground tabular-nums">
+            {versionCountText}
+            {versionTruncated ? ` (${versionTruncated})` : null}
+          </p>
+        </div>
         {versions.length === 0 ? (
-          <p className={emptyClass}>{t("versionsEmpty")}</p>
+          <div className={emptyClass}>
+            <p>{hasFilter ? t("versionFilterEmpty") : t("versionsEmpty")}</p>
+            {hasFilter ? (
+              <Button asChild variant="outline" size="sm" className={`${actionClass} mt-2`}>
+                <Link href={contentListHref(brandId, {})} prefetch={false}>{t("filterReset")}</Link>
+              </Button>
+            ) : null}
+          </div>
         ) : canEdit ? (
-          <form action={exportPreflightAction} className="min-w-0 space-y-3">
+          <form key={filterKey} action={exportPreflightAction} className="min-w-0 space-y-3">
             <p className="max-w-2xl break-words text-sm leading-6 text-muted-foreground">{t("batchExportHint")}</p>
             <input type="hidden" name="brandId" value={brandId} />
             <input type="hidden" name="source" value="list" />
-            {filter ? <input type="hidden" name="filter" value={filter} /> : null}
+            <HiddenFilterInputs filter={filter} />
             <label className="block min-w-0 max-w-sm text-sm break-words">
               <span className="mb-1 block text-muted-foreground">{t("exportMode")}</span>
               <select name="mode" defaultValue="auto" className={fieldClass}>
@@ -679,11 +757,11 @@ export default async function ContentListPage({
                 <option value="review">{t("modeReview")}</option>
               </select>
             </label>
-            <VersionItems versions={versions} selectable t={t} />
+            <VersionItems versions={versions} brandId={brandId} filter={filter} selectable t={t} />
             <Button type="submit" className={actionClass}>{t("runBatchPreflight")}</Button>
           </form>
         ) : (
-          <VersionItems versions={versions} selectable={false} t={t} />
+          <VersionItems versions={versions} brandId={brandId} filter={filter} selectable={false} t={t} />
         )}
         {!canEdit || job ? null : <ExportNotice code={exportError ?? jobError} t={t} />}
       </section>
@@ -731,7 +809,7 @@ export default async function ContentListPage({
               <input type="hidden" name="brandId" value={brandId} />
               <input type="hidden" name="source" value="list" />
               <input type="hidden" name="operationId" value={job.job.operationId} />
-              {filter ? <input type="hidden" name="filter" value={filter} /> : null}
+              <HiddenFilterInputs filter={filter} />
               <ul className="space-y-2">
                 {job.items.map((item) => (
                   <li key={item.versionId}>
@@ -801,9 +879,9 @@ export default async function ContentListPage({
           <h2 id="generate-batch-heading" className="scroll-mt-20 text-lg font-semibold">{t("generateBatch")}</h2>
           <form action={generateBatchAction} className="min-w-0 space-y-3">
             <input type="hidden" name="brandId" value={brandId} />
-            {filter ? <input type="hidden" name="filter" value={filter} /> : null}
+            <HiddenFilterInputs filter={filter} />
             <BatchBriefPicker
-              key={brandId}
+              key={filterKey}
               briefs={confirmedBriefs}
               legend={t("selectConfirmedBriefs")}
               countLabels={batchCountLabels}
