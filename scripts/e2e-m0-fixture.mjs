@@ -10,6 +10,7 @@ import { saveSamplingPlan } from "../src/features/sampling-plans/commands.ts";
 import { driveDueSamplingWindow } from "../src/features/sampling-plans/due-commands.ts";
 import { grantBrandMember } from "../src/features/team-access/commands.ts";
 import { getConnection, queryWithParameters } from "../src/lib/db/connection.ts";
+import { seedVerifiedPublication } from "../tests/reports/publication-fixture.mjs";
 import { correctRecommendation, saveComparisonFixture, saveLateObservation, saveLegacySnapshot, saveSnapshotHistory } from "../tests/reports/saved-observations.mjs";
 
 const [command, payloadText] = process.argv.slice(2);
@@ -124,6 +125,30 @@ try {
   } else if (command === "report-observations") {
     const result = await saveComparisonFixture(db, payload.userId, payload.brandId);
     process.stdout.write(JSON.stringify(result));
+  } else if (command === "report-publication-windows") {
+    const { userId, brandId } = payload;
+    const dao = new ContentDao(db);
+    const publicId = await seedVerifiedPublication(db, userId, brandId, "2026-11-16T16:15:00.000Z");
+    const verified = await dao.getPublication(userId, publicId);
+    const manualId = randomUUID();
+    const pendingId = randomUUID();
+    await dao.insertPublication({
+      ...verified, id: manualId, operationId: randomUUID(), pageUrl: "https://reports-auth.example.com/manual",
+      status: "verified_manual", evidenceGrade: "manual", effectiveAt: "2026-11-18T16:15:00.000Z",
+    });
+    await dao.insertPublication({
+      ...verified, id: pendingId, operationId: randomUUID(), pageUrl: "https://reports-auth.example.com/pending",
+      status: "pending_check", evidenceGrade: null, effectiveAt: null,
+    });
+    console.log(JSON.stringify({ publicId, manualId, pendingId }));
+  } else if (command === "report-window-write-counts") {
+    const [row] = await queryWithParameters(db, `SELECT
+      (SELECT COUNT(*) FROM monitoring_run WHERE brand_id = ?) AS "runs",
+      (SELECT COUNT(*) FROM answer_observation WHERE brand_id = ?) AS "answers",
+      (SELECT COUNT(*) FROM report_retest WHERE brand_id = ?) AS "retests",
+      (SELECT COUNT(*) FROM report_todo WHERE brand_id = ?) AS "todos"`,
+    Array(4).fill(payload.brandId));
+    console.log(JSON.stringify(row));
   } else if (command === "report-snapshot-history") {
     const result = await saveSnapshotHistory(db, payload.userId, payload.brandId, payload.brandName);
     process.stdout.write(JSON.stringify(result));

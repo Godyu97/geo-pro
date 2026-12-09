@@ -838,6 +838,109 @@ const entryCopy = {
   },
 } as const;
 
+test("verified publication suggests editable full-day windows in both languages", async ({ page, context }) => {
+  const email = `report-windows-${randomUUID()}@example.invalid`;
+  const userId = await register(context, email);
+  try {
+    const { id: brandId } = await post(context, "/api/brands", {
+      action: "submit", actorId: userId, operationId: randomUUID(), target: null, expectedDraft: null,
+      acceptedPolicyVersion: publishedRetentionVersion(),
+      fields: {
+        name: "报告日期隔离品牌", description: "Synthetic brand for publication window suggestions",
+        website: "https://reports-auth.example.com", aliases: [], region: "CN", language: "zh-CN",
+        competitors: [], questions: [],
+      },
+    });
+    reportFixture("report-observations", { userId, brandId });
+    const { publicId, manualId, pendingId } = reportFixture("report-publication-windows", { userId, brandId });
+    const counts = () => reportFixture("report-window-write-counts", { brandId });
+    const before = counts();
+    const expected = ["2026-11-03", "2026-11-17", "2026-11-18", "2026-11-25"];
+    const manual = ["2026-11-05", "2026-11-19", "2026-11-20", "2026-11-27"];
+    const custom = ["2026-11-02", ...expected.slice(1)];
+    const blank = ["", "", "", ""];
+    const href = `/dashboard/reports?brandId=${brandId}&publicationId=${publicId}`;
+    const posts: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+    });
+    const zh = {
+      apply: "采用 14 天基线和 D+7 窗口", public: "公开核验", manual: "人工核验", todos: "查看 D+7 待办",
+      hint: "此发布暂无日期建议，可手动填写。",
+    };
+    const en = {
+      apply: "Use 14-day baseline and D+7 window", public: "Publicly verified", manual: "Manually verified", todos: "View D+7 to-dos",
+      hint: "There are no suggested dates for this publication. You can enter your own.",
+    };
+    for (const [locale, labels] of [["zh-CN", zh], ["en", en]] as const) {
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.clock.setFixedTime(new Date("2026-11-24T15:59:59.000Z"));
+        await page.goto(href);
+        await expect(page.locator("html")).toHaveAttribute("lang", locale);
+        const form = page.getByRole("region", { name: entryCopy[locale].comparison });
+        const select = form.locator('[name="publicationId"]');
+        const inputs = ["beforeStart", "beforeEnd", "afterStart", "afterEnd"]
+          .map((name) => form.locator(`[name="${name}"]`));
+        const expectDates = async (values: string[]) => {
+          for (const [index, input] of inputs.entries()) await expect(input).toHaveValue(values[index] ?? "");
+        };
+        await expect(select).toHaveValue(publicId);
+        await expect(select.locator("option:checked")).toContainText(labels.public);
+        await expectDates(blank);
+        const apply = form.getByRole("button", { name: labels.apply, exact: true });
+        const postCount = posts.length;
+        await activateFromKeyboard(page, apply);
+        await expectDates(expected);
+        await expect(form.locator('[name="timezone"]')).toHaveValue("Asia/Shanghai");
+        await expect(form.getByText(/2026-11-25/)).toBeVisible();
+        const todos = form.getByRole("link", { name: labels.todos });
+        await expect(todos).toHaveAttribute("href", "#todos-heading");
+        if (width === 375) {
+          await activateFromKeyboard(page, todos);
+          await expect(page).toHaveURL(/#todos-heading$/);
+          await expect(page.locator("#todos-heading")).toBeInViewport();
+        }
+        await inputs[0].fill(custom[0]);
+        await form.locator('[name="track"]').selectOption("consumer_ui");
+        await expectDates(custom);
+        await select.selectOption(pendingId);
+        await expect(form.getByText(labels.hint, { exact: true })).toBeVisible();
+        await expect(apply).toHaveCount(0);
+        await expectDates(custom);
+        await select.selectOption(manualId);
+        await expect(select.locator("option:checked")).toContainText(labels.manual);
+        await expectDates(manual);
+        await select.selectOption(publicId);
+        await expectDates(expected);
+        await inputs[0].fill(custom[0]);
+        await page.clock.setFixedTime(new Date("2026-11-24T16:00:00.000Z"));
+        await expectDates(custom);
+        await apply.click();
+        await expectDates(expected);
+        await expectNoOverflow(page);
+        expect(posts).toHaveLength(postCount);
+
+        if (width === 375) {
+          await page.reload();
+          await expectDates(blank);
+          await apply.click();
+          await expectDates(expected);
+          await inputs[2].fill("2026-11-17");
+          await form.locator('[name="intent"]').selectOption("business_loop");
+          await activateFromKeyboard(page, form.getByRole("button", { name: entryCopy[locale].submit, exact: true }));
+          await expect(page).toHaveURL(/error=AFTER_WINDOW_BEFORE_EFFECTIVE/);
+          await expect(page.getByRole("main").locator("p[role=alert]")).toBeVisible();
+        }
+      }
+    }
+    expect(counts()).toEqual(before);
+  } finally {
+    reportFixture("cleanup", { userId, email });
+  }
+});
+
 test("report page starts a saved-observation comparison without typed samples", async ({ page, context, browser }) => {
   test.setTimeout(300_000);
   page.setDefaultTimeout(20_000);

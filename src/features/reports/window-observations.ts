@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { isTimeZone, windowBounds } from "../sampling-plans/due-window.ts";
+import type { PublicationStatus } from "../content/contracts.ts";
+import { fullDayComparisonWindows } from "../formal-retest/rules.ts";
+import { isTimeZone, localWindowId, windowBounds } from "../sampling-plans/due-window.ts";
 
 const day = z.iso.date();
 const timestamp = z.iso.datetime({ offset: true });
@@ -15,6 +17,18 @@ const savedRecord = z.object({
 });
 
 export type SavedWindows = z.infer<typeof savedWindows>;
+
+export function suggestPublicationWindows(
+  publication: { status: PublicationStatus; effectiveAt: string | null },
+  timezone: string,
+): SavedWindows | null {
+  if (publication.status !== "verified_manual" && publication.status !== "verified_public") return null;
+  const effective = timestamp.safeParse(publication.effectiveAt);
+  if (!effective.success) return null;
+  const effectiveDay = localWindowId(effective.data, timezone);
+  return effectiveDay ? fullDayComparisonWindows(effectiveDay, "d7") : null;
+}
+
 export const windowSampleLimit = 500;
 type WindowBounds = { start: number; endExclusive: number };
 type WindowBoundsError = "INVALID_INPUT" | "WINDOWS_NOT_ORDERED";

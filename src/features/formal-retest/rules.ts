@@ -144,6 +144,16 @@ function addCalendarDays(day: string, deltaDays: number) {
   return new Date(parsed + deltaDays * 86_400_000).toISOString().slice(0, 10);
 }
 
+export function fullDayComparisonWindows(effectiveOn: string, checkpoint: Checkpoint) {
+  return {
+    before: { start: addCalendarDays(effectiveOn, -14), endExclusive: effectiveOn },
+    after: {
+      start: addCalendarDays(effectiveOn, 1),
+      endExclusive: addCalendarDays(effectiveOn, checkpointDays[checkpoint] + 1),
+    },
+  };
+}
+
 function windowInstants(startDay: string, endExclusiveDay: string, timeZone: string) {
   if (timeZone === "UTC" || !isTimeZone(timeZone)) {
     const start = Date.parse(`${startDay}T00:00:00.000Z`);
@@ -283,10 +293,7 @@ export function evaluateFormalCheckpointGate(input: {
     };
   }
 
-  const beforeStartDay = addCalendarDays(input.effectiveOn, -14);
-  const beforeEndDay = input.effectiveOn;
-  const afterStartDay = addCalendarDays(input.effectiveOn, 1);
-  const afterEndDay = addCalendarDays(input.effectiveOn, checkpointDays[input.checkpoint] + 1);
+  const { before, after } = fullDayComparisonWindows(input.effectiveOn, input.checkpoint);
 
   const beforeEntries: Array<{ slot: FormalSlotSample; winStart: number; winEnd: number }> = [];
   const afterEntries: Array<{ slot: FormalSlotSample; winStart: number; winEnd: number }> = [];
@@ -296,8 +303,8 @@ export function evaluateFormalCheckpointGate(input: {
     if (!slot.naturalQuestion) continue;
     const createdMs = Date.parse(slot.slotCreatedAt);
     if (!Number.isFinite(createdMs)) continue;
-    const beforeBounds = windowInstants(beforeStartDay, beforeEndDay, slot.timezone);
-    const afterBounds = windowInstants(afterStartDay, afterEndDay, slot.timezone);
+    const beforeBounds = windowInstants(before.start, before.endExclusive, slot.timezone);
+    const afterBounds = windowInstants(after.start, after.endExclusive, slot.timezone);
     if (beforeBounds && createdMs >= beforeBounds.start && createdMs < beforeBounds.end) {
       beforeEntries.push({ slot, winStart: beforeBounds.start, winEnd: beforeBounds.end });
       matchedSlotIds.add(slot.slotId);

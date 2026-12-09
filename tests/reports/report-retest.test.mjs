@@ -29,7 +29,7 @@ import {
   savedComparisonSchema,
   savedComparisonPreviewSchema,
 } from "../../src/features/reports/saved-retest.ts";
-import { windowObservationsQuery } from "../../src/features/reports/window-observations.ts";
+import { orderedWindowBounds, suggestPublicationWindows, windowObservationsQuery } from "../../src/features/reports/window-observations.ts";
 
 const time = "2026-11-20T12:00:00.000Z";
 const clock = () => time;
@@ -134,6 +134,26 @@ async function setup(t, kind) {
   }, time);
   return { db, owner, outsider, brandId, env: fixture.env };
 }
+
+test("publication windows use full local dates and exclude the effective day", () => {
+  const publication = { status: "verified_public", effectiveAt: "2026-11-16T16:15:00Z" };
+  const expected = {
+    before: { start: "2026-11-03", endExclusive: "2026-11-17" },
+    after: { start: "2026-11-18", endExclusive: "2026-11-25" },
+  };
+  assert.deepEqual(suggestPublicationWindows(publication, "Asia/Shanghai"), expected);
+  assert.deepEqual(suggestPublicationWindows({ ...publication, status: "verified_manual" }, "Asia/Shanghai"), expected);
+  assert.deepEqual(orderedWindowBounds(expected, "Asia/Shanghai", publication.effectiveAt), {
+    before: { start: Date.parse("2026-11-02T16:00:00Z"), endExclusive: Date.parse("2026-11-16T16:00:00Z") },
+    after: { start: Date.parse("2026-11-17T16:00:00Z"), endExclusive: Date.parse("2026-11-24T16:00:00Z") },
+  });
+  assert.deepEqual(suggestPublicationWindows(publication, "America/Los_Angeles"), {
+    before: { start: "2026-11-02", endExclusive: "2026-11-16" },
+    after: { start: "2026-11-17", endExclusive: "2026-11-24" },
+  });
+  assert.equal(suggestPublicationWindows({ ...publication, effectiveAt: null }, "Asia/Shanghai"), null);
+  assert.equal(suggestPublicationWindows({ ...publication, status: "removed" }, "Asia/Shanghai"), null);
+});
 
 test("saved comparison form rejects caller-supplied samples", () => {
   const parsed = savedComparisonSchema.safeParse({

@@ -2,23 +2,60 @@
 
 import { useRef, useState, useTransition, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/i18n/client";
 import { previewSavedComparisonAction, requestSavedComparisonAction } from "./actions";
 import type { SavedComparisonPreview, SavedWindowPreview } from "./saved-retest";
+import type { SavedWindows } from "./window-observations";
 
 type PreviewError = Extract<SavedComparisonPreview | SavedWindowPreview, { error: string }>["error"];
 
-export function ComparisonForm({ children, labels, errors }: {
+const dateFields = [
+  { name: "beforeStart", id: "comparison-before-start" },
+  { name: "beforeEnd", id: "comparison-before-end" },
+  { name: "afterStart", id: "comparison-after-start" },
+  { name: "afterEnd", id: "comparison-after-end" },
+] as const;
+type DateField = (typeof dateFields)[number]["name"];
+type WindowSuggestion = { publicationId: string; windows: SavedWindows; endLabel: string };
+
+export function ComparisonForm({
+  children, labels, errors, publicationId, publicationOptions, suggestions, timezone, windowLabels,
+}: {
   children: ReactNode;
   labels: Record<"before" | "after" | "empty" | "overLimit" | "preview" | "pending" | "submit", string>;
   errors: Record<PreviewError, string>;
+  publicationId?: string;
+  publicationOptions: ReactNode;
+  suggestions: readonly WindowSuggestion[];
+  timezone: string;
+  windowLabels: Record<DateField | "publication" | "apply" | "unavailable" | "todos" | "timezone", string>;
 }) {
   const { locale } = useLocale();
   const formRef = useRef<HTMLFormElement>(null);
   const editVersion = useRef(0);
+  const [selectedPublication, setSelectedPublication] = useState(publicationId ?? "");
+  const [dates, setDates] = useState({ beforeStart: "", beforeEnd: "", afterStart: "", afterEnd: "" });
+  const [inputTimezone, setInputTimezone] = useState(timezone);
   const [result, setResult] = useState<SavedComparisonPreview | null>(null);
   const [pending, startTransition] = useTransition();
   const formatNumber = new Intl.NumberFormat(locale);
+  const suggestion = suggestions.find((item) => item.publicationId === selectedPublication);
+
+  function clearPreview() {
+    editVersion.current += 1;
+    setResult(null);
+  }
+
+  function applyWindows({ before, after }: SavedWindows) {
+    setDates({
+      beforeStart: before.start,
+      beforeEnd: before.endExclusive,
+      afterStart: after.start,
+      afterEnd: after.endExclusive,
+    });
+    setInputTimezone(timezone);
+  }
 
   function preview() {
     const form = formRef.current;
@@ -53,15 +90,57 @@ export function ComparisonForm({ children, labels, errors }: {
       action={requestSavedComparisonAction}
       ref={formRef}
       className="grid min-w-0 gap-3 sm:grid-cols-2"
-      onChange={() => {
-        editVersion.current += 1;
-        setResult(null);
-      }}
+      onChange={clearPreview}
       onSubmit={(event) => {
         if (pending) event.preventDefault();
       }}
     >
       {children}
+      <label className="grid min-w-0 gap-1 text-sm sm:col-span-2" htmlFor="comparison-publication">
+        <span>{windowLabels.publication}</span>
+        <select
+          id="comparison-publication"
+          name="publicationId"
+          value={selectedPublication}
+          className="h-10 w-full min-w-0 max-w-full rounded-lg border bg-background px-3 text-sm"
+          onChange={(event) => {
+            const id = event.currentTarget.value;
+            setSelectedPublication(id);
+            const next = suggestions.find((item) => item.publicationId === id);
+            if (next) applyWindows(next.windows);
+          }}
+        >
+          {publicationOptions}
+        </select>
+      </label>
+      {suggestion ? (
+        <div className="space-y-2 text-sm sm:col-span-2">
+          <Button type="button" variant="outline" className="h-auto max-w-full whitespace-normal" onClick={() => {
+            applyWindows(suggestion.windows);
+            clearPreview();
+          }}>
+            {windowLabels.apply}
+          </Button>
+          <p className="break-words text-muted-foreground">{suggestion.endLabel}{" "}
+            <a href="#todos-heading" className="underline">{windowLabels.todos}</a>
+          </p>
+        </div>
+      ) : selectedPublication ? (
+        <p className="break-words text-sm text-muted-foreground sm:col-span-2">{windowLabels.unavailable}</p>
+      ) : null}
+      {dateFields.map(({ name, id }) => (
+        <label key={name} className="grid min-w-0 gap-1 text-sm" htmlFor={id}>
+          <span>{windowLabels[name]}</span>
+          <Input id={id} name={name} required autoComplete="off" inputMode="numeric"
+            pattern="\d{4}-\d{2}-\d{2}" placeholder="YYYY-MM-DD" maxLength={10}
+            value={dates[name]} onChange={(event) => setDates({ ...dates, [name]: event.currentTarget.value })} />
+        </label>
+      ))}
+      <label className="grid min-w-0 gap-1 text-sm sm:col-span-2" htmlFor="comparison-timezone">
+        <span>{windowLabels.timezone}</span>
+        <Input id="comparison-timezone" name="timezone" required autoComplete="off" maxLength={80}
+          value={inputTimezone} onChange={(event) => setInputTimezone(event.currentTarget.value)} />
+      </label>
       <Button type="button" variant="outline" disabled={pending} onClick={preview}
         className="h-auto max-w-full whitespace-normal sm:col-span-2">
         {labels.preview}

@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
-import { formatDateTime } from "@/lib/i18n/format";
+import { formatDateTime, statisticsTimeZone } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { authorizeBrandActor, workspaceBrandViewer } from "@/features/team-access/brand-scope";
@@ -18,6 +18,8 @@ import { ApplyMockRetestButton } from "@/features/functional-mock/run-buttons";
 import { Button } from "@/components/ui/button";
 import { ContentDao } from "@/features/content/dao";
 import { canReadOriginalAnswer } from "@/features/evidence/commands";
+import { SamplingProtocolDao } from "@/features/monitoring/protocol-dao";
+import { isTimeZone } from "@/features/sampling-plans/due-window";
 import { generateSavedSnapshotAction, reviseSavedSnapshotAction, saveReportDecisionAction } from "./actions";
 import { businessFeedbackLines } from "./business-feedback";
 import { presentSnapshotCost } from "./cost-copy";
@@ -650,7 +652,14 @@ export default async function ReportsListPage({
   ]);
   const canDownload = canBrandDownload || isAdmin;
   let publications: ReportPublicationOption[] = [];
+  let publicationTimeZone: string | null = null;
   if (canWrite) {
+    const protocol = new SamplingProtocolDao(connection).latestFrozenForBrand(scope.ownerId, brandId)
+      .then((frozen) => frozen && isTimeZone(frozen.timezone) ? frozen.timezone : statisticsTimeZone)
+      .catch(() => {
+        console.error("reports-publication-timezone-read-failed", { brandId });
+        return null;
+      });
     try {
       const dao = new ContentDao(connection);
       const rows = await dao.listPublicationsForBrand(scope.ownerId, brandId, 20);
@@ -663,6 +672,7 @@ export default async function ReportsListPage({
     } catch {
       console.error("reports-publication-read-failed", { brandId });
     }
+    publicationTimeZone = await protocol;
   }
   const publicationId = publications.find((item) => item.id === params.publicationId)?.id;
   let decisionRows: ReportDecisionView[] = [];
@@ -723,6 +733,7 @@ export default async function ReportsListPage({
             brandId={brandId}
             publications={publications}
             publicationId={publicationId}
+            publicationTimeZone={publicationTimeZone}
             error={actionError ? t(actionError) : null}
             linkToComparison={actionError === "SNAPSHOT_MEMBERSHIP_UNAVAILABLE"}
             downgraded={params.notice === "diagnostic-downgrade"}

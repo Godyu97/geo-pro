@@ -1,9 +1,11 @@
 import type { Messages } from "@/lib/i18n/server";
+import { statisticsTimeZone } from "@/lib/i18n/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { PublicationStatus } from "../content/contracts";
 import { requestSavedReminderAction } from "./actions";
 import { ComparisonForm } from "./comparison-form";
-import { windowSampleLimit } from "./window-observations";
+import { suggestPublicationWindows, windowSampleLimit } from "./window-observations";
 
 const fieldClass = "h-10 w-full min-w-0 max-w-full rounded-lg border bg-background px-3 text-sm";
 
@@ -14,46 +16,15 @@ type ReportsTranslator = (
 
 export type ReportPublicationOption = {
   id: string;
-  status: string;
+  status: PublicationStatus;
   effectiveAt: string | null;
 };
-
-function PublicationSelect({
-  id,
-  label,
-  none,
-  publications,
-  publicationId,
-  noEffective,
-  option,
-}: {
-  id: string;
-  label: string;
-  none: string;
-  publications: readonly ReportPublicationOption[];
-  publicationId?: string;
-  noEffective: string;
-  option: (status: string, effective: string) => string;
-}) {
-  return (
-    <label className="grid min-w-0 gap-1 text-sm sm:col-span-2" htmlFor={id}>
-      <span>{label}</span>
-      <select id={id} name="publicationId" defaultValue={publicationId ?? ""} className={fieldClass}>
-        <option value="">{none}</option>
-        {publications.map((item) => (
-          <option key={item.id} value={item.id}>
-            {option(item.status, item.effectiveAt ?? noEffective)}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
 
 export function ReportEntryPanel({
   brandId,
   publications,
   publicationId,
+  publicationTimeZone,
   error,
   linkToComparison,
   downgraded,
@@ -62,11 +33,36 @@ export function ReportEntryPanel({
   brandId: string;
   publications: readonly ReportPublicationOption[];
   publicationId?: string;
+  publicationTimeZone: string | null;
   error: string | null;
   linkToComparison: boolean;
   downgraded: boolean;
   t: ReportsTranslator;
 }) {
+  const timezone = publicationTimeZone ?? statisticsTimeZone;
+  const options = (
+    <>
+      <option value="">{t("publicationNone")}</option>
+      {publications.map((item) => {
+        const status = item.status === "verified_manual" ? t("publicationVerifiedManual")
+          : item.status === "verified_public" ? t("publicationVerifiedPublic") : item.status;
+        return (
+          <option key={item.id} value={item.id}>
+            {t("publicationOption", { status, effective: item.effectiveAt ?? t("publicationNoEffective") })}
+          </option>
+        );
+      })}
+    </>
+  );
+  const suggestions = publicationTimeZone ? publications.flatMap((item) => {
+    const windows = suggestPublicationWindows(item, publicationTimeZone);
+    return windows ? [{
+      publicationId: item.id,
+      windows,
+      endLabel: t("publicationWindowEnd", { date: windows.after.endExclusive, timezone }),
+    }] : [];
+  }) : [];
+
   return (
     <div className="min-w-0 space-y-4">
       {error ? <p role="alert" className="break-words text-sm leading-6">{error}</p> : null}
@@ -76,6 +72,21 @@ export function ReportEntryPanel({
         <h2 id="comparison-heading" tabIndex={-1} className="text-lg font-semibold">{t("requestTitle")}</h2>
         <p className="break-words text-sm leading-6 text-muted-foreground">{t("requestHint")}</p>
         <ComparisonForm
+          publicationId={publicationId}
+          publicationOptions={options}
+          suggestions={suggestions}
+          timezone={timezone}
+          windowLabels={{
+            publication: t("publicationLabel"),
+            apply: t("applyPublicationWindows"),
+            unavailable: t("publicationWindowsUnavailable"),
+            todos: t("viewPublicationTodos"),
+            timezone: t("timezoneLabel"),
+            beforeStart: t("beforeStart"),
+            beforeEnd: t("beforeEnd"),
+            afterStart: t("afterStart"),
+            afterEnd: t("afterEnd"),
+          }}
           labels={{
             before: t("previewBefore"),
             after: t("previewAfter"),
@@ -111,35 +122,6 @@ export function ReportEntryPanel({
               <option value="business_loop">{t("intentBusinessLoop")}</option>
             </select>
           </label>
-          <label className="grid min-w-0 gap-1 text-sm" htmlFor="comparison-before-start">
-            <span>{t("beforeStart")}</span>
-            <Input id="comparison-before-start" name="beforeStart" required autoComplete="off" inputMode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="2026-11-01" maxLength={10} />
-          </label>
-          <label className="grid min-w-0 gap-1 text-sm" htmlFor="comparison-before-end">
-            <span>{t("beforeEnd")}</span>
-            <Input id="comparison-before-end" name="beforeEnd" required autoComplete="off" inputMode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="2026-11-08" maxLength={10} />
-          </label>
-          <label className="grid min-w-0 gap-1 text-sm" htmlFor="comparison-after-start">
-            <span>{t("afterStart")}</span>
-            <Input id="comparison-after-start" name="afterStart" required autoComplete="off" inputMode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="2026-11-09" maxLength={10} />
-          </label>
-          <label className="grid min-w-0 gap-1 text-sm" htmlFor="comparison-after-end">
-            <span>{t("afterEnd")}</span>
-            <Input id="comparison-after-end" name="afterEnd" required autoComplete="off" inputMode="numeric" pattern="\d{4}-\d{2}-\d{2}" placeholder="2026-11-16" maxLength={10} />
-          </label>
-          <label className="grid min-w-0 gap-1 text-sm sm:col-span-2" htmlFor="comparison-timezone">
-            <span>{t("timezoneLabel")}</span>
-            <Input id="comparison-timezone" name="timezone" required autoComplete="off" defaultValue="Asia/Shanghai" maxLength={80} />
-          </label>
-          <PublicationSelect
-            id="comparison-publication"
-            label={t("publicationLabel")}
-            none={t("publicationNone")}
-            publications={publications}
-            publicationId={publicationId}
-            noEffective={t("publicationNoEffective")}
-            option={(status, effective) => t("publicationOption", { status, effective })}
-          />
         </ComparisonForm>
       </section>
       <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4" aria-labelledby="reminder-heading">
@@ -156,17 +138,14 @@ export function ReportEntryPanel({
           </label>
           <label className="grid min-w-0 gap-1 text-sm" htmlFor="reminder-timezone">
             <span>{t("timezoneLabel")}</span>
-            <Input id="reminder-timezone" name="timezone" required autoComplete="off" defaultValue="Asia/Shanghai" maxLength={80} />
+            <Input id="reminder-timezone" name="timezone" required autoComplete="off" defaultValue={timezone} maxLength={80} />
           </label>
-          <PublicationSelect
-            id="reminder-publication"
-            label={t("publicationLabel")}
-            none={t("publicationNone")}
-            publications={publications}
-            publicationId={publicationId}
-            noEffective={t("publicationNoEffective")}
-            option={(status, effective) => t("publicationOption", { status, effective })}
-          />
+          <label className="grid min-w-0 gap-1 text-sm sm:col-span-2" htmlFor="reminder-publication">
+            <span>{t("publicationLabel")}</span>
+            <select id="reminder-publication" name="publicationId" defaultValue={publicationId ?? ""} className={fieldClass}>
+              {options}
+            </select>
+          </label>
           <Button type="submit" variant="outline" className="h-auto max-w-full whitespace-normal sm:col-span-2">{t("submitReminder")}</Button>
         </form>
       </section>
