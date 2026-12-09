@@ -8,6 +8,7 @@
     "start": "node --conditions=react-server scripts/check-dev-env.mjs --config-only --production && next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "test:live": "node --test tests/live/workspace-readback.test.mjs",
     "db:generate": "node --conditions=react-server scripts/database.mjs generate",
     "db:migrate": "node --conditions=react-server scripts/database.mjs migrate",
     "db:ddl": "node scripts/export-ddl.mjs",

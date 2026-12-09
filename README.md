@@ -42,15 +42,17 @@ pnpm lint
 pnpm typecheck
 pnpm build
 pnpm check:i18n
-pnpm test:i18n
 pnpm db:ddl:check
 python docs/tools/validate_docs.py
 ```
 
-`pnpm build` 可离线执行。HTTP、浏览器和双库隔离验证按 [质量门禁](.agents/governance/quality-gates.md) 配置。`pnpm verify:dual-db` 需显式设置 `GEO_DUAL_DB_URL`，以回环 PostgreSQL 创建本轮隔离库，与日常开发库分开。修改 Schema 时同步生成双方言迁移和全量 DDL，详见 [数据库部署说明](docs/architecture/database-deployment.md)。
+`pnpm build` 可离线执行。应用启动后，运行 `pnpm test:live` 回读 `tmp/dev/` 说明中的持久化账号和品牌。按需从工作台补充浏览器实测。 [交付验证](.agents/skills/verify-delivery/SKILL.md)
+
+修改 Schema 时同步生成双方言迁移和全量 DDL。 [数据库部署说明](docs/architecture/database-deployment.md)
 
 ## 项目文档
 
 - [产品文档入口](docs/README.md) 汇总 PRD、规格、指标合同与 M0–M2 任务。
 - [架构总览](docs/architecture/overview.md) 说明服务与模块边界。
+- [代码索引](docs/architecture/code-index.md) 从用户操作定位入口、实现和数据归属。
 - [Agent 开发约定](AGENTS.md) 指向任务流程、Issue 流程及适用的验证规则。

@@ -21,7 +21,7 @@ The system SHALL require an explicit Brief confirmation before any draft generat
 
 ### Requirement: Small-batch drafts with retry isolation
 
-The system SHALL generate batches of 1–5 confirmed Briefs (default 1). Each unit MUST record success, failure, or blocked independently. Pause, resume, cancel, and retry-failed MUST be supported. Successful ContentVersions MUST remain unchanged when failed units are retried; the batch ledger MUST retain original records and MUST NOT auto-expand unit count. Generated ContentVersions MUST start as `draft` and MUST NOT be auto-approved by generation; later review workflows MAY transition the same ContentVersion through `in_review` / `approved` / `rejected` / `invalidated` without changing batch retry isolation.
+The system SHALL batch 1–5 confirmed Briefs (default 1). Each unit MUST record success, failure, or blocked. Pause, resume, cancel, and retry-failed MUST be supported. Retries MUST preserve successful ContentVersions, ledger history, and unit count. Generated versions MUST start as `draft`. Only later review can transition the same version to `in_review`, `approved`, `rejected`, or `invalidated`, with the same batch retry isolation.
 
 #### Scenario: Retry only failed units
 
@@ -40,18 +40,18 @@ The system SHALL generate batches of 1–5 confirmed Briefs (default 1). Each un
 
 ### Requirement: Fact binding and generation quota
 
-Draft generation MUST run under owner lock with `withEligibleFacts` at stage `review`, recording `brand_fact_use` for each ContentVersion. Generation MUST consume the brand `generation` quota reservation/attempt ledger. When generation capability or cost is unknown, the unit MUST block pending核对 without inventing cost. Without a verified generation provider, the system MUST use isolated deterministic template fill and MUST NOT perform real paid model calls.
+Draft generation MUST use the owner lock and `withEligibleFacts` at `review` and record `brand_fact_use` for each ContentVersion. A valid `generation` grant uses the quota reservation and attempt ledger. Without a verified provider, template generation MUST use the saved facts with no paid model call. Without an active grant, the template path records `unknown_pending`. Unknown provider costs MUST remain pending reconciliation.
 
-#### Scenario: Isolated template fill without provider
+#### Scenario: Template fill without a verified provider
 
-- **WHEN** no verified generation provider is configured and a confirmed Brief is generated in isolation
+- **WHEN** an authorized user generates a confirmed Brief without a verified generation provider
 - **THEN** the system writes a structured draft from the selected template using bound fact claims and does not call an external model
 
 ### Requirement: Coverage plan and ownership
 
-The system SHALL present a ContentPlan view by question cluster showing existing content, pending updates, and gaps, preferring updates to an existing primary page. All content reads and writes MUST enforce brand ownership; unauthorized access MUST return not-found without leaking body text. UI copy MUST support zh-CN and en without changing frozen business fields.
+The system SHALL group existing content, updates, and gaps by question cluster, favoring existing primary pages. Content reads and writes MUST check the brand and requested permission. Resource requests without access MUST return not-found without exposing body text. UI copy MUST support zh-CN and en and preserve frozen business fields.
 
-#### Scenario: Non-owner cannot read drafts
+#### Scenario: User without brand read access cannot read drafts
 
-- **WHEN** a non-owner requests Brief, batch, or ContentVersion by id
+- **WHEN** a user without brand read access requests a Brief, batch, or ContentVersion by id
 - **THEN** the system returns not-found and does not reveal titles or bodies

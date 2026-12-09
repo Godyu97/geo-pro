@@ -1,7 +1,7 @@
 # publication-verify Specification
 
 ## Purpose
-让负责人回填自行发布的 URL，并区分草稿/受限页与真实公开或人工核验通过，记录可复查的生效时间。
+让有相应权限的内容成员回填自行发布的 URL，区分草稿、访问受限、公开核验及人工核验，保留首次生效点、证据等级和以后每次核验的历史。
 
 ## Requirements
 
@@ -11,7 +11,7 @@ Backfilling a draft-box or login-wall page MUST record `draft_only` or `access_l
 
 #### Scenario: Draft URL backfill
 
-- **WHEN** the owner submits a publication with a draft_box fixture page
+- **WHEN** an authorized user submits a publication whose page is verified to be a draft
 - **THEN** the publication status is `draft_only`, `effective_at` remains null, and claimed publish time is stored separately
 
 ### Requirement: Public match sets first effective_at
@@ -20,7 +20,7 @@ A publicly reachable page whose body matches approved claims MUST become `verifi
 
 #### Scenario: Public page matches claims
 
-- **WHEN** a public fixture page contains every approved claim and the publication has no prior effective time
+- **WHEN** a publicly readable page contains every approved claim and the publication has no prior effective time
 - **THEN** the system records `verified_public`, sets `effective_at` to the check timestamp, and keeps `claimed_published_at` unchanged
 
 ### Requirement: Manual evidence yields verified_manual
@@ -34,12 +34,12 @@ Restricted pages with complete manual evidence (screenshot reference, page marke
 
 ### Requirement: 发布核验的受控只读抓取
 
-未提供 fixture 时，系统 SHALL 只抓取该发布记录已保存的 URL。抓取未开启、地址被阻断、超时或正文超限时 MUST 记录 pending_check，不得写入 effective_at，也不得把已核验通过的记录降级为未验证。HTTP 200 本身 MUST NOT 成为 verified_public。草稿、登录墙、撤下和主张不一致仍分别记为 draft_only、access_limited、removed 和 mismatch。
+实际公开核验 SHALL 只抓取该发布记录已保存的 URL。抓取未开启、地址被阻断、超时或正文超限时 MUST 记录 pending_check，不得写入 effective_at，也不得把已核验通过的记录降级为未验证。HTTP 200 本身 MUST NOT 成为 verified_public。草稿、登录墙、撤下和主张不一致仍分别记为 draft_only、access_limited、removed 和 mismatch。
 
 #### Scenario: 关闭时不访问网络
 
 - **GIVEN** 发布记录没有有效生效时间，且公开抓取未开启
-- **WHEN** 负责人发起不含 fixture 的核验
+- **WHEN** 获准用户发起公开核验
 - **THEN** 结果为 pending_check，effective_at 仍为空，且不发出网络请求
 
 #### Scenario: 公开匹配只写入一次生效时间

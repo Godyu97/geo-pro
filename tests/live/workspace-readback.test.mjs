@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { lookup } from "node:dns/promises";
+import { readFile } from "node:fs/promises";
+import { networkInterfaces } from "node:os";
+import { test } from "node:test";
+import nextEnv from "@next/env";
+
+async function loadDevelopmentHandoff() {
+  let handoff;
+  try {
+    handoff = JSON.parse(await readFile("tmp/dev/accounts.json", "utf8"));
+  } catch {
+    throw new Error("A valid private development handoff is required at tmp/dev/accounts.json.");
+  }
+
+  nextEnv.loadEnvConfig(process.cwd(), true);
+  const base = URL.parse(handoff.environment?.baseUrl ?? "");
+  const auth = URL.parse(process.env.BETTER_AUTH_URL ?? "");
+  assert.ok(base && auth && base.origin === auth.origin && ["http:", "https:"].includes(base.protocol)
+    && base.pathname === "/" && !base.username && !base.password && !base.hash && !base.search,
+  "The handoff must target the configured development application origin.");
+
+  const addresses = await lookup(base.hostname.replace(/^\[|\]$/g, ""), { all: true }).catch(() => []);
+  const localAddresses = new Set(Object.values(networkInterfaces()).flat().map(({ address }) => address));
+  assert.ok(addresses.length && addresses.every(({ address }) => localAddresses.has(address)),
+    "The configured development application must run on this host.");
+
+  assert.ok(process.env.GEO_BRANDS_FIXTURE !== "1" && process.env.GEO_FUNCTIONAL_MOCK !== "1",
+    "Start the development application without fixture or functional-mock modes.");
+  const brand = handoff.brands?.primary;
+  assert.ok(typeof brand?.id === "string" && brand.id && typeof brand.name === "string",
+    "The handoff must identify a persistent primary brand.");
+  return { base, brand, accounts: handoff.accounts };
+}
+
+async function request(base, path, { cookie, method = "GET", body, query } = {}) {
+  const target = new URL(path, base);
+  assert.ok(target.origin === base.origin, "The verification request must stay on the development origin.");
+  if (query) target.search = new URLSearchParams(query).toString();
+  const headers = new Headers({ Accept: "application/json", Origin: base.origin });
+  if (cookie) headers.set("Cookie", cookie);
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+
+  try {
+    return await fetch(target, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    throw new Error(`Could not reach the development application at ${path}.`);
+  }
+}
+
+async function readJson(response, status, label) {
+  assert.equal(response.status, status, label);
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(`${label}: expected a JSON response.`);
+  }
+}
+
+async function signIn(t, base, account, role) {
+  assert.ok(account?.id && account.email && account.password, `Missing persistent ${role} account.`);
+  const response = await request(base, "/api/auth/sign-in/email", {
+    method: "POST",
+    body: { email: account.email, password: account.password },
+  });
+  const signedIn = await readJson(response, 200, `${role} sign-in`);
+  const cookie = response.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
+  assert.ok(cookie, `${role} sign-in must return a session cookie.`);
+  t.after(async () => {
+    const reply = await request(base, "/api/auth/sign-out", { method: "POST", cookie, body: {} });
+    assert.equal(reply.status, 200, `${role} sign-out`);
+  });
+  assert.ok(signedIn?.user?.id === account.id, `${role} identity must match the private handoff.`);
+  return cookie;
+}
+
+test("persistent development workspace", async (t) => {
+  const { base, brand, accounts } = await loadDevelopmentHandoff();
+  const health = await readJson(await request(base, "/api/health"), 200, "application health");
+  assert.equal(health.status, "ok");
+  const query = { brandId: brand.id };
+  const ownerCookie = await signIn(t, base, accounts?.owner, "owner");
+
+  await t.test("owner session and saved brand", async () => {
+    const session = await readJson(await request(base, "/api/auth/get-session", { cookie: ownerCookie }), 200, "session lookup");
+    assert.ok(session?.user?.id === accounts.owner.id, "The active session must belong to the persisted owner.");
+    const record = await readJson(await request(base, "/api/brands", {
+      cookie: ownerCookie,
+      query: { id: brand.id },
+    }), 200, "saved brand lookup");
+    assert.ok(record.id === brand.id, "The brand read must return the requested persistent brand.");
+  });
+
+  await t.test("sampling protocols and evidence use the selected brand", async () => {
+    const protocols = await readJson(await request(base, "/api/monitoring/protocols", {
+      cookie: ownerCookie, query,
+    }), 200, "sampling protocols");
+    assert.ok(protocols.brands?.some((entry) => entry.id === brand.id && entry.canWrite), "The owner must have write access to the selected sampling scope.");
+    const result = await readJson(await request(base, "/api/monitoring/answers", {
+      cookie: ownerCookie, query,
+    }), 200, "saved answers");
+    assert.ok(result.scope?.brandId === brand.id, "The response must retain the selected evidence scope.");
+    assert.ok(Array.isArray(result.answers), "Expected the persisted answer list.");
+    t.diagnostic(`Saved answers returned: ${result.answers.length}`);
+  });
+
+  for (const [name, path, collection] of [
+    ["optimization tasks", "/api/optimization/tasks", "tasks"],
+    ["content briefs", "/api/content", "briefs"],
+    ["retest snapshots", "/api/reports", "snapshots"],
+    ["formal observations", "/api/reports/observations", "observations"],
+  ]) {
+    await t.test(name, async (check) => {
+      const result = await readJson(await request(base, path, { cookie: ownerCookie, query }), 200, name);
+      assert.ok(Array.isArray(result[collection]), `Expected the ${collection} collection.`);
+      check.diagnostic(`Records returned by the selected scope: ${result[collection].length}`);
+    });
+  }
+
+  await t.test("persisted read-only grant can read but cannot export", async (check) => {
+    const cookie = await signIn(check, base, accounts?.readonly, "read-only");
+    const grant = await readJson(await request(base, "/api/settings/team/grants", { cookie, query }), 200, "read-only grant");
+    assert.ok(grant.visible && grant.brandId === brand.id, "The existing read-only grant must see the selected brand.");
+    const content = await readJson(await request(base, "/api/content", { cookie, query }), 200, "read-only content");
+    assert.equal(content.readOnly, true);
+    const exported = await readJson(await request(base, "/api/settings/team/grants", {
+      cookie, query: { export: brand.id },
+    }), 403, "read-only export");
+    assert.ok(exported.allowed === false && exported.rows?.length === 0, "Export refusal must contain no data rows.");
+  });
+
+  await t.test("persisted outsider cannot read the selected brand", async (check) => {
+    const cookie = await signIn(check, base, accounts?.outsider, "outsider");
+    const result = await readJson(await request(base, "/api/content", { cookie, query }), 404, "outsider content request");
+    assert.equal(result.error?.code, "NOT_FOUND");
+    assert.ok(!("briefs" in result), "Outsider responses must not include brief rows.");
+  });
+});

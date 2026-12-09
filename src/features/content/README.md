@@ -1,38 +1,26 @@
-# content
+# 内容交付功能与实现
 
-内容草稿域（Issue #27 / S-M0-09）：确认 Brief → 小批次隔离模板填充 → 始终 `draft` 的 ContentVersion。
+[模块约定](AGENTS.md) · [代码索引](../../../docs/architecture/code-index.md) · [内容、审批和发布规格](../../../docs/specs/M0.md#s-m0-09)
 
-## 接线
+## 用户路径
 
-- 事实：生成与 Resume 经 `withEligibleFacts(..., stage=review)`，写入 `brand_fact_use`；不可用事实使 unit=`blocked`、Brief=`invalidated`。
-- 额度：若存在有效 `generation` grant，则 `reserve → start → reconcile → settle`；否则 `cost_ledger_json.mode=unknown_pending`，不调用付费模型。
-- 生成：确定性模板填充（`fact_faq` / `scenario_solution` / `verifiable_comparison`），无真实 LLM / 无读取密钥。
+用户从内容列表打开计划、Brief 或批次。确认 Brief 后生成待审稿件，经批准可按资格出包和下载。发布后回填、核验实际 URL，或提交合格人工证据。报告从实际核验生效点接续。
 
-## 验收夹具
+## 实现链
 
-- `fixtures.failBriefIds`：强制 unit 失败，供重试 AC。
-- `fixtures.pauseAfter`：处理 N 个 unit 后暂停，供撤销事实后 Resume AC。
+| 功能 | 入口与关键实现 | 读取、写入和返回 |
+| --- | --- | --- |
+| 读取计划和版本 | `/dashboard/content`、`/api/content` → [api.ts](api.ts) → [commands.ts](commands.ts) | `listBriefs` 按授权品牌批量读取计划和最新 Brief 版本，呈现缺项 |
+| Brief 确认和批次 | [actions.ts](actions.ts) → `confirmBrief`、`generateBatch` | 先核对已批准事实和目标范围，再将每篇稿件写为待审版本 |
+| 批准及撤回 | `submitReview`、`approveContent`、`updateVariant` | 按职责核验实际作者和当前指纹，内容变更触发对应历史处理 |
+| 预检、出包和取件 | `exportPreflight`、`exportConfirm`、`readDeliveryPackage` | 逐项呈现资格，确认选中的合格版本并写私有对象，下载时重新核权 |
+| 发布与核验历史 | `submitPublication`、`verifyPublication`、`submitManualEvidence` | 保存回填和核验记录，区分申报时间、首次生效点与人工证据等级 |
+| 发布引用回查 | [publication-citations.ts](publication-citations.ts) | 以已核验 URL 和版本窗口读取真实回答的原生引用，按授权进入证据详情 |
 
-## 审核与导出（Issue #28 / S-M0-10）
+### 排查顺序
 
-- 状态机：`draft → in_review → approved | rejected`；标题/正文/图片/渠道/标识任一变更（`update-variant`）使 `approved` 变为 `invalidated`，旧 Approval 与交付包保留可读，旧包标 `do_not_reuse`。
-- 批准指纹：`computeApprovalFingerprint`（标题+正文+claims+图片+渠道+标识 profile+事实版本）；Approve 时在 `withEligibleFacts(stage=review)` 内复核事实并快照。
-- 交付包：`formal`（需批准指纹匹配、标识已核实、事实可用，经 `withEligibleFacts(stage=delivery)`）或 `review`（标识未核实，标记 `非发布用`）。内部资产与未审核图片永不入包；HTML 经白名单净化。
-- 批量导出：`export-preflight`（逐项列阻塞项，`operationId` 幂等）→ `export-confirm`（显式 `chosenVersionIds` ⊆ 预检合格项，成功包数 = 子集大小）。导出成功不等于发布。
-- 入口：`/dashboard/content/versions/[versionId]`、`POST /api/content`、`GET /api/content/versions/:id`、`GET /api/content/packages/:id[?file=]`。
+- 生成阻塞从实际 Brief 版本、缺项、可用事实和单元读取原因。预检失败时核对当前批准及资产。
+- 导出成功后仍须以发布及核验记录判断公开状态。旧版与替代版核对各自生效点。
+- 内容列表可见但文件无法取得时，核对下载权限、对象状态、品牌状态和预检或指纹差异。
 
-## 审核与导出（Issue #28 / S-M0-10）
-
-- 状态机：`draft → in_review → approved | rejected`；标题/正文/图片/渠道/标识任一变更（`update-variant`）使 `approved` 变为 `invalidated`，旧 Approval 与交付包保留可读，旧包标 `do_not_reuse`。
-- 批准指纹：`computeApprovalFingerprint`（标题+正文+claims+图片+渠道+标识 profile+事实版本）；Approve 时在 `withEligibleFacts(stage=review)` 内复核事实并快照。
-- 交付包：`formal`（需批准指纹匹配、标识已核实、事实可用，经 `withEligibleFacts(stage=delivery)`）或 `review`（标识未核实，标记 `非发布用`）。内部资产与未审核图片永不入包；HTML 经白名单净化。
-- 批量导出：`export-preflight`（逐项列阻塞项，`operationId` 幂等）→ `export-confirm`（显式 `chosenVersionIds` ⊆ 预检合格项，成功包数 = 子集大小）。导出成功不等于发布。
-- 入口：`/dashboard/content/versions/[versionId]`、`POST /api/content`、`GET /api/content/versions/:id`、`GET /api/content/packages/:id[?file=]`。
-
-## 发布回填与核验（Issue #29 / S-M0-11）
-
-- 回填：`submit-publication` 绑定当前批准指纹、URL、账号、申报时间与渠道声明；`operationId` 幂等。
-- 隔离公开核验：`fixturePage.accessClass` 区分 draft_box / login_wall / public / removed；HTTP 成功不足；claims 全匹配 → `verified_public`。
-- 人工证据：完整截图引用/页面标识/时间/正文摘录 → `verified_manual`（证据等级 manual）。
-- `effective_at` 仅首次核验通过写入；重核验追加历史不回写；mismatch 生成 `repair_mismatch` 待办。
-- 入口：稿件详情回填表单、`/dashboard/content/publications/[id]`、`GET /api/content/publications/:id`。
+`pnpm test:live` 回读真实 Brief、只读限制和组外拒绝。核验、生成、出包在已有记录与实际授权下补验。

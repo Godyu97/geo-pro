@@ -4,35 +4,29 @@
 
 本目录可独立复制到一个新项目。二期优先交付各模块首版并走通普通用户从建档到报告的真实闭环。产品合同保留对技术栈、组件库、任务系统、模型供应商与部署平台的选择空间。
 
-## 当前仓库的需求与工程接入
+## 需求与工程入口
 
 二期从[模块首版与执行队列](tasks/phase-2.md)开始。先让每个模块在现有开发环境完成一个真实用户任务，再按反馈深化。
 
-当前产品基线共 26 项功能需求（M0 12 项、M1 8 项、M2 6 项）。[需求追溯矩阵](06-需求追溯矩阵.md) 与 [产品映射](product-map.json) 连接规格、任务、依赖和验收。[交付进度](tasks/delivery-progress.md) 对照当前代码和任务勾选，记录 M0 软件路径及 M1/M2 已交付切片；三个阶段的真实门禁仍待验收。
+当前产品基线共 26 项功能需求（M0 12 项、M1 8 项、M2 6 项）。从 [产品映射](product-map.json) 或 [需求追溯矩阵](06-需求追溯矩阵.md) 定位相关规格、任务、依赖和验收 ID。实际覆盖见 [交付进度](tasks/delivery-progress.md)。
 
-[工程架构总览](architecture/overview.md) 记录现状与实施边界。[数据访问与缓存工程约束](architecture/data-access.md) 记录 SQLite3 / PostgreSQL DAO、Redis / memory 缓存、批量 SQL 和精简表结构与索引要求。显式配置及启动方法见 [开发服务](architecture/overview.md#development-services)。
+工程入口和数据流见 [代码地图](architecture/code-map.md)，调用链与模块实现说明见 [代码索引](architecture/code-index.md)，联调方式见 [开发环境实测](tasks/brand-monitoring-next.md#dev-live-data)。文件产品合同见 [对象存储 PRD](oss/01-对象存储需求-PRD.md) 与 [对象存储 SPEC](oss/02-对象存储功能规格-SPEC.md)。
 
-SQLite3/PostgreSQL 已覆盖账号、维护授权、品牌、监测证据、内容、报告等业务数据。证据概览和支持定位已接入 Redis 与显式选择的 memory 缓存。 [数据库部署说明](architecture/database-deployment.md)
-
-用户业务文件已通过服务端 S3 客户端接入。SeaweedFS 与阿里云 OSS 共用配置契约，覆盖资料原件、内部附件、授权图片、交付包、报告、本人导出和核验截图。 [对象存储 PRD](oss/01-对象存储需求-PRD.md) · [对象存储 SPEC](oss/02-对象存储功能规格-SPEC.md)
-
-[品牌管理与 AI 品牌监测](tasks/brand-monitoring-next.md) 记录下一阶段的用户路径、开发库真实联调方式和 GitHub Issue 依赖。
-
-首期界面支持 `zh-CN` / `en`，默认 `zh-CN`；[公共多语言合同 ui-i18n-v1](04-产品功能规格-SPEC.md#interface-locales) 是 M0 起所有界面任务的共同输入，[Web 多语言规范](architecture/i18n.md) 与 [双语言兼容矩阵](08-验收场景与样例.md#i18n-checks) 定义设计和验收。它独立于采样语言、币种与统计时区，不增加 26 项功能的计数；现有官网、账号与工作台壳层已接入，后续业务页面随各任务交付。
+界面任务从 [公共多语言合同 ui-i18n-v1](04-产品功能规格-SPEC.md#interface-locales) 与 [双语言兼容矩阵](08-验收场景与样例.md#i18n-checks) 取得要求和验收口径。多语言是公共合同，26 项功能需求的计数保持按产品映射。
 
 全站 UI 采用公共视觉合同 `ui-visual-v1`，覆盖现有和未来页面。新增或改版界面时，先读取参考图和组件复用约定，交付时按视觉验收清单走查。 [全站 UI 设计规范](ui-design/README.md) · [公共视觉合同](04-产品功能规格-SPEC.md#interface-visual-style) · [验收清单](08-验收场景与样例.md#ui-visual-checks)
 
 产品内 AI 的权限以 PRD/SPEC 为准，不能自行批准事实、内容或外部动作；执行开发任务的 Coding Agent 从根目录 `AGENTS.md` 按任务加载治理、工作流与项目事实，两种角色分别遵守各自边界。
 
-## 阅读与执行顺序
+## 按任务读取产品合同
 
-1. [产品 Intent](00-PRODUCT-INTENT.md)：服务谁、解决什么问题、成功如何判断。
-2. [新旧功能评审](01-项目立项与方案审查总览.md)：两份原型及旧设计的保留、改造、后置与删除。
-3. [PRD](02-产品需求文档-PRD.md)：用户旅程、页面、角色、全部分级需求与范围默认值。
-4. [大陆 GEO 调研与决策](03-中国大陆GEO可行性调研报告.md)：证据强度、外部依据、差异化方向与待验证假设。
-5. [公共功能 SPEC](04-产品功能规格-SPEC.md) 和 [指标与证据合同](07-指标与证据合同.md)：所有级别必须遵守的业务语义。
-6. 按级别阅读 [M0 SPEC](specs/M0.md)、[M1 SPEC](specs/M1.md)、[M2 SPEC](specs/M2.md)，再执行相应 [M0 TASKS](tasks/M0.md)、[M1 TASKS](tasks/M1.md)、[M2 TASKS](tasks/M2.md)。
-7. [验收计划](05-里程碑与验收计划.md)、[需求追溯矩阵](06-需求追溯矩阵.md)、[验收场景与样例](08-验收场景与样例.md) 用于交付检查。
+| 问题 | 权威入口 |
+| --- | --- |
+| 用户、目标和产品范围 | [Intent](00-PRODUCT-INTENT.md)、[PRD](02-产品需求文档-PRD.md) |
+| 公共行为、指标或证据资格 | [公共 SPEC](04-产品功能规格-SPEC.md)、[指标与证据合同](07-指标与证据合同.md) 的相关章节 |
+| 具体需求及验收 | 按目标 ID 读取 [M0](specs/M0.md)、[M1](specs/M1.md) 或 [M2](specs/M2.md) 规格，对应 [M0](tasks/M0.md)、[M1](tasks/M1.md)、[M2](tasks/M2.md) 任务 |
+| 实测范围与里程碑 | [验收场景与样例](08-验收场景与样例.md)、[验收计划](05-里程碑与验收计划.md) |
+| 追溯选型和产品取舍 | [新旧功能评审](01-项目立项与方案审查总览.md)、[大陆 GEO 调研](03-中国大陆GEO可行性调研报告.md) |
 
 ## 优先级及完成定义
 
@@ -44,24 +38,13 @@ SQLite3/PostgreSQL 已覆盖账号、维护授权、品牌、监测证据、内�
 
 `M0/M1/M2` 是产品交付级别，不是原型旧任务的工程阶段编号。旧 P0/P1/P2、M0–M4、A00–A10、PF01–PF07 和 8/10 周排期均不再作为执行规则。
 
-## 给 coding agent 的启动指令
-
-```text
-读取 docs/README.md、00-PRODUCT-INTENT.md、02 PRD、04 SPEC、07 指标合同。
-先读 docs/tasks/phase-2.md，按当前 Issue 和直接依赖补齐目标模块的首版用户路径。
-再读取该任务指向的规格及验收，不从历史原型恢复已删除的需求。
-新增或修改界面时读取 docs/ui-design/README.md 及全站视觉验收清单。
-技术实现由新项目自行决定；先记录最小必要的实现决定，再开发。
-交付用户可观察行为、边界处理、实际验证结果和未验证外部能力。
-由 Agent 在当前开发环境使用实际账号和服务走完用户操作并回读，这次记录即为该功能的业务验收。
-不要将“修改已完成”“公开核验通过”“复测完成”“观察改善”合并为一个成功状态。
-```
-
 ## 文件权威性
 
 Intent 决定方向；PRD 决定范围；SPEC/指标合同决定精确行为；任务引用这些合同；验收不得私自改变口径。如发现互相矛盾，记录具体 ID 并修正文档，不能选择最容易实现的一种解释。`product-map.json` 是全部需求、规格、任务、依赖和验收的机器可读索引，与 Markdown 一起维护。
 
-当前产品正文及 `specs/`、`tasks/M0.md` 至 `tasks/M2.md`、`fixtures/`、`product-map.json` 属于产品执行基线；`CODEX_INIT.md`、`architecture/` 与 `tasks/phase-0.md` 分别承接仓库初始化范围、工程约束/现状及历史验收，不扩展业务授权。`archive/` 为原文快照，不参与开发。三个保留旧文件名的入口仅用于旧链接兼容。根目录旧 HTML 门户及原型不是本版需求源。
+当前产品正文及 `specs/`、`tasks/M0.md` 至 `tasks/M2.md`、`fixtures/`、`product-map.json` 是产品执行基线。`architecture/` 与 `references/` 指向工程事实与约束。当前仓库的任务执行从根 `AGENTS.md` 开始。明确采用 OpenSpec 的任务使用根 `openspec/` 对应的活动变更与主规格，并引用本产品包中的需求 ID。
+
+[初始化任务书索引](CODEX_INIT.md)、[Phase 0 验收](tasks/phase-0.md) 与 `archive/` 用于历史追溯。原型、旧门户、旧排期及兼容入口保留其历史用途。
 
 正式通道、内容公开核验与效果结论均由对应阶段的实测证据确认。受控证据与凭据保存在授权环境。
 
