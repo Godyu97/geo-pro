@@ -16,6 +16,7 @@ import { createTranslator } from "@/lib/i18n/translate";
 import { createOperationId } from "@/lib/operation-id";
 import { factCategory, pasteLimit, type FactCommand, type FactFields, type FactPaste } from "./contracts";
 import { cursorValue } from "./params";
+import { FactList } from "./fact-list";
 import { emptyFields, factGaps, factStatus, previewPaste, reviewDue } from "./rules";
 import type { FactWorkspace } from "./service";
 
@@ -601,8 +602,18 @@ export function FactWorkspaceView({ brandId, locale, data, messages }: { brandId
           <section aria-labelledby="fact-list-heading">
             <Card className="min-w-0 py-0 shadow-none">
               <CardContent className="space-y-4 p-4 sm:p-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 id="fact-list-heading" className="text-base font-semibold">{t("facts")}</h2>
+                <FactList
+                  brandId={brandId}
+                  versions={data.versions}
+                  canWrite={!data.readOnly}
+                  activeId={seed ? undefined : data.fact?.id}
+                  pending={pending}
+                  locale={locale}
+                  messages={messages}
+                  t={t}
+                  link={link}
+                  clearSeed={() => setSeed(null)}
+                >
                   {(data.fact || seed) && !data.readOnly && (
                     <Link
                       className="text-sm underline underline-offset-4 outline-none focus-visible:rounded-sm"
@@ -613,34 +624,7 @@ export function FactWorkspaceView({ brandId, locale, data, messages }: { brandId
                       {t("newFact")}
                     </Link>
                   )}
-                </div>
-                {!data.versions.items.length && (
-                  <p className="rounded-xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground">
-                    {t("emptyFacts")}
-                  </p>
-                )}
-                <ul className="space-y-2">
-                  {data.versions.items.map((item) => (
-                    <li key={item.id}>
-                      <Link
-                        className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border bg-background px-3 py-2 text-sm outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=page]:border-primary aria-[current=page]:bg-accent/40"
-                        aria-current={item.id === data.fact?.id && !seed ? "page" : undefined}
-                        href={link({ fact: item.id, impactAfter: null })}
-                        prefetch={false}
-                        onClick={() => setSeed(null)}
-                      >
-                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{item.title || t("untitled")}</span>
-                        <span className="shrink-0">{t("version", { version: formatNumber(locale, item.version) })}</span>
-                        <Badge variant="secondary" className="shrink-0">{t(item.status)}</Badge>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-                {data.versions.next && (
-                  <Link className="block text-sm underline underline-offset-4" href={link({ after: cursorValue(data.versions.next) })} prefetch={false}>
-                    {t("earlierFacts")}
-                  </Link>
-                )}
+                </FactList>
               </CardContent>
             </Card>
           </section>

@@ -20,6 +20,7 @@ export async function openApprovalScope(
   actorId: string,
   brandId: string,
   kind: ApprovalKind,
+  now?: string,
 ): Promise<ApprovalScope | { error: "NOT_FOUND" }> {
   const dao = new ApprovalPolicyDao(db);
   const brand = await dao.brandGate(brandId);
@@ -27,7 +28,7 @@ export async function openApprovalScope(
   const [policy, actorRow, writeScope] = await Promise.all([
     dao.policy(brandId),
     new TeamAccessDao(db).brandActor(actorId, brandId),
-    authorizeBrandActor(db, actorId, brandId, "write"),
+    authorizeBrandActor(db, actorId, brandId, "write", now),
   ]);
   const dual = policy?.dualControl === 1;
   if (writeScope?.role === "owner") {

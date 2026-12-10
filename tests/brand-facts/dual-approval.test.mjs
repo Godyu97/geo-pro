@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { saveApprovalPolicy } from "../../src/features/approval-policy/commands.ts";
-import { executeFactCommand, readFactWorkspace } from "../../src/features/brand-facts/service.ts";
+import { executeFactBatchApproval, executeFactCommand, readFactWorkspace } from "../../src/features/brand-facts/service.ts";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { grantBrandMember } from "../../src/features/team-access/commands.ts";
@@ -116,6 +116,13 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal((await factRow(db, brand, pendingId)).state, "pending_confirmation");
       assert.equal((await factRow(db, brand, pendingId)).content, pendingBefore.content);
       assert.equal((await run(db, reviewer, brand, approve)).error, "duty");
+      const batch = {
+        action: "batchApprove", confirmed: true, operationId: randomUUID(),
+        items: [{ id: pendingId, revision: 2 }],
+      };
+      const batchAs = (ownerId, input = batch) => executeFactBatchApproval(db, { brandId: brand, ownerId }, input, factClock);
+      assert.deepEqual(await batchAs(owner), { items: [{ id: pendingId, status: "skipped", reason: "separation" }] });
+      assert.deepEqual(await batchAs(reviewer), { items: [{ id: pendingId, status: "skipped", reason: "duty" }] });
       assert.equal((await factRow(db, brand, pendingId)).content, pendingBefore.content);
       assert.deepEqual(await run(db, stranger, brand, approve), { error: "notFound" });
       assert.deepEqual(await run(db, factUser, brand, approve), { id: pendingId });
@@ -131,7 +138,7 @@ for (const kind of ["sqlite", "postgresql"]) {
 
       const attempts = await queryWithParameters(db, `SELECT reason FROM approval_attempt
         WHERE brand_id = ? AND version_id = ? ORDER BY created_at, id`, [brand, pendingId]);
-      assert.deepEqual(attempts.map((row) => row.reason).sort(), ["duty", "separation"]);
+      assert.deepEqual(attempts.map((row) => row.reason).sort(), ["duty", "duty", "separation", "separation"]);
 
       await saveApprovalPolicy(db, owner, {
         brandId: brand,
@@ -143,10 +150,19 @@ for (const kind of ["sqlite", "postgresql"]) {
         action: "create", id: laterId, previousId: null, fields: { ...usableFact, claim: "关闭双人后的事实" },
       }), { id: laterId });
       assert.deepEqual(await run(db, owner, brand, { action: "submit", id: laterId, revision: 1 }), { id: laterId });
-      assert.deepEqual(await run(db, owner, brand, {
-        action: "approve", id: laterId, revision: 2, confirmed: true, conflictId: null, revokeConflict: false,
-      }), { id: laterId });
-      assert.equal((await factRow(db, brand, laterId)).confirmedBy, owner);
+      const mixed = {
+        ...batch, operationId: randomUUID(),
+        items: [{ id: laterId, revision: 2 }, { id: historicalId, revision: 3 }],
+      };
+      const expected = { items: [
+        { id: laterId, status: "approved" },
+        { id: historicalId, status: "skipped", reason: "conflict" },
+      ] };
+      assert.deepEqual(await Promise.all([batchAs(factUser, mixed), batchAs(factUser, mixed)]), [expected, expected]);
+      assert.deepEqual(await batchAs(factUser, { ...mixed, items: mixed.items.slice(0, 1) }), { error: "conflict" });
+      assert.equal((await factRow(db, brand, laterId)).state, "approved");
+      assert.equal((await factRow(db, brand, laterId)).confirmedBy, factUser);
+      assert.ok(await new BrandDao(db).owned(owner, brand));
       assert.deepEqual(await factRow(db, brand, historicalId), historical);
     } finally {
       await fixture.cleanup();

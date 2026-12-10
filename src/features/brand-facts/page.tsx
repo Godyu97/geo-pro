@@ -113,6 +113,9 @@ export async function BrandFactsPage({ params, searchParams }: {
   }
 
   const retryParams = new URLSearchParams();
+  if (query.data.status) retryParams.set("status", query.data.status);
+  if (query.data.category) retryParams.set("category", query.data.category);
+  if (query.data.keyword) retryParams.set("keyword", query.data.keyword);
   if (query.data.fact) retryParams.set("fact", query.data.fact);
   if (query.data.paste) retryParams.set("paste", query.data.paste);
   if (query.data.after) retryParams.set("after", cursorValue(query.data.after));
@@ -158,7 +161,7 @@ export async function BrandFactsPage({ params, searchParams }: {
         <a href="#fact-list-heading">{messages.browseFacts}</a>
       </Button>
     </>
-  ) : result.versions.items.length > 0 ? (
+  ) : Object.values(result.versions.counts).some((count) => count > 0) ? (
     <>
       <Button asChild className={actionClass}>
         <a href="#fact-list-heading">{messages.browseFacts}</a>

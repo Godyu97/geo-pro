@@ -6,7 +6,7 @@ import { isAllowedApiOrigin } from "@/lib/http/web-cors";
 import { readBoundedJson } from "@/lib/http/read-bounded-json";
 import { brandIdSchema } from "@/features/brands/contracts";
 import { brandMaterialAccess } from "@/features/brands/intake";
-import { executeFactCommand, factUnavailable, readFactWorkspace } from "./service";
+import { executeFactBatchApproval, executeFactCommand, factUnavailable, readFactWorkspace } from "./service";
 import { workspaceParams } from "./params";
 
 type Context = { params: Promise<{ id: string }> };
@@ -45,6 +45,7 @@ const errors = {
   invalidInput: 400,
   notFound: 404,
   conflict: 409,
+  replacementRequired: 409,
   evidenceRequired: 422,
   readOnly: 409,
   separation: 409,
@@ -55,7 +56,11 @@ export async function POST(request: Request, context: Context) {
   const scope = await access(request, context);
   if (scope instanceof Response) return scope;
   try {
-    const result = await executeFactCommand(getConnection(), scope, await readBoundedJson(request, 128 * 1024));
+    const input = await readBoundedJson(request, 128 * 1024);
+    const batch = input && typeof input === "object" && "action" in input && input.action === "batchApprove";
+    const result = batch
+      ? await executeFactBatchApproval(getConnection(), scope, input)
+      : await executeFactCommand(getConnection(), scope, input);
     return "error" in result ? json(result, errors[result.error]) : json(result);
   } catch {
     return json(factUnavailable(), 503);

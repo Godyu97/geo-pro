@@ -221,6 +221,16 @@ test("brand facts keeps visual consistency, double-submit guard, isolation, and 
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto(factsHref);
     const zh = copy["zh-CN"];
+    const factList = page.getByRole("region", { name: "事实版本", exact: true });
+    const keyword = factList.getByRole("searchbox", { name: "关键词" });
+    for (const value of ["规格", "校准"]) {
+      await keyword.fill(value);
+      await activateFromKeyboard(page, factList.getByRole("button", { name: "应用筛选", exact: true }));
+      await expect(page).toHaveURL((url) => url.searchParams.get("keyword") === value);
+      await expect(factList.getByRole("button", { name: "重置筛选", exact: true })).toHaveCount(1);
+    }
+    await activateFromKeyboard(page, factList.getByRole("button", { name: "重置筛选", exact: true }));
+    await expect(keyword).toHaveValue("");
     await page.getByLabel(zh.originalLabel, { exact: true }).fill(originalMaterial);
     await activateFromKeyboard(page, page.getByRole("button", { name: zh.preview, exact: true }));
     await expect(page.getByText(longClaim, { exact: true })).toBeVisible();
@@ -235,6 +245,25 @@ test("brand facts keeps visual consistency, double-submit guard, isolation, and 
     await activateFromKeyboard(page, page.getByRole("button", { name: zh.submit, exact: true }));
     await expect(page.getByRole("heading", { name: zh.evidenceToComplete, exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: zh.approve, exact: true })).toBeDisabled();
+
+    const selected = page.getByRole("checkbox", { name: new RegExp(shortTitle) });
+    await selected.focus();
+    await page.keyboard.press("Space");
+    await expect(selected).toBeChecked();
+    const previewBatch = page.getByRole("button", { name: "预览所选事实（1 条）", exact: true });
+    await activateFromKeyboard(page, previewBatch);
+    const batchDialog = page.getByRole("dialog", { name: "批量批准所选事实（1 条）" });
+    await expect(batchDialog.getByText(longClaim, { exact: true })).toBeVisible();
+    await expectNoOverflow(page);
+    await page.keyboard.press("Escape");
+    await expect(batchDialog).toHaveCount(0);
+    await expect(previewBatch).toBeFocused();
+    await activateFromKeyboard(page, previewBatch);
+    await activateFromKeyboard(page, batchDialog.getByRole("button", { name: "确认批准", exact: true }));
+    const batchResult = page.getByText("已批准 0 条 · 已跳过 1 条", { exact: true });
+    await expect(batchResult).toBeVisible();
+    await expect(batchResult).toBeFocused();
+    await expect(page.getByText("请先补齐证据，再确认此版本。", { exact: true })).toBeVisible();
 
     // Header primary action adapts to pending confirmation fact
     await page.goto(page.url());

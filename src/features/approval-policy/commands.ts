@@ -393,7 +393,7 @@ async function decideFact(
   const decision = approveSeparated({
     dualControl: policy?.dualControl === 1,
     kind: "fact",
-    authorId: fact.originalFragment?.authorId ?? ownerId,
+    authorId: fact.authorId ?? fact.originalFragment?.authorId ?? ownerId,
     actorId,
     actorFactApprover,
     actorContentApprover,

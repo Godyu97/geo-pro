@@ -1,16 +1,19 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { ApprovalPolicyDao } from "../approval-policy/dao.ts";
 import { delegatedOwnerId, openApprovalScope, rejectIfSeparated } from "../approval-policy/enforce.ts";
 import { activeSourceFragmentIds, readActiveSourceFragment } from "../asset-reuse/dao.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import {
-  factCommand, factIdsSchema, factScope, factStage,
-  type FactCommand, type FactCursor, type FactFields, type FactScope, type FactVersion,
+  batchApproveFacts, factCommand, factIdsSchema, factScope, factStage,
+  type BatchApprovalResult, type FactCommand, type FactCursor,
+  type FactFields, type FactListFilters, type FactScope, type FactVersion,
 } from "./contracts.ts";
 import { FactDao, pageSize } from "./dao.ts";
 import { ContentDao } from "../content/dao.ts";
@@ -21,7 +24,7 @@ const clockNow = () => new Date();
 const fail = <T extends string>(error: T) => ({ error });
 const done = (id: string) => ({ id });
 
-type WorkspaceQuery = {
+type WorkspaceQuery = FactListFilters & {
   fact?: string; paste?: string;
   after?: FactCursor; pasteAfter?: FactCursor; impactAfter?: string;
 };
@@ -32,12 +35,14 @@ function page<T extends { id: string; createdAt: string }>(items: T[]) {
 }
 
 export async function readFactWorkspace(db: QueryConnection, scope: FactScope, query: WorkspaceQuery, clock = clockNow) {
+  const instant = clock().toISOString();
+  const today = instant.slice(0, 10);
   let effective = scope;
   let readOnlyMember = false;
   let canReadOriginal = true;
   let brand = await new BrandDao(db).ownedSummary(scope.ownerId, scope.brandId);
   if (!brand) {
-    const memberScope = await authorizeBrandViewer(db, scope.ownerId, scope.brandId, clock().toISOString());
+    const memberScope = await authorizeBrandViewer(db, scope.ownerId, scope.brandId, instant);
     if (memberScope) {
       effective = { ownerId: memberScope.ownerId, brandId: scope.brandId };
       readOnlyMember = memberScope.role === "read_only" || memberScope.isPlatformAdmin;
@@ -53,7 +58,7 @@ export async function readFactWorkspace(db: QueryConnection, scope: FactScope, q
   }
   const dao = new FactDao(db, effective);
   const [versions, pastes, fact, paste, impacts, successor] = await Promise.all([
-    dao.versions(query.after), dao.pastes(query.pasteAfter),
+    dao.workspaceVersions(today, query, query.after), dao.pastes(query.pasteAfter),
     query.fact ? dao.version(query.fact) : null,
     query.paste ? dao.paste(query.paste) : null,
     query.fact ? dao.impact(query.fact, query.impactAfter) : [],
@@ -73,12 +78,9 @@ export async function readFactWorkspace(db: QueryConnection, scope: FactScope, q
   const dependencies = conflict
     ? await new ContentDao(db).listFactDependencies(effective.ownerId, effective.brandId, conflict.id)
     : null;
-  const today = clock().toISOString().slice(0, 10);
   return {
     brandName: brand.name,
-    versions: page(versions.map((item) => ({
-      id: item.id, createdAt: item.createdAt, version: item.version, title: item.fields.title, status: factStatus(item, today),
-    }))),
+    versions: { ...page(versions.rows), counts: versions.counts, total: versions.total },
     readOnly: brand.status !== "active" || readOnlyMember,
     pastes: page(pastes), fact, paste, successor, originalFragment, latestId: latest?.id ?? null, today,
     conflict: conflict ? { id: conflict.id, version: conflict.version, claim: conflict.fields.claim } : null,
@@ -172,7 +174,7 @@ async function createVersion(dao: FactDao, command: Extract<FactCommand, { actio
   if (!await canLinkPaste(dao, fields)) return fail("notFound");
   await dao.insertVersion({
     id: command.id, factId, version, entityVersion, revision: 1,
-    fields, originalFragment, state: previous ? "pending_confirmation" : "draft", createdAt: now,
+    fields, authorId: actorId, originalFragment, state: previous ? "pending_confirmation" : "draft", createdAt: now,
     confirmedBy: null, confirmedAt: null, revokedAt: null,
   });
   return done(command.id);
@@ -185,7 +187,7 @@ function isCandidate(fact: FactVersion) {
 async function approveFact(
   dao: FactDao,
   current: FactVersion,
-  operation: Extract<FactCommand, { action: "approve" }>,
+  operation: Pick<Extract<FactCommand, { action: "approve" }>, "conflictId" | "revokeConflict"> | null,
   approverId: string,
   now: string,
   maintenance: { db: TransactionConnection; ownerId: string; brandId: string },
@@ -199,13 +201,92 @@ async function approveFact(
   if (gaps.length) return { error: "evidenceRequired" as const, gaps };
   const prior = await dao.priorApproval(current);
   const conflict = prior && prior.fields.claim !== current.fields.claim ? prior : null;
-  if ((conflict?.id ?? null) !== operation.conflictId || (operation.revokeConflict && !conflict)) return fail("conflict");
+  if (operation) {
+    if ((conflict?.id ?? null) !== operation.conflictId || (operation.revokeConflict && !conflict)) return fail("conflict");
+  } else if (conflict) {
+    return fail("replacementRequired");
+  }
   await dao.transition(current, "approved", now, approverId);
-  if (conflict && operation.revokeConflict) {
+  if (conflict && operation?.revokeConflict) {
     await dao.transition(conflict, "revoked", now);
     await openRevokedFactMaintenance(maintenance.db, maintenance.ownerId, maintenance.brandId, conflict.id, now);
   }
   return done(current.id);
+}
+
+export async function executeFactBatchApproval(db: DatabaseConnection, scope: FactScope, input: unknown, clock = clockNow) {
+  const parsed = batchApproveFacts.safeParse(input);
+  if (!parsed.success) return fail("invalidInput");
+  const operation = parsed.data;
+  const { brandId, ownerId: actorId } = scope;
+  return db.transaction(async (transaction) => {
+    const checkWrite = (now: string) => authorizeBrandActor(transaction, actorId, brandId, "write", now);
+    const denied = async (now: string) =>
+      await authorizeBrandViewer(transaction, actorId, brandId, now) ? fail("readOnly") : fail("notFound");
+    const initialTime = clock().toISOString();
+    const initial = await checkWrite(initialTime);
+    if (!initial) return denied(initialTime);
+    // Serialize with fact edits, lifecycle changes and approval policy writes.
+    if (!await new BrandDao(transaction).lockOwner(initial.ownerId)) return fail("notFound");
+    await new TeamAccessDao(transaction).lockBrandActor(actorId, brandId);
+    const now = clock().toISOString();
+    const access = await checkWrite(now);
+    if (!access) return denied(now);
+    if (access.ownerId !== initial.ownerId) return fail("notFound");
+
+    const { ownerId } = access;
+    const dao = new FactDao(transaction, { ownerId, brandId });
+    const key = `fact-batch:${actorId}:${operation.operationId}`;
+    const fingerprint = createHash("sha256").update(JSON.stringify([brandId, operation.items])).digest("hex");
+    const previous = await dao.batchReceipt(key);
+    if (previous) return previous.fingerprint === fingerprint ? previous.result : fail("conflict");
+
+    const policy = await new ApprovalPolicyDao(transaction).policy(brandId);
+    const approval = policy?.dualControl === 1 ? await openApprovalScope(transaction, actorId, brandId, "fact", now) : null;
+    const selected = await dao.versionsById(operation.items.map(({ id }) => id));
+    const byId = new Map(selected.map((fact) => [fact.id, fact]));
+    const items: BatchApprovalResult["items"] = [];
+    for (const { id, revision } of operation.items) {
+      const current = byId.get(id);
+      const skipped = (reason: Extract<BatchApprovalResult["items"][number], { status: "skipped" }>["reason"]) =>
+        items.push({ id, status: "skipped", reason });
+      if (!current) {
+        skipped("notFound");
+        continue;
+      }
+      if (current.revision !== revision || current.state !== "pending_confirmation") {
+        skipped("conflict");
+        continue;
+      }
+      if (approval) {
+        if ("error" in approval || approval.brandOwnerId !== ownerId) {
+          skipped("duty");
+          continue;
+        }
+        const authorId = current.authorId ?? current.originalFragment?.authorId;
+        if (!authorId) {
+          skipped("unknownFactAuthor");
+          continue;
+        }
+        const decision = await rejectIfSeparated(transaction, {
+          scope: approval, brandId, versionId: id, kind: "fact", authorId, actorId, now,
+        });
+        if (!decision.ok) {
+          skipped(decision.error === "SEPARATION" ? "separation" : "duty");
+          continue;
+        }
+      }
+      const result = await approveFact(dao, current, null, actorId, now, { db: transaction, ownerId, brandId });
+      if ("error" in result) {
+        items.push({ id, status: "skipped", reason: result.error, ...("gaps" in result && { gaps: result.gaps }) });
+      } else {
+        items.push({ id, status: "approved" });
+      }
+    }
+    const result = { items };
+    await dao.saveBatchReceipt(key, fingerprint, result, now);
+    return result;
+  });
 }
 
 function maintenanceFailure(code: ContentMaintenanceAbort["code"]) {
@@ -241,7 +322,7 @@ export async function executeFactCommand(db: DatabaseConnection, inputScope: unk
           brandId: scope.brandId,
           versionId: pending.id,
           kind: "fact",
-          authorId: pending.originalFragment?.authorId ?? approvalScope.brandOwnerId,
+          authorId: pending.authorId ?? pending.originalFragment?.authorId ?? approvalScope.brandOwnerId,
           actorId: scope.ownerId,
           now,
         });
@@ -283,8 +364,9 @@ export async function executeFactCommand(db: DatabaseConnection, inputScope: unk
         if (!isCandidate(current)) return fail("conflict");
         const fields = current.originalFragment ? withInternalSource(operation.fields) : operation.fields;
         if (!await canLinkPaste(dao, fields)) return fail("notFound");
-        if (current.originalFragment && JSON.stringify(current.fields) !== JSON.stringify(fields)) {
-          current.originalFragment = { ...current.originalFragment, authorId: scope.ownerId };
+        if (JSON.stringify(current.fields) !== JSON.stringify(fields)) {
+          current.authorId = scope.ownerId;
+          if (current.originalFragment) current.originalFragment = { ...current.originalFragment, authorId: scope.ownerId };
         }
         await dao.edit(current, fields);
         break;

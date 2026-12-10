@@ -3,8 +3,8 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import {
-  storedFactFields, factStage, pasteRow, versionRow,
-  type FactCursor, type FactFields, type FactScope, type FactStage, type FactVersion,
+  batchApprovalResult, factCategory, factListStatus, storedFactFields, factStage, pasteRow, versionRow,
+  type BatchApprovalResult, type FactCursor, type FactFields, type FactListFilters, type FactScope, type FactStage, type FactVersion,
 } from "./contracts.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 
@@ -13,12 +13,18 @@ const versionColumns = `f.id, f.fact_id AS "factId", f.version, f.entity_version
   f.confirmed_at AS "confirmedAt", f.revoked_at AS "revokedAt"`;
 const pasteSummary = pasteRow.omit({ original: true });
 const useRow = z.object({ contentVersionId: brandIdSchema, stage: factStage });
+const count = z.coerce.number().int().nonnegative();
+const listCounts = z.record(factListStatus, count);
+const listRow = versionRow.pick({ id: true, revision: true, version: true, createdAt: true }).extend({
+  title: z.string(), claim: z.string().nullable(), category: factCategory, status: factListStatus,
+});
+const receipt = z.object({ fingerprint: z.string(), result: z.string() });
 export const pageSize = 20;
 
 function version(row: unknown): FactVersion {
   const { content, ...rest } = versionRow.parse(row);
-  const { originalFragment, ...fields } = storedFactFields.parse(JSON.parse(content));
-  return originalFragment ? { ...rest, fields, originalFragment } : { ...rest, fields };
+  const { authorId, originalFragment, ...fields } = storedFactFields.parse(JSON.parse(content));
+  return { ...rest, fields, ...(authorId && { authorId }), ...(originalFragment && { originalFragment }) };
 }
 
 export class FactDao {
@@ -45,6 +51,71 @@ export class FactDao {
     const rows = await this.read(versionColumns, "brand_fact_version",
       `${before} ORDER BY f.created_at DESC, f.id DESC LIMIT ?`, cursor ? [cursor.at, cursor.id, pageSize + 1] : [pageSize + 1]);
     return rows.map(version);
+  }
+
+  async workspaceVersions(today: string, filters: FactListFilters, cursor?: FactCursor) {
+    const postgres = this.db.kind === "postgresql";
+    const field = (key: keyof FactFields) => postgres
+      ? `CAST(f.content AS jsonb) ->> '${key}'`
+      : `json_extract(f.content, '$.${key}')`;
+    const contains = postgres ? "strpos" : "instr";
+    const conditions: string[] = [];
+    const values: QueryValue[] = [];
+    if (filters.status) {
+      conditions.push("status = ?");
+      values.push(filters.status);
+    }
+    if (filters.category) {
+      conditions.push("category = ?");
+      values.push(filters.category);
+    }
+    if (filters.keyword) {
+      conditions.push(`(${contains}(LOWER(title), LOWER(?)) > 0 OR ${contains}(LOWER(claim), LOWER(?)) > 0)`);
+      values.push(filters.keyword, filters.keyword);
+    }
+    const matching = conditions.length ? conditions.join(" AND ") : "TRUE";
+    const rows = await queryWithParameters(this.db, `WITH scoped AS NOT MATERIALIZED (
+      SELECT f.id, f.revision, f.version, f.created_at, ${field("title")} AS title,
+        ${field("claim")} AS claim, ${field("category")} AS category,
+        CASE WHEN f.state = 'approved' AND ${field("validity")} = 'dated' AND ${field("validThrough")} < ?
+             THEN 'expired' ELSE f.state END AS status
+      FROM brand_fact_version f JOIN brand b ON b.id = f.brand_id
+      WHERE f.brand_id = ? AND b.owner_id = ? AND b.frozen_at IS NULL
+    ), counts AS (
+      SELECT ${factListStatus.options.map((status) => `COUNT(CASE WHEN status = '${status}' THEN 1 END) AS ${status}`).join(", ")},
+        COUNT(CASE WHEN ${matching} THEN 1 END) AS total
+      FROM scoped
+    ), page AS (
+      SELECT id, revision, version, created_at, title, category, status,
+        CASE WHEN status = 'pending_confirmation' THEN claim END AS claim
+      FROM scoped f WHERE ${matching} ${cursor ? "AND (created_at, id) < (?, ?)" : ""}
+      ORDER BY f.created_at DESC, f.id DESC LIMIT ?
+    )
+    SELECT page.*, page.created_at AS "createdAt", counts.*
+    FROM counts LEFT JOIN page ON TRUE
+    ORDER BY page.created_at DESC, page.id DESC`, [
+      today, this.scope.brandId, this.scope.ownerId, ...values, ...values,
+      ...(cursor ? [cursor.at, cursor.id] : []), pageSize + 1,
+    ]);
+    const summary = rows[0];
+    return {
+      rows: summary.id === null ? [] : rows.map((row) => listRow.parse(row)),
+      counts: listCounts.parse(Object.fromEntries(factListStatus.options.map((status) => [status, summary[status]]))),
+      total: count.parse(summary.total),
+    };
+  }
+
+  async batchReceipt(key: string) {
+    const [row] = await queryWithParameters(this.db, `SELECT fingerprint, result FROM brand_operation
+      WHERE owner_id = ? AND operation_id = ?`, [this.scope.ownerId, key]);
+    if (!row) return null;
+    const { fingerprint, result } = receipt.parse(row);
+    return { fingerprint, result: batchApprovalResult.parse(JSON.parse(result)) };
+  }
+
+  async saveBatchReceipt(key: string, fingerprint: string, result: BatchApprovalResult, now: string) {
+    await queryWithParameters(this.db, `INSERT INTO brand_operation (owner_id, operation_id, fingerprint, result, created_at, scope)
+      VALUES (?, ?, ?, ?, ?, ?)`, [this.scope.ownerId, key, fingerprint, JSON.stringify(result), now, this.scope.brandId]);
   }
 
   async version(id: string) {
@@ -115,19 +186,19 @@ export class FactDao {
   }
 
   async insertVersion(item: FactVersion) {
-    const { id, factId, version, entityVersion, fields, state, createdAt, originalFragment } = item;
+    const { id, factId, version, entityVersion, fields, state, createdAt, authorId, originalFragment } = item;
     await queryWithParameters(this.db, `INSERT INTO brand_fact_version
       (brand_id, id, fact_id, version, entity_version, paste_id, revision, state, content, created_at)
       SELECT b.id, ?, ?, ?, ?, ?, 1, ?, ?, ? FROM brand b
       WHERE b.id = ? AND b.owner_id = ? AND b.frozen_at IS NULL`,
     [id, factId, version, entityVersion, fields.pasteId, state,
-      JSON.stringify({ ...fields, originalFragment }), createdAt, this.scope.brandId, this.scope.ownerId]);
+      JSON.stringify({ ...fields, authorId, originalFragment }), createdAt, this.scope.brandId, this.scope.ownerId]);
   }
 
   async edit(item: FactVersion, fields: FactFields) {
     await queryWithParameters(this.db, `UPDATE brand_fact_version SET content = ?, paste_id = ?, revision = revision + 1
       WHERE brand_id = ? AND id = ? AND EXISTS (SELECT 1 FROM brand WHERE id = ? AND owner_id = ? AND frozen_at IS NULL)`,
-    [JSON.stringify({ ...fields, originalFragment: item.originalFragment }),
+    [JSON.stringify({ ...fields, authorId: item.authorId, originalFragment: item.originalFragment }),
       fields.pasteId, this.scope.brandId, item.id, this.scope.brandId, this.scope.ownerId]);
   }
 

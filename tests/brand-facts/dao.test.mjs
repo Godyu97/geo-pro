@@ -7,7 +7,7 @@ import { parseDatabaseConfig } from "../../src/lib/db/config.ts";
 import { initialBrandFields } from "../../src/features/brands/contracts.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
-import { executeFactCommand, readFactWorkspace, withEligibleFacts } from "../../src/features/brand-facts/service.ts";
+import { executeFactBatchApproval, executeFactCommand, readFactWorkspace, withEligibleFacts } from "../../src/features/brand-facts/service.ts";
 import { emptyFields, previewPaste, reviewDue } from "../../src/features/brand-facts/rules.ts";
 import { migrateThrough, structure, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -83,6 +83,9 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.deepEqual(await structure(db), await structure(ddl.connection));
       const run = (command) => executeFactCommand(db, scope, command, clock());
       const read = (query, at = time) => readFactWorkspace(db, scope, query, clock(at));
+      const batch = (items) => executeFactBatchApproval(db, scope, {
+        action: "batchApprove", confirmed: true, operationId: randomUUID(), items,
+      }, clock());
       const originalId = randomUUID();
       const save = { action: "savePaste", id: originalId, previousId: null, original: paste };
       assert.deepEqual(await run(save), { id: originalId });
@@ -107,6 +110,9 @@ for (const kind of ["sqlite", "postgresql"]) {
       const approve = { action: "approve", id: candidate, revision: 2, confirmed: true, conflictId: null, revokeConflict: false };
       assert.equal((await run({ ...approve, confirmed: false })).error, "invalidInput");
       assert.deepEqual(await run(approve), { error: "evidenceRequired", gaps: ["sourceMissing", "permissionMissing", "validityMissing"] });
+      assert.deepEqual(await batch([{ id: candidate, revision: 2 }]), {
+        items: [{ id: candidate, status: "skipped", reason: "evidenceRequired", gaps: ["sourceMissing", "permissionMissing", "validityMissing"] }],
+      });
       assert.equal(await readFactWorkspace(db, { ...scope, ownerId: other.ownerId }, { fact: candidate }), null);
       assert.equal((await executeFactCommand(db, other, { ...create, id: randomUUID() }, clock())).error, "notFound");
       assert.equal((await executeFactCommand(db, { ...scope, ownerId: other.ownerId }, approve, clock())).error, "notFound");
@@ -125,6 +131,12 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(originalFact.confirmedBy, scope.ownerId);
       assert.equal(originalFact.confirmedAt, time);
       assert.equal(reviewDue(originalFact), "2026-12-18T08:00:00.000Z");
+      const expired = await read({ status: "expired", category: "price", keyword: "100 cny" }, "2027-01-01T00:00:00.000Z");
+      assert.equal(expired.versions.counts.expired, 1);
+      assert.equal(expired.versions.counts.approved, 0);
+      assert.equal(expired.versions.total, 1);
+      assert.equal(expired.versions.items[0].id, candidate);
+      assert.equal((await read({ status: "approved", category: "price", keyword: "%" })).versions.total, 0);
 
       const contentVersionId = randomUUID();
       const bind = { factVersionIds: [candidate], contentVersionId, stage: "delivery" };
@@ -144,6 +156,11 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(pending.fact.state, "pending_confirmation");
       assert.equal(pending.conflict.id, candidate);
       assert.deepEqual(pending.conflict.claim, usable.claim);
+      assert.deepEqual((await read({ fact: candidate })).fact, originalFact);
+      assert.deepEqual(await batch([{ id: replacement, revision: 1 }]), {
+        items: [{ id: replacement, status: "skipped", reason: "replacementRequired" }],
+      });
+      assert.equal((await read({ fact: replacement })).fact.state, "pending_confirmation");
       assert.deepEqual((await read({ fact: candidate })).fact, originalFact);
       assert.equal((await run({ ...approve, id: replacement, revision: 1 })).error, "conflict");
       assert.deepEqual(await run({ ...approve, id: replacement, revision: 1, conflictId: candidate, revokeConflict: true }), { id: replacement });

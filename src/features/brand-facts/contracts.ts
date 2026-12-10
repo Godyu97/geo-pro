@@ -6,6 +6,14 @@ const text = (limit: number) => z.string().max(limit).refine((value) => !/[\u000
 export const pasteLimit = 20_000;
 const original = text(pasteLimit * 2).refine((value) => !!value.trim() && Array.from(value).length <= pasteLimit);
 export const factCategory = z.enum(["positioning", "specification", "price", "region", "qualification", "boundary"]);
+export const factListStatus = z.enum(["draft", "pending_confirmation", "approved", "expired", "revoked"]);
+export const factListFilters = z.strictObject({
+  status: factListStatus.optional(),
+  category: factCategory.optional(),
+  keyword: text(120).trim().optional(),
+});
+export type FactListFilters = z.infer<typeof factListFilters>;
+export const factBatchLimit = 20;
 export const factStage = z.enum(["review", "delivery", "published", "history"]);
 export const timestamp = z.iso.datetime({ precision: 3 });
 const revision = z.number().int().positive();
@@ -33,8 +41,26 @@ function validPasteSpan({ pasteId, pasteSpan }: z.infer<typeof factFieldShape>) 
 
 export const factFields = factFieldShape.refine(validPasteSpan);
 export const storedFactFields = factFieldShape.extend({
+  authorId: opaqueIdSchema.optional(),
   originalFragment: z.strictObject({ id, authorId: opaqueIdSchema }).optional(),
 }).refine(validPasteSpan);
+
+const batchItems = z.array(z.strictObject({ id, revision })).min(1).max(factBatchLimit)
+  .refine((items) => new Set(items.map((item) => item.id)).size === items.length);
+export const batchApproveFacts = z.strictObject({
+  action: z.literal("batchApprove"), operationId: id, confirmed: z.literal(true), items: batchItems,
+});
+export const batchApprovalResult = z.strictObject({
+  items: z.array(z.discriminatedUnion("status", [
+    z.strictObject({ id, status: z.literal("approved") }),
+    z.strictObject({
+      id, status: z.literal("skipped"),
+      reason: z.enum(["notFound", "conflict", "replacementRequired", "evidenceRequired", "separation", "duty", "unknownFactAuthor"]),
+      gaps: z.array(z.enum(["claimMissing", "sourceMissing", "permissionMissing", "validityMissing"])).optional(),
+    }),
+  ])),
+});
+export type BatchApprovalResult = z.infer<typeof batchApprovalResult>;
 
 export const factCommand = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("savePaste"), id, previousId: id.nullable(), original }),
@@ -68,6 +94,7 @@ export type FactFields = z.infer<typeof factFields>;
 export type FactCommand = z.infer<typeof factCommand>;
 export type FactVersion = Omit<z.infer<typeof versionRow>, "content"> & {
   fields: FactFields;
+  authorId?: z.infer<typeof storedFactFields>["authorId"];
   originalFragment?: z.infer<typeof storedFactFields>["originalFragment"];
 };
 export type FactPaste = z.infer<typeof pasteRow>;

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { cursorSchema, type FactCursor } from "./contracts";
+import { cursorSchema, factListFilters, type FactCursor } from "./contracts";
 import { brandIdSchema } from "../brands/contracts";
 
 const cursorParam = z.string().max(70).transform((input) => {
@@ -7,7 +7,7 @@ const cursorParam = z.string().max(70).transform((input) => {
   return extra === undefined ? { at, id } : null;
 }).pipe(cursorSchema);
 
-export const workspaceParams = z.strictObject({
+export const workspaceParams = factListFilters.extend({
   fact: brandIdSchema.optional(), paste: brandIdSchema.optional(),
   after: cursorParam.optional(), pasteAfter: cursorParam.optional(), impactAfter: brandIdSchema.optional(),
 });
