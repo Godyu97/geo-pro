@@ -3,13 +3,15 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { BrandDao, type BrandRecord } from "../brands/dao.ts";
+import { functionalMockMarker } from "../functional-mock/mode.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { authorizeEntityWrite, readEntityBrandScope } from "./access.ts";
-import { listBrandFactClaims } from "./claim-read.ts";
+import { confirmedReviewFact, listBrandFactClaims, loadClaims } from "./claim-read.ts";
 import { excerptText, type BrandFactClaimView } from "./claims.ts";
-import { entityReviewWriteSchema } from "./contracts.ts";
+import { entityReviewWriteSchema, entityTaskSourceKey } from "./contracts.ts";
 import { EntityReviewDao, type EntityReviewRecord, type EntityReviewSampleOption } from "./dao.ts";
 import { reviewedErrorDisplay } from "./rules.ts";
+import { EntityTaskLinks, type EntityTaskLink } from "./task-links.ts";
 
 type Clock = () => string;
 
@@ -82,6 +84,8 @@ export type EntityReviewWorkspace = {
   board: EntityReviewBoard;
   claims: BrandFactClaimView[];
   samples: EntityReviewSampleOption[];
+  taskLinks: Record<string, EntityTaskLink>;
+  convertibleReviews: string[];
 };
 
 export function entityReviewUnavailable(error: unknown) {
@@ -111,17 +115,36 @@ export async function readEntityReviewWorkspace(
   const owned = await new BrandDao(db).ownedSummary(ownerId, brandId);
   if (!owned) return { error: "NOT_FOUND" as const };
   const reviews = new EntityReviewDao(db);
-  const [rows, claims, samples] = await Promise.all([
+  const [rows, loaded, samples] = await Promise.all([
     reviews.reviewsForBrand(ownerId, brandId),
-    listBrandFactClaims(db, ownerId, brandId),
+    loadClaims(db, ownerId, brandId, systemClock),
     reviews.savedSamplesForBrand(ownerId, brandId),
   ]);
+  const board = presentEntityReviewBoard(rows);
+  const confirmedIds = new Set(board.reviews.filter((row) => row.confirmed).map((row) => row.id));
+  const confirmed = rows.filter((row) => confirmedIds.has(row.id));
+  const canWrite = owned.status === "active" && brandDutyAllows(scope.role, "write");
+  const loadedByObservation = new Map(loaded.map((item) => [item.view.observationId, item]));
+  const missing = [...new Set(confirmed.map((row) => row.observationId))]
+    .filter((id) => !loadedByObservation.has(id));
+  const [taskLinks, additionalClaims] = await Promise.all([
+    new EntityTaskLinks(db, ownerId, brandId).links(confirmed.map((row) => entityTaskSourceKey("review", row.id))),
+    canWrite && missing.length ? loadClaims(db, ownerId, brandId, systemClock, missing) : [],
+  ]);
+  for (const item of additionalClaims) loadedByObservation.set(item.view.observationId, item);
   return {
     brandName: owned.name,
     brandStatus: owned.status,
-    canWrite: owned.status === "active" && brandDutyAllows(scope.role, "write"),
-    board: presentEntityReviewBoard(rows),
-    claims,
+    canWrite,
+    board,
+    claims: loaded.map((item) => item.view),
+    taskLinks,
+    convertibleReviews: canWrite ? confirmed
+      .filter((row) => {
+        const item = loadedByObservation.get(row.observationId);
+        return item && !item.answerText.includes(functionalMockMarker) && confirmedReviewFact(row, item);
+      })
+      .map((row) => row.id) : [],
     samples: samples.map((sample) => ({
       ...sample,
       questionText: excerptText(sample.questionText, 240),

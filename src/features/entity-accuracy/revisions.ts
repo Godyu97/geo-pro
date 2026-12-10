@@ -10,7 +10,7 @@ import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { authorizeEntityWrite, readEntityBrandScope } from "./access.ts";
 import { excerptText } from "./claims.ts";
-import { entityCorrectionWriteSchema, entityDisambiguationWriteSchema } from "./contracts.ts";
+import { entityCorrectionWriteSchema, entityDisambiguationWriteSchema, entityTaskSourceKey } from "./contracts.ts";
 import {
   EntityReviewDao,
   EntityRevisionDao,
@@ -18,7 +18,8 @@ import {
   type EntityDisambiguationRecord,
   type EntityReviewSampleOption,
 } from "./dao.ts";
-import { correctionStatus, sameNameConfusion } from "./rules.ts";
+import { correctionNeedsFollowUp, correctionStatus, sameNameConfusion } from "./rules.ts";
+import { EntityTaskLinks, type EntityTaskLink } from "./task-links.ts";
 
 type Clock = () => string;
 
@@ -80,6 +81,9 @@ export type EntityRevisionWorkspace = {
   canWrite: boolean;
   board: EntityRevisionBoard;
   samples: EntityReviewSampleOption[];
+  taskLinks: Record<string, EntityTaskLink>;
+  convertibleDisambiguations: string[];
+  convertibleCorrections: string[];
 };
 
 export function entityRevisionUnavailable(error: unknown) {
@@ -120,11 +124,27 @@ export async function readEntityRevisionWorkspace(
     dao.correctionsForBrand(ownerId, brandId),
     reviews.savedSamplesForBrand(ownerId, brandId),
   ]);
+  const canWrite = owned.status === "active" && brandDutyAllows(scope.role, "write");
+  const latestByObservation = new Map(corrections.toReversed().map((row) => [row.observationId, row]));
+  const pending = canWrite ? [...latestByObservation.values()].filter(correctionNeedsFollowUp) : [];
+  const excluded = canWrite ? disambiguations.filter((row) => row.countAsTargetMention === 0) : [];
+  const sourceObservations = [...new Set([...pending, ...excluded].map((row) => row.observationId))];
+  const [taskLinks, pendingSamples] = await Promise.all([
+    new EntityTaskLinks(db, ownerId, brandId).links([
+      ...disambiguations.map((row) => entityTaskSourceKey("disambiguation", row.id)),
+      ...corrections.map((row) => entityTaskSourceKey("correction", row.id)),
+    ]),
+    reviews.savedSamplesForBrand(ownerId, brandId, sourceObservations.length, sourceObservations),
+  ]);
+  const saved = new Set(pendingSamples.map((sample) => sample.observationId));
   return {
     brandName: owned.name,
     brandStatus: owned.status,
-    canWrite: owned.status === "active" && brandDutyAllows(scope.role, "write"),
+    canWrite,
     board: presentEntityRevisions(disambiguations, corrections),
+    taskLinks,
+    convertibleDisambiguations: excluded.filter((row) => saved.has(row.observationId)).map((row) => row.id),
+    convertibleCorrections: pending.filter((row) => saved.has(row.observationId)).map((row) => row.id),
     samples: samples.map((sample) => ({
       ...sample,
       questionText: excerptText(sample.questionText, 240),

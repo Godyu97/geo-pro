@@ -6,11 +6,15 @@ import { getSessionState } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { isAllowedApiOrigin } from "@/lib/http/web-cors";
 import { readBoundedJson } from "@/lib/http/read-bounded-json";
-import { getTranslator } from "@/lib/i18n/server";
+import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { extractBrandFactClaim } from "./claim-extract.ts";
 import { listEntityReviews, recordEntityReviews } from "./commands.ts";
-import { claimExtractBodySchema, claimExtractErrors, entityReviewBodySchema, entityReviewErrors, type ClaimExtractError, type EntityReviewError } from "./contracts.ts";
+import {
+  claimExtractBodySchema, claimExtractErrors, entityReviewBodySchema, entityReviewErrors,
+  entityTaskBodySchema, entityTaskErrors, type ClaimExtractError, type EntityReviewError,
+} from "./contracts.ts";
+import { convertEntityTask } from "./task-conversion.ts";
 
 const privateHeaders = {
   "Cache-Control": "private, no-store",
@@ -113,5 +117,34 @@ export async function extractClaims(request: Request, context: Context) {
     const traceId = randomUUID();
     console.error("brand-fact-claim-extract-unavailable", { traceId });
     return claimFailure("SERVICE_UNAVAILABLE", traceId);
+  }
+}
+
+async function taskFailure(code: keyof typeof entityTaskErrors, traceId?: string) {
+  const t = await getTranslator("entityOptimization");
+  return Response.json(
+    { error: { code, message: t(code) }, traceId },
+    { status: entityTaskErrors[code], headers: privateHeaders },
+  );
+}
+
+export async function postEntityTask(request: Request, context: Context) {
+  const gate = await requireTrustedOrigin(request);
+  if ("error" in gate) return gate.error;
+  const brandId = brandIdSchema.safeParse((await context.params).id);
+  if (!brandId.success) return taskFailure("NOT_FOUND");
+  try {
+    if (new URL(request.url).searchParams.size) return taskFailure("INVALID_INPUT");
+    const body = entityTaskBodySchema.safeParse(await readBoundedJson(request, 4 * 1024));
+    if (!body.success) return taskFailure("INVALID_INPUT");
+    const locale = await getLocale();
+    const result = await convertEntityTask(getConnection(), gate.session.session.user.id, brandId.data,
+      body.data, locale, getMessages(locale).entityOptimization);
+    if ("error" in result && result.error) return taskFailure(result.error);
+    return json({ taskId: result.taskId });
+  } catch {
+    const traceId = randomUUID();
+    console.error("entity-task-conversion-unavailable", { traceId });
+    return taskFailure("SERVICE_UNAVAILABLE", traceId);
   }
 }

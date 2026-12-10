@@ -63,7 +63,8 @@ const savedSampleRow = z.object({
 
 export type EntityReviewSampleOption = z.infer<typeof savedSampleRow>;
 
-export function entityReviewSavedSamplesQuery(ownerId: string, brandId: string, limit = 100) {
+export function entityReviewSavedSamplesQuery(ownerId: string, brandId: string, limit = 100, observationIds?: readonly string[]) {
+  const filter = observationIds ? `AND o.id IN (${observationIds.map(() => "?").join(", ")})` : "";
   return {
     sql: `SELECT o.id AS "observationId",
         a.id AS "analysisVersionId",
@@ -83,9 +84,10 @@ export function entityReviewSavedSamplesQuery(ownerId: string, brandId: string, 
           FROM answer_analysis_version a2
           WHERE a2.observation_id = a.observation_id AND a2.brand_id = a.brand_id
         )
+        ${filter}
       ORDER BY o.captured_at DESC, o.id DESC
       LIMIT ?`,
-    values: [ownerId, brandId, functionalMockMarker, brandId, limit] as QueryValue[],
+    values: [ownerId, brandId, functionalMockMarker, brandId, ...(observationIds ?? []), limit] as QueryValue[],
   };
 }
 
@@ -130,6 +132,20 @@ export class EntityReviewDao {
     return z.array(reviewRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
+  async currentReview(ownerId: string, brandId: string, id: string) {
+    const [row] = await queryWithParameters(this.db,
+      `SELECT ${reviewColumns} FROM entity_review r
+       WHERE r.owner_id = ? AND r.brand_id = ? AND r.id = ? AND r.id = (
+         SELECT recent.id FROM entity_review recent
+         WHERE recent.brand_id = r.brand_id AND recent.owner_id = r.owner_id
+           AND recent.observation_id = r.observation_id AND recent.analysis_version_id = r.analysis_version_id
+         ORDER BY recent.created_at DESC, recent.id DESC LIMIT 1
+       )`,
+      [ownerId, brandId, id],
+    );
+    return row ? reviewRow.parse(row) : null;
+  }
+
   async reviewSamples(ownerId: string, brandId: string, analysisVersionIds: readonly string[]) {
     if (!analysisVersionIds.length) return [];
     const query = entityReviewSamplesQuery(ownerId, brandId, analysisVersionIds);
@@ -137,8 +153,9 @@ export class EntityReviewDao {
     return z.array(sample).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
-  async savedSamplesForBrand(ownerId: string, brandId: string, limit = 100) {
-    const query = entityReviewSavedSamplesQuery(ownerId, brandId, limit);
+  async savedSamplesForBrand(ownerId: string, brandId: string, limit = 100, observationIds?: readonly string[]) {
+    if (observationIds?.length === 0) return [];
+    const query = entityReviewSavedSamplesQuery(ownerId, brandId, limit, observationIds);
     return z.array(savedSampleRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 }
@@ -240,6 +257,29 @@ export class EntityRevisionDao {
   async correctionsForBrand(ownerId: string, brandId: string) {
     const query = entityCorrectionListQuery(ownerId, brandId);
     return z.array(correctionRow).parse(await queryWithParameters(this.db, query.sql, query.values));
+  }
+
+  async currentCorrection(ownerId: string, brandId: string, id: string) {
+    const [row] = await queryWithParameters(this.db,
+      `SELECT ${correctionColumns} FROM entity_correction c
+       WHERE c.owner_id = ? AND c.brand_id = ? AND c.id = ? AND c.id = (
+         SELECT recent.id FROM entity_correction recent
+         WHERE recent.brand_id = c.brand_id AND recent.owner_id = c.owner_id
+           AND recent.observation_id = c.observation_id
+         ORDER BY recent.created_at DESC, recent.id DESC LIMIT 1
+       )`,
+      [ownerId, brandId, id],
+    );
+    return row ? correctionRow.parse(row) : null;
+  }
+
+  async disambiguation(ownerId: string, brandId: string, id: string) {
+    const [row] = await queryWithParameters(this.db,
+      `SELECT ${disambiguationColumns} FROM entity_disambiguation
+       WHERE owner_id = ? AND brand_id = ? AND id = ?`,
+      [ownerId, brandId, id],
+    );
+    return row ? disambiguationRow.parse(row) : null;
   }
 }
 

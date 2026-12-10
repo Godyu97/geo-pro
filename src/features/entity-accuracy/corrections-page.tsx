@@ -140,6 +140,10 @@ export default async function EntityCorrectionsPage({
         locale={locale}
         initialBoard={result.board}
         initialSamples={result.samples}
+        taskLinks={result.taskLinks}
+        convertibleDisambiguations={result.convertibleDisambiguations}
+        convertibleCorrections={result.convertibleCorrections}
+        taskMessages={getMessages(locale).entityOptimization}
         messages={messages}
         initialError={isKnownError(errorCode) ? errorCode : null}
       />

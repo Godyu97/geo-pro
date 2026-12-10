@@ -28,6 +28,16 @@ export type BrandFactClaimView = AnswerClaimComparison & {
   answerExcerpt: string;
 };
 
+export function supportsConfirmedError(
+  review: { analysisVersionId: string; createdAt: string; fact: ReviewFactState },
+  claim: Pick<BrandFactClaimView, "analysisVersionId" | "confirmable"> | undefined,
+  confirmedAt: string | null | undefined,
+) {
+  return review.fact === "active" && claim?.confirmable === true
+    && claim.analysisVersionId === review.analysisVersionId
+    && !!confirmedAt && confirmedAt <= review.createdAt;
+}
+
 const excerptLimit = 500;
 
 export function excerptText(value: string, limit = excerptLimit) {

@@ -13,6 +13,9 @@ import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
 import type { EntityReviewBoard } from "./commands";
+import { entityTaskSourceKey } from "./contracts";
+import { EntityTaskAction } from "./task-action";
+import type { EntityTaskLink } from "./task-links";
 import { excerptText, type BrandFactClaimView, type ClaimJudgment } from "./claims";
 import { claimExtractErrors, entityReviewErrors, type ClaimExtractError, type EntityReviewError } from "./contracts";
 import type { EntityReviewSampleOption } from "./dao";
@@ -103,6 +106,9 @@ export function ReviewsWorkspace({
   initialBoard,
   initialClaims,
   initialSamples,
+  taskLinks,
+  convertibleReviews,
+  taskMessages,
   messages,
   initialError,
 }: {
@@ -112,6 +118,9 @@ export function ReviewsWorkspace({
   initialBoard: EntityReviewBoard;
   initialClaims: BrandFactClaimView[];
   initialSamples: EntityReviewSampleOption[];
+  taskLinks: Record<string, EntityTaskLink>;
+  convertibleReviews: string[];
+  taskMessages: Messages["entityOptimization"];
   messages: Copy;
   initialError: EntityReviewError | null;
 }) {
@@ -394,21 +403,28 @@ export function ReviewsWorkspace({
                     {board.reviews.map((row) => (
                       <li key={row.id}>
                         <Card size="sm" className="min-w-0 bg-muted/30">
-                          <CardContent className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0 space-y-1 text-xs leading-5 text-muted-foreground">
-                              <p className="[overflow-wrap:anywhere]">
-                                {t("observationLabel", { id: row.observationId })}
-                              </p>
-                              <p className="[overflow-wrap:anywhere]">
-                                {t("analysisLabel", { id: row.analysisVersionId })}
-                              </p>
+                          <CardContent className="space-y-2">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-1 text-xs leading-5 text-muted-foreground">
+                                <p className="[overflow-wrap:anywhere]">
+                                  {t("observationLabel", { id: row.observationId })}
+                                </p>
+                                <p className="[overflow-wrap:anywhere]">
+                                  {t("analysisLabel", { id: row.analysisVersionId })}
+                                </p>
+                              </div>
+                              <Badge
+                                variant={row.confirmed ? "destructive" : "secondary"}
+                                className={wrapBadgeClass}
+                              >
+                                {row.confirmed ? messages.confirmedBadge : messages.reviewedClearBadge}
+                              </Badge>
                             </div>
-                            <Badge
-                              variant={row.confirmed ? "destructive" : "secondary"}
-                              className={wrapBadgeClass}
-                            >
-                              {row.confirmed ? messages.confirmedBadge : messages.reviewedClearBadge}
-                            </Badge>
+                            {row.confirmed ? (
+                              <EntityTaskAction brandId={brandId} source="review" sourceId={row.id}
+                                currentPath={currentPath} canConvert={canWrite && convertibleReviews.includes(row.id)}
+                                link={taskLinks[entityTaskSourceKey("review", row.id)]} messages={taskMessages} />
+                            ) : null}
                           </CardContent>
                         </Card>
                       </li>

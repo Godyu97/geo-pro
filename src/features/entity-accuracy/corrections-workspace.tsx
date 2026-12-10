@@ -13,9 +13,11 @@ import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
 import { excerptText } from "./claims";
-import { entityCorrectionErrors, type EntityCorrectionError } from "./contracts";
+import { entityCorrectionErrors, entityTaskSourceKey, type EntityCorrectionError } from "./contracts";
 import type { EntityReviewSampleOption } from "./dao";
 import type { EntityRevisionBoard } from "./revisions";
+import { EntityTaskAction } from "./task-action";
+import type { EntityTaskLink } from "./task-links";
 
 type Copy = Messages["entityCorrections"];
 type Notice = { kind: "status" | "alert"; text: string };
@@ -151,6 +153,10 @@ export function CorrectionsWorkspace({
   locale,
   initialBoard,
   initialSamples,
+  taskLinks,
+  convertibleDisambiguations,
+  convertibleCorrections,
+  taskMessages,
   messages,
   initialError,
 }: {
@@ -159,6 +165,10 @@ export function CorrectionsWorkspace({
   locale: Locale;
   initialBoard: EntityRevisionBoard;
   initialSamples: EntityReviewSampleOption[];
+  taskLinks: Record<string, EntityTaskLink>;
+  convertibleDisambiguations: string[];
+  convertibleCorrections: string[];
+  taskMessages: Messages["entityOptimization"];
   messages: Copy;
   initialError: InitialError;
 }) {
@@ -390,6 +400,9 @@ export function CorrectionsWorkspace({
                     >
                       {row.countAsTargetMention ? messages.mentionCounted : messages.mentionExcluded}
                     </Badge>
+                    <EntityTaskAction brandId={brandId} source="disambiguation" sourceId={row.id}
+                      currentPath={currentPath} canConvert={canWrite && convertibleDisambiguations.includes(row.id)}
+                      link={taskLinks[entityTaskSourceKey("disambiguation", row.id)]} messages={taskMessages} />
                   </CardContent>
                 </Card>
               </li>
@@ -516,6 +529,9 @@ export function CorrectionsWorkspace({
                         </dd>
                       </div>
                     </dl>
+                    <EntityTaskAction brandId={brandId} source="correction" sourceId={row.id}
+                      currentPath={currentPath} canConvert={canWrite && convertibleCorrections.includes(row.id)}
+                      link={taskLinks[entityTaskSourceKey("correction", row.id)]} messages={taskMessages} />
                   </CardContent>
                 </Card>
               </li>

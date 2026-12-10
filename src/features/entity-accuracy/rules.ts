@@ -17,6 +17,10 @@ export function correctionStatus(input: { actionDone: boolean; retestStillWrong:
   };
 }
 
+export function correctionNeedsFollowUp(row: { action: "open" | "actioned"; effect: "open" | "pending_retest" | "unresolved" }) {
+  return row.action === "open" || row.effect === "unresolved";
+}
+
 export function sameNameConfusion(input: { sameSurfaceName: boolean; confirmedDifferentEntity: boolean }) {
   if (!input.sameSurfaceName || !input.confirmedDifferentEntity) return { countAsTargetMention: true, needsDisambiguation: false };
   return { countAsTargetMention: false, needsDisambiguation: true };

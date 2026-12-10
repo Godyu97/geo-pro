@@ -7,10 +7,11 @@ import { draftContent } from "../prompts/contracts.ts";
 import {
   compareAnswerToFacts,
   excerptText,
+  supportsConfirmedError,
   type BrandFactClaimView,
   type ComparableFact,
 } from "./claims.ts";
-import { BrandFactClaimDao } from "./dao.ts";
+import { BrandFactClaimDao, type EntityReviewRecord } from "./dao.ts";
 
 const questionIdLimit = 100;
 
@@ -40,7 +41,7 @@ function brandFactQuestionIds(contents: readonly string[]) {
 
 async function currentFacts(db: QueryConnection, ownerId: string, brandId: string, today: string) {
   const versions = await new FactDao(db, { ownerId, brandId }).latestVersions();
-  const facts: ComparableFact[] = [];
+  const facts: Array<ComparableFact & { confirmedAt: string | null }> = [];
   for (const version of versions) {
     const status = factStatus(version, today);
     if (status !== "approved" && status !== "expired" && status !== "revoked") continue;
@@ -50,6 +51,7 @@ async function currentFacts(db: QueryConnection, ownerId: string, brandId: strin
       title: version.fields.title,
       claim: version.fields.claim,
       status,
+      confirmedAt: version.confirmedAt,
     });
   }
   return facts;
@@ -58,10 +60,16 @@ async function currentFacts(db: QueryConnection, ownerId: string, brandId: strin
 export type LoadedBrandFactClaim = {
   view: BrandFactClaimView;
   answerText: string;
-  facts: ComparableFact[];
+  facts: Awaited<ReturnType<typeof currentFacts>>;
 };
 
-async function loadClaims(
+export function confirmedReviewFact(review: EntityReviewRecord, loaded: LoadedBrandFactClaim | undefined) {
+  if (review.reviewed !== 1 || review.confirmedError !== 1 || !loaded) return null;
+  const fact = loaded.facts.find((item) => item.id === loaded.view.factId);
+  return fact && supportsConfirmedError(review, loaded.view, fact.confirmedAt) ? fact : null;
+}
+
+export async function loadClaims(
   db: QueryConnection,
   ownerId: string,
   brandId: string,

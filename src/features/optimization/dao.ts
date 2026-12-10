@@ -492,7 +492,7 @@ export class OptimizationDao {
     };
   }
 
-  async lockBrandForBatch(brandId: string) {
+  async lockBrandForTaskWrite(brandId: string) {
     const lock = this.db.kind === "postgresql" ? " FOR UPDATE" : "";
     const [row] = await queryWithParameters(
       this.db,

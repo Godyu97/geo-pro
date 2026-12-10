@@ -117,3 +117,26 @@ export const correctionEffects = ["open", "pending_retest", "unresolved"] as con
 export type EntityCorrectionError = keyof typeof entityCorrectionErrors;
 export type EntityDisambiguationWriteInput = z.infer<typeof entityDisambiguationWriteSchema>;
 export type EntityCorrectionWriteInput = z.infer<typeof entityCorrectionWriteSchema>;
+
+export const entityTaskSourceSchema = z.enum(["review", "disambiguation", "correction"]);
+export type EntityTaskSource = z.infer<typeof entityTaskSourceSchema>;
+
+export function entityTaskSourceKey(source: EntityTaskSource, sourceId: string) {
+  return `entity-task-source:${source}:${sourceId}`;
+}
+
+export const entityTaskBodySchema = z.strictObject({
+  source: entityTaskSourceSchema,
+  sourceId: brandIdSchema,
+  operationId: brandIdSchema,
+});
+export type EntityTaskInput = z.infer<typeof entityTaskBodySchema>;
+
+export const entityTaskErrors = {
+  ...entityReviewErrors,
+  OPERATION_CONFLICT: 409,
+} as const;
+
+export const entityTaskResultSchema = z.strictObject({
+  taskId: brandIdSchema,
+});

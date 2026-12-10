@@ -69,7 +69,7 @@ async function brandNameOf(db: DatabaseConnection, ownerId: string, brandId: str
   return z.object({ name: z.string() }).parse(row).name;
 }
 
-async function insertDraftTasks(
+export async function insertDraftTasks(
   tx: TransactionConnection,
   ownerId: string,
   brandId: string,
@@ -475,7 +475,7 @@ export async function batchUpdateTasks(
 
   const result = await db.transaction(async (tx) => {
     const txDao = new OptimizationDao(tx);
-    const lockedBrand = await txDao.lockBrandForBatch(input.brandId);
+    const lockedBrand = await txDao.lockBrandForTaskWrite(input.brandId);
     if (!lockedBrand) return denied("NOT_FOUND");
 
     // Re-verify brand write permission after acquiring the brand row lock and preserve original ownerId.

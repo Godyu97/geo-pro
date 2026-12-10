@@ -127,6 +127,9 @@ export default async function EntityReviewsPage({
         initialBoard={result.board}
         initialClaims={result.claims}
         initialSamples={result.samples}
+        taskLinks={result.taskLinks}
+        convertibleReviews={result.convertibleReviews}
+        taskMessages={getMessages(locale).entityOptimization}
         messages={messages}
         initialError={isKnownError(errorCode) ? errorCode : null}
       />
