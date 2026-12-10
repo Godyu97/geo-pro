@@ -184,6 +184,7 @@ const observationSourceRow = z.object({
   channelDisplayName: z.string().min(1).nullable(),
   requestedModel: z.string().nullable(),
   officialReceipt: z.string().nullable(),
+  officialRawText: z.string().nullable(),
 });
 
 const adoptedPromptSchema = z.object({
@@ -498,7 +499,9 @@ export class EvidenceDao {
               CASE WHEN a.transport = 'official_api' AND a.synthetic = 0
                 THEN NULLIF(cv.model_version, 'unknown') END AS "requestedModel",
               CASE WHEN a.transport = 'official_api' AND a.synthetic = 0
-                THEN a.receipt END AS "officialReceipt"
+                THEN a.receipt END AS "officialReceipt",
+              CASE WHEN a.transport = 'official_api' AND a.synthetic = 0
+                THEN a.raw_text END AS "officialRawText"
        FROM monitoring_slot s
        JOIN monitoring_attempt a
          ON a.id = s.adopted_attempt_id
@@ -521,8 +524,8 @@ export class EvidenceDao {
       [ownerId, sourceMode, slotId, brandId, attemptId],
     );
     if (!row) return null;
-    const { requestedModel, officialReceipt, ...source } = observationSourceRow.parse(row);
-    return { source, requestedModel, officialReceipt };
+    const { requestedModel, officialReceipt, officialRawText, ...source } = observationSourceRow.parse(row);
+    return { source, requestedModel, officialReceipt, officialRawText };
   }
 
   async updateDraftObservation(row: ObservationRow) {

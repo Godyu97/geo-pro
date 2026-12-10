@@ -16,6 +16,7 @@ import { ActionDraftPanel } from "../optimization/draft-panel";
 import { authorizeBrandActor } from "../team-access/brand-scope";
 import { AnalysisDraftPanel } from "./analysis-draft-form";
 import { CitationOwnershipForm } from "./citation-ownership-form";
+import { CitationAnswerText, CitationPassageNavigation, LocateCitationPassage } from "./citation-passages";
 import { readManualEvidenceContext, readObservation } from "./commands";
 import { canAppendReferenceLink, isNativeCitationOrigin, isReferenceLinkOrigin } from "./contracts";
 import { ReferenceLinkForm } from "./reference-link-form";
@@ -57,7 +58,7 @@ export default async function EvidenceDetailPage({
   }
   if (!detail) notFound();
 
-  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels } = detail;
+  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages } = detail;
   const { requestedModel, reportedModel } = officialModels ?? {};
   const evidenceMessages = getMessages(locale).evidence;
   const citationReturn = publicationCitationReturn(query);
@@ -113,7 +114,8 @@ export default async function EvidenceDetailPage({
     ? observation.capturedAt
     : formatDateTime(locale, capturedDate);
 
-  return (
+  const hasCitationPassages = Object.keys(citationPassages).length > 0;
+  const content = (
     <div className="min-w-0 space-y-6">
       <header className="min-w-0 space-y-3">
         <h1 className="wrap-anywhere text-2xl font-semibold tracking-tight">{t("title")}</h1>
@@ -145,10 +147,14 @@ export default async function EvidenceDetailPage({
           <h2 className="font-semibold">{t("question")}</h2>
           <p className="wrap-anywhere text-sm leading-6">{observation.questionText}</p>
         </section>
-        <section aria-labelledby="answer-text-heading" className="space-y-2">
-          <h2 id="answer-text-heading" className="font-semibold">{t("rawAnswer")}</h2>
-          <p className="wrap-anywhere whitespace-pre-wrap rounded-lg border bg-background p-3 text-sm leading-6">{observation.answerText}</p>
-        </section>
+        {hasCitationPassages ? (
+          <CitationAnswerText text={observation.answerText} label={t("rawAnswer")} returnLabel={t("citationPassageReturn")} />
+        ) : (
+          <section aria-labelledby="answer-text-heading" className="space-y-2">
+            <h2 id="answer-text-heading" className="font-semibold">{t("rawAnswer")}</h2>
+            <p className="wrap-anywhere whitespace-pre-wrap rounded-lg border bg-background p-3 text-sm leading-6">{observation.answerText}</p>
+          </section>
+        )}
         <dl className="grid gap-3 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
           <div>
             <dt className="text-muted-foreground">{t("evidenceState")}</dt>
@@ -263,6 +269,16 @@ export default async function EvidenceDetailPage({
                 <p>{t("citationNormalized")}: {item.normalizedUrl}</p>
                 <p>{t("citationRaw")}: {item.rawUrl}</p>
                 <p>{t(`ownership_${item.ownership}`)} · {t(`pageStatus_${item.pageStatus}`)}</p>
+                {officialModels && item.citationOrigin === "provider_native" && (
+                  citationPassages[item.id]?.length ? (
+                    <div className="flex flex-wrap gap-2">
+                      {citationPassages[item.id].map((passage, index) => (
+                        <LocateCitationPassage key={`${passage.start}-${passage.end}`} passage={passage}
+                          label={t("citationPassageLocate", { number: index + 1 })} />
+                      ))}
+                    </div>
+                  ) : <p className="text-muted-foreground">{t("citationPassageUnavailable")}</p>
+                )}
                 {canWrite && (
                   <CitationOwnershipForm
                     brandId={observation.brandId}
@@ -408,4 +424,7 @@ export default async function EvidenceDetailPage({
       ) : null}
     </div>
   );
+  return hasCitationPassages
+    ? <CitationPassageNavigation key={observation.id}>{content}</CitationPassageNavigation>
+    : content;
 }

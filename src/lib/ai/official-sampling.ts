@@ -5,10 +5,22 @@ export const officialCitationStates = ["complete", "partial", "missing", "unsupp
 export type OfficialNetworkTrigger = (typeof officialNetworkTriggers)[number];
 export type OfficialCitationState = (typeof officialCitationStates)[number];
 
+const MAX_TEXT = 8000;
+const citationAnchorSchema = z.strictObject({
+  partStart: z.int().min(0).max(MAX_TEXT),
+  partLength: z.int().min(1).max(MAX_TEXT),
+  start: z.int().min(0).max(MAX_TEXT),
+  end: z.int().min(1).max(MAX_TEXT),
+}).refine(({ partStart, partLength, start, end }) =>
+  start < end && end <= partLength && partStart + partLength <= MAX_TEXT);
+
+type CitationAnchor = z.infer<typeof citationAnchorSchema>;
+
 export type OfficialCitation = {
   url: string;
   title: string | null;
   position: number;
+  anchors?: CitationAnchor[];
 };
 
 const reportedModelIdSchema = z.string().trim().min(1).max(80);
@@ -71,7 +83,6 @@ export type OfficialSamplingConfig = {
 };
 
 const MILLION = 1_000_000;
-const MAX_TEXT = 8000;
 
 function parseCredentialFreeHttpUrl(value: string) {
   const url = URL.parse(value);
@@ -109,10 +120,19 @@ const geoSamplingSchema = z.looseObject({
   search_results: z.array(citationItemSchema).max(50).optional(),
 });
 
+const annotationSchema = z.looseObject({
+  type: z.string().optional(),
+  url: z.string().optional(),
+  title: z.string().optional(),
+  start_index: z.unknown().optional(),
+  end_index: z.unknown().optional(),
+  index_unit: z.unknown().optional(),
+});
+
 const outputPartSchema = z.looseObject({
   type: z.string(),
   text: z.string().optional(),
-  annotations: z.array(z.looseObject({ type: z.string().optional(), url: z.string().optional(), title: z.string().optional() })).optional(),
+  annotations: z.array(annotationSchema).optional(),
 });
 
 const outputItemSchema = z.looseObject({
@@ -253,6 +273,70 @@ function answerParts(payload: OfficialPayload) {
   );
 }
 
+function isCharacterBoundary(text: string, offset: number) {
+  const before = text.charCodeAt(offset - 1);
+  const after = text.charCodeAt(offset);
+  return !(before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff);
+}
+
+export function officialCitationRange(anchor: CitationAnchor, answer: string) {
+  const { partStart, partLength, start, end } = anchor;
+  const range = { start: partStart + start, end: partStart + end };
+  const partEnd = partStart + partLength;
+  if (partEnd > answer.length
+    || ![partStart, range.start, range.end, partEnd].every((offset) => isCharacterBoundary(answer, offset))) return null;
+  return range;
+}
+
+const providerIndexSchema = z.int().min(0).lt(MAX_TEXT);
+
+function annotationAnchor(
+  annotation: z.infer<typeof annotationSchema>,
+  text: string,
+  partStart: number,
+  codePointOffsets: number[],
+): CitationAnchor | null {
+  const first = providerIndexSchema.safeParse(annotation.start_index).data;
+  const last = providerIndexSchema.safeParse(annotation.end_index).data;
+  if (first === undefined || last === undefined || first > last) return null;
+
+  // Responses describes the first and last characters. Store a half-open UTF-16 range for the DOM.
+  const utf16End = last + 1;
+  const codePointStart = codePointOffsets[first];
+  const codePointEnd = codePointOffsets[utf16End];
+  const unit = annotation.index_unit;
+  if (unit === undefined && (first !== codePointStart || utf16End !== codePointEnd)) return null;
+  if (unit !== undefined && unit !== "utf16" && unit !== "unicode_code_point") return null;
+  const start = unit === "unicode_code_point" ? codePointStart : first;
+  const end = unit === "unicode_code_point" ? codePointEnd : utf16End;
+  if (start === undefined || end === undefined || end > text.length
+    || !isCharacterBoundary(text, start) || !isCharacterBoundary(text, end)) return null;
+  return { partStart, partLength: text.length, start, end };
+}
+
+function attachCitationAnchors(citations: OfficialCitation[], parts: ReturnType<typeof answerParts>) {
+  const byUrl = new Map<string, OfficialCitation>();
+  for (const citation of citations) {
+    if (!byUrl.has(citation.url)) byUrl.set(citation.url, citation);
+  }
+  let partStart = 0;
+  for (const part of parts) {
+    const text = part.text ?? "";
+    if (partStart + text.length > MAX_TEXT) break;
+    const offsets = [0];
+    for (const character of text) offsets.push(offsets[offsets.length - 1] + character.length);
+    for (const annotation of part.annotations ?? []) {
+      if (annotation.type !== "url_citation") continue;
+      const url = citationUrl(annotation.url);
+      const citation = url && byUrl.get(url);
+      if (!citation || (citation.anchors?.length ?? 0) >= 40) continue;
+      const anchor = annotationAnchor(annotation, text, partStart, offsets);
+      if (anchor) (citation.anchors ??= []).push(anchor);
+    }
+    partStart += text.length;
+  }
+}
+
 function classifyCitations(
   parts: ReturnType<typeof answerParts>,
   geo: OfficialPayload["geo_sampling"],
@@ -265,6 +349,7 @@ function classifyCitations(
   const providerUrls = new Set(provider.citations.map((citation) => citation.url));
   const additional = annotations.citations.filter((citation) => !providerUrls.has(citation.url));
   const citations = [...provider.citations, ...additional].map((citation, index) => ({ ...citation, position: index + 1 }));
+  attachCitationAnchors(citations, parts);
   const support = geo?.citation_support;
   if (capability === "unsupported" || support === "unsupported") return { citationSetState: "unsupported", citations };
 
@@ -374,6 +459,8 @@ const receiptFields = z.strictObject({
     url: z.string().min(1).max(2000),
     title: z.string().min(1).max(200).nullable(),
     position: z.int().positive().max(50),
+    anchors: z.array(citationAnchorSchema.optional().catch(undefined)).max(40)
+      .transform((anchors) => anchors.filter((anchor) => anchor !== undefined)).optional().catch(undefined),
   })).max(40),
   searchResults: z.array(z.strictObject({
     url: z.string().min(1).max(2000),
@@ -408,15 +495,18 @@ export function serializeOfficialReceipt(sample: Pick<OfficialSample, "responseI
     citations,
   };
   // Keep the URLs intact and mark any loss of completeness when hitting the storage limit.
+  const anchoredCitations: Array<{ saved: OfficialCitation; anchors: CitationAnchor[] }> = [];
   for (const item of sample.citations) {
     if (citations.length === 40) break;
     const url = citationUrl(item.url);
     if (!url) continue;
-    citations.push({ url, title: item.title?.trim().slice(0, 200) || null, position: citations.length + 1 });
+    const saved = { url, title: item.title?.trim().slice(0, 200) || null, position: citations.length + 1 };
+    citations.push(saved);
     if (JSON.stringify(body).length > 8000) {
       citations.pop();
       break;
     }
+    if (item.anchors?.length) anchoredCitations.push({ saved, anchors: item.anchors });
   }
   if (citations.length !== sample.citations.length && body.citationSetState === "complete") {
     body.citationSetState = citations.length ? "partial" : "missing";
@@ -434,6 +524,19 @@ export function serializeOfficialReceipt(sample: Pick<OfficialSample, "responseI
     }
   }
   if (searchResults.length === 0) delete body.searchResults;
+  // Optional anchors use the remaining space after native URLs and search results.
+  for (const { saved, anchors } of anchoredCitations) {
+    saved.anchors = [];
+    for (const anchor of anchors.slice(0, 40)) {
+      const parsed = citationAnchorSchema.safeParse(anchor);
+      if (!parsed.success) continue;
+      saved.anchors.push(parsed.data);
+      if (JSON.stringify(body).length <= 8000) continue;
+      saved.anchors.pop();
+      break;
+    }
+    if (saved.anchors.length === 0) delete saved.anchors;
+  }
   return JSON.stringify(body);
 }
 

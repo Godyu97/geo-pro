@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
-import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
+import { officialCitationRange, parseOfficialReceipt, type OfficialCitation } from "../../lib/ai/official-sampling.ts";
 import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
@@ -779,6 +779,23 @@ export function canReadOriginalAnswer(role: BrandScope["role"] | null, isPlatfor
   return isPlatformAdmin || (role !== null && role !== "read_only");
 }
 
+function citationPassages(answer: string, saved: CitationRow[], captured: OfficialCitation[]) {
+  const idsByUrl = new Map(saved.filter((item) => item.citationOrigin === "provider_native")
+    .map((item) => [item.normalizedUrl, item.id]));
+  const passages: Record<string, Array<{ start: number; end: number }>> = {};
+  for (const item of captured) {
+    const id = idsByUrl.get(normalizeUrl(item.url));
+    if (!id) continue;
+    for (const anchor of item.anchors ?? []) {
+      const range = officialCitationRange(anchor, answer);
+      if (!range) continue;
+      const locations = passages[id] ??= [];
+      if (!locations.some(({ start, end }) => start === range.start && end === range.end)) locations.push(range);
+    }
+  }
+  return passages;
+}
+
 export async function readObservation(
   db: DatabaseConnection,
   ownerId: string,
@@ -812,6 +829,7 @@ export async function readObservation(
   const reportedModel = receipt && "reportedModel" in receipt
     ? receipt.reportedModel
     : { state: receipt ? "legacy" : "unavailable" } as const;
+  const official = observation.sourceMode === "model_api" && observation.captureMethod === "official_api";
   return {
     ...detailPayload(observation, citations, analyses),
     drafts,
@@ -821,9 +839,10 @@ export async function readObservation(
       currency: known ? cost.currency : null,
     },
     source: origin?.source ?? null,
-    officialModels: observation.sourceMode === "model_api" && observation.captureMethod === "official_api"
-      ? { requestedModel: origin?.requestedModel ?? null, reportedModel }
-      : null,
+    officialModels: official ? { requestedModel: origin?.requestedModel ?? null, reportedModel } : null,
+    citationPassages: official && receipt && origin?.officialRawText === observation.answerText
+      ? citationPassages(observation.answerText, citations, receipt.citations)
+      : {},
   };
 }
 

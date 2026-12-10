@@ -15,7 +15,7 @@ import { createOfficialSamplingPort, officialSamplingPortFromEnv } from "../../s
 import { PromptDao } from "../../src/features/prompts/dao.ts";
 import { updateQuota } from "../../src/features/quotas/commands.ts";
 import { interpretOfficialPayload, officialSamplingConfigSchema, parseOfficialReceipt, safeFailureOfficialSample, serializeOfficialReceipt } from "../../src/lib/ai/official-sampling.ts";
-import { classifyLabels, officialAttemptCapture } from "../../src/features/evidence/rules.ts";
+import { classifyLabels, fingerprintAnswer, officialAttemptCapture } from "../../src/features/evidence/rules.ts";
 import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
@@ -147,9 +147,20 @@ function message(...content) {
   return { type: "message", role: "assistant", content };
 }
 
+const citedUrl = "https://docs.example/guide#spec";
+const citedPassages = ["甲😀方案", "乙🧪方案"];
+const citedParts = [`前言：${citedPassages[0]}。\n`, `补充🚀：${citedPassages[1]}。后记`];
+const citedAnchors = [
+  { partStart: 0, partLength: citedParts[0].length, start: 3, end: 8 },
+  { partStart: citedParts[0].length, partLength: citedParts[1].length, start: 5, end: 10 },
+];
+
 function scriptedBody(code) {
-  if (code === "Q01") return payload(code, { network_trigger: "triggered" }, {
-    output: [message(textPart(`官方回答 ${code}`, [{ type: "url_citation", url: "https://docs.example/guide#spec", title: "来源" }]))],
+  if (code === "Q01") return payload(code, { network_trigger: "triggered", citations: [{ url: citedUrl, title: "来源" }] }, {
+    output: [
+      message(textPart(citedParts[0], [{ type: "url_citation", url: citedUrl, start_index: 3, end_index: 6, index_unit: "unicode_code_point" }])),
+      message(textPart(citedParts[1], [{ type: "url_citation", url: citedUrl, start_index: 5, end_index: 9, index_unit: "utf16" }])),
+    ],
   });
   if (code === "Q06") return payload(code, { network_trigger: "triggered", citations: [{ url: "https://example.com/Q06", title: "来源" }] });
   if (code === "Q02") return payload(code, { network_trigger: "triggered" }, {
@@ -314,15 +325,28 @@ test("official receipts retain intact URLs and downgrade incomplete citation set
   const citations = Array.from({ length: 40 }, (_, index) => ({
     url: `https://example.com/${index}/${"a".repeat(1800)}`, title: "公开参考", position: index + 1,
   }));
-  const receipt = parseOfficialReceipt(serializeOfficialReceipt({
+  const input = {
     responseId: "resp-many", reportedModel: { state: "reported", value: "fixture-model" },
     networkTrigger: "triggered", citationSetState: "complete", citations,
-  }));
+  };
+  const receipt = parseOfficialReceipt(serializeOfficialReceipt(input));
   assert.equal(receipt.responseId, "resp-many");
   assert.equal(receipt.citationSetState, "partial");
   assert.ok(receipt.citations.length > 0 && receipt.citations.length < citations.length);
   assert.deepEqual(receipt.citations, citations.slice(0, receipt.citations.length));
   assert.equal(receipt.searchResults, undefined);
+
+  const annotated = serializeOfficialReceipt({
+    ...input,
+    citations: citations.map((citation) => ({
+      ...citation,
+      anchors: Array.from({ length: 40 }, (_, start) => ({ partStart: 0, partLength: 40, start, end: start + 1 })),
+    })),
+  });
+  assert.ok(annotated.length <= 8000);
+  const annotatedReceipt = parseOfficialReceipt(annotated);
+  assert.equal(annotatedReceipt.citationSetState, receipt.citationSetState);
+  assert.deepEqual(annotatedReceipt.citations.map(({ url, title, position }) => ({ url, title, position })), receipt.citations);
 });
 
 test("native citations reflect every answer segment and the frozen channel capability", () => {
@@ -371,6 +395,33 @@ test("native citations reflect every answer segment and the frozen channel capab
     assert.equal(sample.rawText, parts.map((part) => part.text).join("") || "官方回答 segments", name);
     assert.equal(sample.citationSetState, expected, name);
     assert.deepEqual(sample.citations.map((item) => item.url), urls, name);
+  }
+});
+
+test("invalid or ambiguous offsets preserve the native link and its completeness", () => {
+  const url = "https://native.example/guide";
+  for (const [name, text, offset, anchors] of [
+    ["missing index", "甲😀乙", { start_index: 0 }],
+    ["out of range", "甲😀乙", { start_index: 0, end_index: 500 }],
+    ["ambiguous character unit", "甲😀乙", { start_index: 1, end_index: 2 }],
+    ["unrecognized character unit", "甲乙丙", { start_index: 1, end_index: 2, index_unit: "bytes" }],
+    ["split surrogate", "甲😀乙", { start_index: 2, end_index: 3, index_unit: "utf16" }],
+    ["invalid offset type", "甲乙丙", { start_index: "0", end_index: 1 }],
+    ["same boundaries for either character unit", "甲乙😀", { start_index: 0, end_index: 1 },
+      [{ partStart: 0, partLength: 4, start: 0, end: 2 }]],
+  ]) {
+    const sample = interpretOfficialPayload({
+      httpStatus: 200, requestedModel: "fixture-model", requestedNetworkMode: "on",
+      citationCapability: "complete", priceTable, currency: "CNY", upperMinor: 100,
+      payload: payload("positions", undefined, {
+        output: [message(textPart(text, [{ type: "url_citation", url, ...offset }]))],
+      }),
+    });
+    const receipt = parseOfficialReceipt(serializeOfficialReceipt(sample));
+    assert.equal(sample.disposition, "adopted", name);
+    assert.equal(sample.rawText, text, name);
+    assert.equal(receipt.citationSetState, "complete", name);
+    assert.deepEqual(receipt.citations, [{ url, title: null, position: 1, ...(anchors && { anchors }) }], name);
   }
 });
 
@@ -597,7 +648,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     });
     assert.deepEqual(receipts.filter(({ code }) => code === "Q01").map(({ receipt }) => receipt), Array(2).fill({
       responseId: "resp-Q01", reportedModel: { state: "reported", value: "fixture-model" }, networkTrigger: "triggered", citationSetState: "complete",
-      citations: [{ url: "https://docs.example/guide#spec", title: "来源", position: 1 }],
+      citations: [{ url: citedUrl, title: "来源", position: 1, anchors: citedAnchors }],
     }));
     const cache = memoryCache();
     const ingest = (slotId) => ingestAdoptedObservation(db, owner, {
@@ -614,6 +665,10 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.deepEqual(evidence.citations.map(({ rawUrl, normalizedUrl, citationOrigin }) => ({ rawUrl, normalizedUrl, citationOrigin })), [{
       rawUrl: "https://docs.example/guide#spec", normalizedUrl: "https://docs.example/guide", citationOrigin: "provider_native",
     }]);
+    assert.equal(evidence.observation.answerText, citedParts.join(""));
+    assert.equal(evidence.observation.fingerprint, fingerprintAnswer(evidence.observation.questionText, citedParts.join("")));
+    const ranges = evidence.citationPassages[evidence.citations[0].id];
+    assert.deepEqual(ranges.map(({ start, end }) => evidence.observation.answerText.slice(start, end)), citedPassages);
     for (const [code, state] of [["Q02", "complete"], ["Q03", "missing"]]) {
       const saved = receipts.filter((entry) => entry.code === code).map((entry) => entry.receipt);
       assert.deepEqual(saved.map((receipt) => [receipt.citationSetState, receipt.citations.length]), [[state, 0], [state, 0]], code);

@@ -7,6 +7,10 @@ import { interpretOfficialPayload, serializeOfficialReceipt } from "../../src/li
 import { recordCapability } from "../../src/features/capabilities/commands.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
+  fingerprintAnswer,
+  officialAttemptCapture,
+} from "../../src/features/evidence/rules.ts";
+import {
   appendReferenceLink,
   ingestAdoptedObservation,
   readObservation,
@@ -15,7 +19,6 @@ import {
   updateCitationOwnership,
 } from "../../src/features/evidence/commands.ts";
 import { scopedObservationQuery } from "../../src/features/evidence/dao.ts";
-import { officialAttemptCapture } from "../../src/features/evidence/rules.ts";
 import { readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
 import { changeMaintenanceGrant } from "../../src/features/maintenance/core.ts";
 import { acceptMonitoringRun, previewMonitoringRun } from "../../src/features/monitoring/commands.ts";
@@ -183,8 +186,14 @@ for (const kind of ["sqlite", "postgresql"]) {
         geo_sampling: { citation_support: "complete" },
         usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
         output: [{ type: "message", content: [
-          { type: "output_text", text: "甲可考虑；", annotations: [{ type: "url_citation", url: "https://yi.example.com/observed?version=2&utm_source=fixture#spec" }] },
-          { type: "output_text", text: "乙不适合本需求。", annotations: [] },
+          { type: "output_text", text: "甲可考虑；", annotations: [{
+            type: "url_citation", url: "https://yi.example.com/observed?version=2&utm_source=fixture#spec",
+            start_index: 0, end_index: 3,
+          }] },
+          { type: "output_text", text: "乙不适合本需求。", annotations: [{
+            type: "url_citation", url: "https://yi.example.com/observed?version=2#another",
+            start_index: 1, end_index: 3,
+          }] },
         ] }],
       },
     });
@@ -287,6 +296,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(completeRead.capture.currency, "CNY");
     assert.equal(completeRead.observation.capturedAt, time);
     assert.deepEqual(completeRead.citations, complete.citations);
+    assert.deepEqual(completeRead.citationPassages, {});
     assert.equal(completeRead.latestAnalysis.mentioned, "true");
     assert.equal(completeRead.latestAnalysis.recommended, "true");
     assert.equal(completeRead.latestAnalysis.ruleVersion, "s-m0-06-v2");
@@ -373,6 +383,20 @@ for (const kind of ["sqlite", "postgresql"]) {
       rawUrl: "https://yi.example.com/observed?version=2&utm_source=fixture#spec",
       normalizedUrl: "https://yi.example.com/observed?version=2",
     }]);
+    const answer = "甲可考虑；乙不适合本需求。";
+    assert.equal(partial.observation.answerText, answer);
+    assert.equal(partial.observation.fingerprint, fingerprintAnswer(partial.observation.questionText, answer));
+    assert.deepEqual(partial.citationPassages[partial.citations[0].id]
+      .map(({ start, end }) => answer.slice(start, end)), ["甲可考虑", "不适合"]);
+    assert.equal(await readObservation(db, outsider, partial.observation.id), null);
+
+    // Misaligned attempt text cannot provide locations for an immutable answer.
+    await queryWithParameters(db, "UPDATE monitoring_attempt SET raw_text = ? WHERE id = ?",
+      ["A different answer", partial.observation.attemptId]);
+    const misaligned = await readObservation(db, owner, partial.observation.id);
+    assert.deepEqual(misaligned.citationPassages, {});
+    assert.equal(misaligned.observation.fingerprint, partial.observation.fingerprint);
+    assert.deepEqual(misaligned.citations, partial.citations);
 
     const replay = await ingestAdoptedObservation(db, owner, ingestInput(complete.observation.slotId), clock, cache);
     assert.equal(replay.replayed, true);
