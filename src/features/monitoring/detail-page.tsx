@@ -19,6 +19,7 @@ import { RunDetailStatus } from "./detail-status";
 import { samplingCostMessageKey } from "./failure-contract";
 import { formatMinorUnits } from "./format";
 import { RunControls } from "./run-controls";
+import { readRunLedgerFilters, runLedgerHref, runStatusLabel } from "./run-ledger";
 import { readOwnedRun } from "./service";
 
 const panelClass = "min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-5";
@@ -28,7 +29,10 @@ export async function generateMetadata() {
   return { title: t("detailTitle"), robots: { index: false, follow: false } };
 }
 
-export default async function MonitoringRunPage({ params }: { params: Promise<{ runId: string }> }) {
+export default async function MonitoringRunPage({ params, searchParams }: {
+  params: Promise<{ runId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const session = await requireSession();
   const { runId } = await params;
   const locale = await getLocale();
@@ -38,6 +42,8 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
   const result = await readOwnedRun(session.user.id, runId);
   if (!result) notFound();
   if ("traceId" in result && result.traceId) return <RunDetailStatus state="failed" traceId={result.traceId} />;
+  const query = await searchParams;
+  const ledgerFilters = query.brandId === result.brandId ? readRunLedgerFilters(query) : null;
   const questions = [...new Map(result.slots.map((slot) => [slot.questionId, slot])).values()];
   const channels = [...new Map(result.slots.map((slot) => [
     `${slot.channelId}:${slot.channelVersion}`,
@@ -90,10 +96,6 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
     console.error("monitoring-run-references-unavailable", { traceId });
     return <RunDetailStatus state="failed" traceId={traceId} />;
   }
-  const statusLabel = {
-    queued: "statusQueued", running: "statusRunning", paused: "statusPaused", succeeded: "statusSucceeded",
-    partial: "statusPartial", failed: "statusFailed", cancelled: "statusCancelled",
-  } as const;
   const slotLabel = {
     queued: "slotQueued", running: "slotRunning", paused: "slotPaused", succeeded: "slotSucceeded",
     failed: "slotFailed", cancelled: "slotCancelled", reconciliation_required: "slotReconciliation",
@@ -102,14 +104,19 @@ export default async function MonitoringRunPage({ params }: { params: Promise<{ 
   return (
     <div className="min-w-0 space-y-5">
       <header className="space-y-3">
-        <Button asChild variant="outline">
-          <Link href={`/dashboard/monitoring/new?brandId=${result.brandId}`} prefetch={false}>{t("back")}</Link>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline">
+            <Link href={runLedgerHref(result.brandId, ledgerFilters ?? {})} prefetch={false}>{t("ledgerBack")}</Link>
+          </Button>
+          <Button asChild variant="outline">
+            <Link href={`/dashboard/monitoring/new?brandId=${result.brandId}`} prefetch={false}>{t("back")}</Link>
+          </Button>
+        </div>
         <h1 className="text-2xl font-semibold tracking-tight">{t("detailTitle")}</h1>
       </header>
       <section className={panelClass}>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="secondary">{t(statusLabel[result.status])}</Badge>
+          <Badge variant="secondary">{t(runStatusLabel[result.status])}</Badge>
           <p className="text-sm text-muted-foreground">{t(result.samplingComplete === 1 ? "samplingComplete" : "samplingIncomplete")}</p>
         </div>
         <p className="text-sm">{t(result.track)}</p>

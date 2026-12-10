@@ -224,9 +224,11 @@ export async function scopedWorkspaceBrandUnavailable(
 ) {
   if (!requestPath) return false;
   const url = new URL(requestPath, "http://localhost");
-  const viewerPath = brandViewerWorkspacePaths.has(url.pathname);
+  const requiresExplicitBrand = url.pathname === "/dashboard/monitoring/runs";
+  const viewerPath = requiresExplicitBrand || brandViewerWorkspacePaths.has(url.pathname);
   if (!viewerPath && !brandScopedWorkspacePaths.has(url.pathname)) return false;
   const brandIds = url.searchParams.getAll("brandId");
+  if (requiresExplicitBrand && !brandIdSchema.safeParse(brandIds[0]).success) return true;
   if (brandIds.length === 0) return false;
   if (brandIds.length > 1) return true;
   const raw = brandIds[0]?.trim() ?? "";

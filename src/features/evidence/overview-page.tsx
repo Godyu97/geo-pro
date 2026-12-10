@@ -6,6 +6,7 @@ import { formatDateTime, formatNumber, formatPercent } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { workspaceBrandViewer } from "../team-access/brand-scope";
+import { runLedgerHref } from "../monitoring/run-ledger";
 import { Button } from "@/components/ui/button";
 import { TaskSummaryList } from "../optimization/task-summary.tsx";
 import { answerListPath, clusterLabel } from "./answer-list.ts";
@@ -123,7 +124,8 @@ export default async function EvidenceOverviewPage({
   const locale = await getLocale();
   const t = await getTranslator("evidenceOverview");
   const te = await getTranslator("evidence");
-  const labels = getMessages(locale).evidenceOverview;
+  const messages = getMessages(locale);
+  const labels = messages.evidenceOverview;
   const connection = getConnection();
   const requested = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
   const scope = await workspaceBrandViewer(connection, session.user.id, requested);
@@ -148,7 +150,10 @@ export default async function EvidenceOverviewPage({
   }
 
   const parsed = overviewScopeFromSearch(params, { brandId, sourceMode: "model_api" });
-  const related = relatedLinks(t, brandId, Boolean(requested));
+  const related = [
+    { href: runLedgerHref(brandId), label: messages.monitoring.ledgerTitle },
+    ...relatedLinks(t, brandId, Boolean(requested)),
+  ];
   if (!parsed.success) {
     return (
       <EvidenceCanvas

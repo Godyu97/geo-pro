@@ -5,6 +5,7 @@ import { brandIdSchema } from "@/features/brands/contracts";
 import { requireSession } from "@/lib/auth/session";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { MonitoringRegistration } from "../monitoring/registration";
+import { runLedgerHref } from "../monitoring/run-ledger";
 import { readRegistration } from "../monitoring/service";
 import { RunConfirmForm } from "./run-confirm";
 import { readUserCapabilities } from "./service";
@@ -123,13 +124,18 @@ export default async function RunConfirmPage({ searchParams }: { searchParams: P
             {t("openSettings")}
           </Link>
           {registration.kind === "ready" && (
-            <Link
-              href={`/dashboard/settings/usage?brandId=${encodeURIComponent(registration.brand.id)}`}
-              prefetch={false}
-              className={relatedLinkClass}
-            >
-              {tq("openUsage")}
-            </Link>
+            <>
+              <Link href={runLedgerHref(registration.brand.id)} prefetch={false} className={relatedLinkClass}>
+                {tm("ledgerTitle")}
+              </Link>
+              <Link
+                href={`/dashboard/settings/usage?brandId=${encodeURIComponent(registration.brand.id)}`}
+                prefetch={false}
+                className={relatedLinkClass}
+              >
+                {tq("openUsage")}
+              </Link>
+            </>
           )}
         </nav>
       </header>

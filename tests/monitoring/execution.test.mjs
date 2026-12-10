@@ -18,10 +18,12 @@ import {
   redoMonitoringAnalysis,
 } from "../../src/features/monitoring/execution.ts";
 import { monitoringFailureBody, monitoringSuccessCostNotice, samplingCostMessageKey } from "../../src/features/monitoring/failure-contract.ts";
+import { RunLedgerDao } from "../../src/features/monitoring/run-ledger-dao.ts";
 import { closedOfficialPort } from "../../src/features/monitoring/transport.ts";
 import zhCN from "../../src/lib/i18n/messages/zh-CN.json" with { type: "json" };
 import { PromptDao } from "../../src/features/prompts/dao.ts";
 import { updateQuota } from "../../src/features/quotas/commands.ts";
+import { authorizeBrandViewer } from "../../src/features/team-access/brand-scope.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -165,6 +167,30 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(reread.slotCount, 4);
     assert.equal(reread.slots.filter((slot) => slot.status === "succeeded").length, 3);
     assert.equal((await readMonitoringRun(db, outsider, accepted.id)).error, "NOT_FOUND");
+
+    const scope = await authorizeBrandViewer(db, owner, brand);
+    assert.ok(scope);
+    let ledgerQueries = 0;
+    const ledger = new RunLedgerDao({
+      kind,
+      query(sql, values) {
+        ledgerQueries++;
+        return db.query(sql, values);
+      },
+    });
+    const filters = { status: executed.status, track: "model_api", channelId: verified.channelId, attention: "1" };
+    const ledgerResult = await ledger.list(scope, filters);
+    assert.equal(ledgerQueries, 3);
+    assert.equal(ledgerResult.items.length, 1);
+    const [ledgerRun] = ledgerResult.items;
+    assert.equal(ledgerRun.id, accepted.id);
+    assert.equal(ledgerRun.promptSetId, setId);
+    assert.equal(ledgerRun.channels[0].displayName, verified.displayName);
+    assert.deepEqual(ledgerRun.slots, { succeeded: 3, failed: 0, pending: 1, waiting: 0, cancelled: 0 });
+    assert.deepEqual(ledgerRun.cost, { runId: accepted.id, known: 1, pending: 0, unknown: 1 });
+    assert.deepEqual(await ledger.list(scope, { ...filters, page: 2 }), { items: [], hasNext: false });
+    assert.deepEqual(await ledger.list(scope, { ...filters, track: "consumer_ui" }), { items: [], hasNext: false });
+
     const closed = await executeMonitoringRun(db, owner, accepted.id, closedOfficialPort(), clock);
     assert.equal(closed.error, "REAL_CHANNEL_CLOSED");
     assert.equal(sampler.calls.length, 4);

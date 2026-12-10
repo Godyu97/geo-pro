@@ -31,6 +31,7 @@ import {
   readinessStepLabel,
 } from "@/features/monitoring/brand-readiness";
 import { readBrandMonitoringReadiness } from "@/features/monitoring/service";
+import { runLedgerHref } from "@/features/monitoring/run-ledger";
 import { readPilotAdmission, type PilotAdmissionItem } from "./pilot-admission";
 import { brandUnavailable, readBrandData, readDeletionPreview, readDeletionRecovery, readNewBrandWorkspace } from "./service";
 import type { RetentionView } from "./dao";
@@ -585,6 +586,7 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
       { href: href + "/facts", label: factsTitle },
       { href: href + "/questions", label: questionsTitle },
       { href: `/dashboard/monitoring/overview?${brandQuery}`, label: allMessages.evidenceOverview.title },
+      { href: runLedgerHref(id), label: monitoring("ledgerTitle") },
       { href: `/dashboard/content?${brandQuery}`, label: allMessages.content.title },
       { href: `/dashboard/reports?${brandQuery}`, label: allMessages.reports.title },
       { href: `/dashboard/assistant?${brandQuery}`, label: allMessages.assistant.title },
