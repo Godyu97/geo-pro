@@ -430,7 +430,12 @@ test("authorized member registers delivery linked to snapshot and export job, ow
 
     const exportJobId = randomUUID();
     const exportOperationId = randomUUID();
-    const versionId = randomUUID();
+    const { versionId, packageId } = JSON.parse(execFileSync(process.execPath, [
+      "--conditions=react-server",
+      "scripts/e2e-m0-fixture.mjs",
+      "content-package",
+      JSON.stringify({ userId: owner.id, brandId }),
+    ], { encoding: "utf8" })) as { versionId: string; packageId: string };
     const nowIso = new Date().toISOString();
     await sql`
       insert into content_export_job (
@@ -445,7 +450,7 @@ test("authorized member registers delivery linked to snapshot and export job, ow
           checkedAt: nowIso,
         })},
         ${JSON.stringify([versionId])},
-        ${JSON.stringify([randomUUID()])},
+        ${JSON.stringify([packageId])},
         null, ${nowIso}, ${nowIso}
       )`;
 

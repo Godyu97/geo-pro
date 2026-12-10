@@ -27,6 +27,24 @@ const snapshotIntents = ["business_loop", "diagnostic"] as const;
 const snapshotTracks = ["model_api", "consumer_ui"] as const;
 const exportJobStatuses = ["queued", "ready", "failed"] as const;
 
+function formalExportResultCondition(kind: QueryConnection["kind"]) {
+  const ids = "ej.result_package_ids_json";
+  const results = kind === "postgresql"
+    ? `json_array_elements_text((CASE WHEN ${ids} IS JSON ARRAY THEN ${ids} ELSE '[]' END)::json) AS result(value)`
+    : `json_each(CASE WHEN json_valid(${ids}) THEN
+         CASE WHEN json_type(${ids}) = 'array' THEN ${ids} ELSE '[]' END
+       ELSE '[]' END) AS result`;
+  // A delivery links the entire export. Every recorded result must resolve to a formal package.
+  return `ej.status = 'ready' AND EXISTS (
+    SELECT COUNT(*)
+    FROM ${results}
+    LEFT JOIN content_delivery_package p
+      ON p.id = result.value AND p.brand_id = ej.brand_id AND p.owner_id = ej.owner_id
+      AND p.kind = 'formal' AND p.non_publishable = 0
+    HAVING COUNT(*) > 0 AND COUNT(DISTINCT p.id) = COUNT(*)
+  )`;
+}
+
 const ownerDeliveryRow = z.object({
   id: brandIdSchema,
   brandId: brandIdSchema,
@@ -338,12 +356,14 @@ export class DeliveryDao {
   async exportJobsForBrands(brandIds: readonly string[]): Promise<DeliveryExportJobOption[]> {
     if (!brandIds.length) return [];
     const rows = await this.query(
-      `SELECT id, brand_id AS "brandId", operation_id AS "operationId", status,
-          preflight_json AS "preflightJson", chosen_subset_json AS "chosenSubsetJson",
-          result_package_ids_json AS "resultPackageIdsJson", updated_at AS "updatedAt"
-       FROM content_export_job
-       WHERE brand_id IN (${brandIds.map(() => "?").join(", ")}) AND status = 'ready'
-       ORDER BY updated_at DESC, id DESC
+      `SELECT ej.id, ej.brand_id AS "brandId", ej.operation_id AS "operationId", ej.status,
+          ej.preflight_json AS "preflightJson", ej.chosen_subset_json AS "chosenSubsetJson",
+          ej.result_package_ids_json AS "resultPackageIdsJson", ej.updated_at AS "updatedAt"
+       FROM content_export_job ej
+       JOIN brand b ON b.id = ej.brand_id AND b.owner_id = ej.owner_id
+       WHERE ej.brand_id IN (${brandIds.map(() => "?").join(", ")})
+         AND ${formalExportResultCondition(this.db.kind)}
+       ORDER BY ej.updated_at DESC, ej.id DESC
        LIMIT ?`,
       [...brandIds, deliveryListLimit],
     );
@@ -388,7 +408,8 @@ export class DeliveryDao {
       params.push(row.snapshotId);
     }
     if (row.exportJobId !== null) {
-      joins.push("JOIN content_export_job ej ON ej.id = ? AND ej.brand_id = b.id AND ej.status = 'ready'");
+      joins.push(`JOIN content_export_job ej ON ej.id = ? AND ej.brand_id = b.id AND ej.owner_id = b.owner_id
+        AND ${formalExportResultCondition(this.db.kind)}`);
       params.push(row.exportJobId);
     }
     params.push(row.brandId, row.ownerId);

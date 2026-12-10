@@ -32,6 +32,7 @@ import {
 } from "../../src/features/commercial/delivery-dao.ts";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
+import { seedContentVersionAndPackage } from "../content/package-fixture.mjs";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
 
 const time = "2026-11-23T06:00:00.000Z";
@@ -179,11 +180,12 @@ async function addSnapshot(db, { brandId, ownerId, track = "model_api", grade = 
   return { retestId, snapshotId };
 }
 
-async function addExportJob(db, { brandId, ownerId, status = "ready", title = "交付批次标题合成", packageCount = 1 }) {
+async function addExportJob(db, { brandId, ownerId, status = "ready", title = "交付批次标题合成", packages = [],
+  resultPackageIdsJson = JSON.stringify(packages.map(({ packageId }) => packageId)) }) {
   const jobId = randomUUID();
   const operationId = randomUUID();
-  const versionId = randomUUID();
-  const packageIds = Array.from({ length: packageCount }, () => randomUUID());
+  const versionIds = packages.map(({ versionId }) => versionId);
+  const versionId = versionIds[0] ?? randomUUID();
   const selectionJson = JSON.stringify({ versionIds: [versionId], mode: "formal" });
   const preflightJson = JSON.stringify({
     items: [{ versionId, title, status: "approved", targetChannel: "primary_page", kind: "formal", eligible: true }],
@@ -191,7 +193,6 @@ async function addExportJob(db, { brandId, ownerId, status = "ready", title = "�
     checkedAt: time,
   });
   const chosenSubsetJson = JSON.stringify([versionId]);
-  const resultPackageIdsJson = JSON.stringify(packageIds);
   await queryWithParameters(
     db,
     `INSERT INTO content_export_job (
@@ -200,7 +201,7 @@ async function addExportJob(db, { brandId, ownerId, status = "ready", title = "�
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
     [jobId, brandId, ownerId, operationId, status, selectionJson, preflightJson, chosenSubsetJson, resultPackageIdsJson, time, later],
   );
-  return { jobId, operationId, title, packageCount };
+  return { jobId, operationId };
 }
 
 async function countOf(db, table) {
@@ -261,9 +262,23 @@ for (const kind of ["sqlite", "postgresql"]) {
 
       const snapA = await addSnapshot(db, { brandId: brandA, ownerId: ownerA, track: "model_api", grade: "exploratory" });
       const snapB = await addSnapshot(db, { brandId: brandB, ownerId: ownerB, track: "consumer_ui", grade: "incomparable" });
-      const jobA = await addExportJob(db, { brandId: brandA, ownerId: ownerA, status: "ready", title: "内容交付批甲", packageCount: 2 });
-      const queuedJobA = await addExportJob(db, { brandId: brandA, ownerId: ownerA, status: "queued", title: "排队未导出批", packageCount: 0 });
-      const jobB = await addExportJob(db, { brandId: brandB, ownerId: ownerB, status: "ready", title: "秘密内容交付批乙", packageCount: 1 });
+      const formal = await seedContentVersionAndPackage(db, brandA, ownerA, time);
+      const secondFormal = await seedContentVersionAndPackage(db, brandA, ownerA, time);
+      const review = await seedContentVersionAndPackage(db, brandA, ownerA, time, "review");
+      const otherFormal = await seedContentVersionAndPackage(db, brandB, ownerB, time);
+      const sameBrand = { brandId: brandA, ownerId: ownerA };
+      const jobA = await addExportJob(db, { ...sameBrand, title: "内容交付批甲", packages: [formal, secondFormal] });
+      const jobB = await addExportJob(db, { brandId: brandB, ownerId: ownerB, packages: [otherFormal] });
+      const ineligibleJobs = await Promise.all([
+        addExportJob(db, { ...sameBrand, status: "queued", packages: [formal] }),
+        addExportJob(db, { ...sameBrand, packages: [review] }),
+        addExportJob(db, { ...sameBrand, packages: [formal, review] }),
+        addExportJob(db, { ...sameBrand, packages: [formal, otherFormal] }),
+        addExportJob(db, { ...sameBrand, packages: [formal, { ...formal, packageId: randomUUID() }] }),
+        addExportJob(db, { ...sameBrand, packages: [formal, formal] }),
+        addExportJob(db, { ...sameBrand }),
+        addExportJob(db, { ...sameBrand, resultPackageIdsJson: "bad json" }),
+      ]);
 
       assert.equal(deliveryRegistrationInput({ brandId: brandA, title: titleA, paid: true }).error, "INVALID_INPUT");
       assert.equal(await countOf(db, "brand_delivery"), 0);
@@ -280,10 +295,12 @@ for (const kind of ["sqlite", "postgresql"]) {
         await registerBrandDelivery(db, memberA, { brandId: brandA, title: titleA, exportJobId: jobB.jobId }, time),
         { error: "NOT_FOUND" },
       );
-      assert.deepEqual(
-        await registerBrandDelivery(db, memberA, { brandId: brandA, title: titleA, exportJobId: queuedJobA.jobId }, time),
-        { error: "NOT_FOUND" },
-      );
+      for (const { jobId } of ineligibleJobs) {
+        assert.deepEqual(
+          await registerBrandDelivery(db, memberA, { brandId: brandA, title: titleA, exportJobId: jobId }, time),
+          { error: "NOT_FOUND" },
+        );
+      }
       assert.equal(await countOf(db, "brand_delivery"), 0);
 
       // member registers delivery linked to snapshot + exportJob of brandA
@@ -312,7 +329,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(ownerWorkspace.deliveries.length, 1);
       assert.equal(ownerWorkspace.deliveries[0].id, memberCreated.delivery.id);
       assert.equal(ownerWorkspace.snapshots.length, 1);
-      assert.equal(ownerWorkspace.exportJobs.length, 1);
+      assert.deepEqual(ownerWorkspace.exportJobs.map(({ id }) => id), [jobA.jobId]);
       assert.equal(ownerWorkspace.writableBrandIds.includes(brandA), true);
 
       const acceptedWatch = watch(db);

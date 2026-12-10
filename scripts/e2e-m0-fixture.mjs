@@ -10,6 +10,7 @@ import { saveSamplingPlan } from "../src/features/sampling-plans/commands.ts";
 import { driveDueSamplingWindow } from "../src/features/sampling-plans/due-commands.ts";
 import { grantBrandMember } from "../src/features/team-access/commands.ts";
 import { getConnection, queryWithParameters } from "../src/lib/db/connection.ts";
+import { seedContentVersionAndPackage } from "../tests/content/package-fixture.mjs";
 import { seedVerifiedPublication } from "../tests/reports/publication-fixture.mjs";
 import { correctRecommendation, saveComparisonFixture, saveLateObservation, saveLegacySnapshot, saveSnapshotHistory } from "../tests/reports/saved-observations.mjs";
 
@@ -265,6 +266,10 @@ try {
     [unknown ? "unknown" : "safe_failure", unknown ? null : 0, unknown ? "unknown" : "known", payload.runId, slots[0].id]);
     await queryWithParameters(db, `UPDATE monitoring_slot SET status = ? WHERE id = ?`, [toStatus, slots[0].id]);
     process.stdout.write(JSON.stringify({ updated: true }));
+  } else if (command === "content-package") {
+    const { userId, brandId } = payload;
+    const result = await seedContentVersionAndPackage(db, brandId, userId, new Date().toISOString());
+    process.stdout.write(JSON.stringify(result));
   } else if (command === "content-plan-fixture") {
     const { userId, brandId, ownedUrl, legacyCluster, legacyUrl } = payload;
     const now = new Date().toISOString();
