@@ -18,11 +18,17 @@ const channelRefSchema = z.strictObject({
   version: z.int().positive(),
 });
 
+export const samplingProtocolRefSchema = z.strictObject({
+  protocolId: brandIdSchema,
+  version: z.int().positive().max(2_147_483_647),
+});
+
 export const previewRequestSchema = z.strictObject({
   action: z.literal("preview"),
   brandId: brandIdSchema,
   track: monitoringTrackSchema,
   promptSetId: brandIdSchema,
+  samplingProtocol: samplingProtocolRefSchema.optional(),
   repeats: repeatSchema,
   requestedNetworkMode: z.enum(networkModes),
   channelIds: z.array(brandIdSchema).min(1).max(5),
@@ -35,6 +41,7 @@ export const previewSnapshotSchema = z.strictObject({
   track: monitoringTrackSchema,
   promptSetId: brandIdSchema,
   promptSetVersion: z.int().positive(),
+  samplingProtocol: samplingProtocolRefSchema.optional(),
   repeats: repeatSchema,
   requestedNetworkMode: z.enum(networkModes),
   channels: z.array(channelRefSchema).min(1).max(5),
@@ -66,6 +73,7 @@ export const monitoringErrors = {
   OPERATION_CONFLICT: 409, CHANNEL_UNVERIFIED: 409, PREVIEW_EXPIRED: 409,
   VERSION_CONFLICT: 409, QUOTA_INSUFFICIENT: 409, NO_TRUSTED_CEILING: 409, NETWORK_REQUIRED: 409,
   EMAIL_UNVERIFIED: 409, NOT_READY: 409, NOT_ENTITLED: 409, REAL_CHANNEL_CLOSED: 409,
+  PROTOCOL_UNAVAILABLE: 409, PROTOCOL_REGION_MISMATCH: 409,
   SERVICE_UNAVAILABLE: 503,
 } as const;
 export type MonitoringError = keyof typeof monitoringErrors;

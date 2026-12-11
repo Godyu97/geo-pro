@@ -60,6 +60,8 @@ const codeKey: Record<MonitoringError, MonitoringFailureStepKey> = {
   QUOTA_INSUFFICIENT: "nextStepAdjustScope",
   NO_TRUSTED_CEILING: "nextStepConfirmCeiling",
   NETWORK_REQUIRED: "nextStepReview",
+  PROTOCOL_UNAVAILABLE: "nextStepReview",
+  PROTOCOL_REGION_MISMATCH: "nextStepReview",
   EMAIL_UNVERIFIED: "nextStepVerifyEmail",
   NOT_READY: "nextStepAddPrimary",
   NOT_ENTITLED: "nextStepRequestQuota",

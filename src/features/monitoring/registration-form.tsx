@@ -12,10 +12,13 @@ import { createTranslator } from "@/lib/i18n/translate";
 import { createOperationId } from "@/lib/operation-id";
 import type { PreviewSnapshot } from "./contracts";
 import { formatMinorUnits } from "./format";
+import type { SamplingProtocolView } from "./protocol-contracts";
 import type { PlanRegistrationError, PlanRegistrationPreset } from "./service";
 
 type Copy = Messages["monitoring"];
 type SetOption = { id: string; version: number; region: string; language: string; questionCount: number; naturalCount: number };
+type ProtocolOption = Pick<SamplingProtocolView,
+  "id" | "protocolId" | "version" | "targetRegion" | "timezone" | "newSessionRequired" | "searchRequired">;
 type ChannelOption = { channelId: string; kind: "model_api" | "consumer_ui" | "custom_pipeline"; displayName: string; eligibility: string; version: number };
 type GrantOption = { version: number; currency: string; countLimit: number; budgetMinor: number; reserved: number; committedMinor: number } | null;
 type RecentRun = {
@@ -28,14 +31,16 @@ const inputClass = "h-10 bg-background";
 const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center aria-disabled:opacity-60";
 
 export function RegistrationForm({
-  locale, messages, brandId, brandName, sets, channels, grant, recent, emailVerified, canWrite = true,
+  locale, messages, protocolMessages, brandId, brandName, sets, protocols, channels, grant, recent, emailVerified, canWrite = true,
   initialPromptSetId, promptSetMismatch = false, planPreset = null, planError = null,
 }: {
   locale: Locale;
   messages: Copy;
+  protocolMessages: Messages["samplingProtocols"];
   brandId: string;
   brandName: string;
   sets: SetOption[];
+  protocols: ProtocolOption[];
   channels: ChannelOption[];
   grant: GrantOption;
   recent: RecentRun[];
@@ -47,6 +52,7 @@ export function RegistrationForm({
   planError?: PlanRegistrationError | null;
 }) {
   const t = createTranslator(locale, messages);
+  const tp = createTranslator(locale, protocolMessages);
   const router = useRouter();
   const planBlocked = Boolean(planError);
   const resolvedInitialSetId = planBlocked || promptSetMismatch
@@ -55,6 +61,7 @@ export function RegistrationForm({
       ? initialPromptSetId
       : (sets[0]?.id ?? ""));
   const [setId, setSetId] = useState(resolvedInitialSetId);
+  const [protocolVersionId, setProtocolVersionId] = useState("");
   const [track, setTrack] = useState<"model_api" | "consumer_ui">(planPreset?.track ?? "model_api");
   const [selected, setSelected] = useState<string[]>(planBlocked ? [] : (planPreset?.channelIds ?? []));
   const [repeats, setRepeats] = useState<number>(planPreset?.repeats ?? 1);
@@ -65,6 +72,7 @@ export function RegistrationForm({
   const [status, setStatus] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const visible = channels.filter((item) => item.kind === track);
+  const protocol = protocols.find((item) => item.id === protocolVersionId);
 
   function edit(update: () => void) {
     update();
@@ -88,6 +96,7 @@ export function RegistrationForm({
     const ceiling = track === "model_api" ? { currency, upperMinor: Number(upper) } : null;
     const body = action === "preview" || !preview ? {
       action: "preview", brandId, track, promptSetId: setId, repeats, requestedNetworkMode: network,
+      ...(protocol && { samplingProtocol: { protocolId: protocol.protocolId, version: protocol.version } }),
       channelIds: selected, ceiling,
     } : { action: "accept", ...preview.snapshot, token: preview.token, operationId: preview.operationId };
     try {
@@ -179,6 +188,31 @@ export function RegistrationForm({
             ))}
           </select>
         </label>
+        <div className="min-w-0 space-y-1.5 text-sm">
+          <label htmlFor="registration-protocol" className="block font-medium">{t("selectProtocol")}</label>
+          <select
+            id="registration-protocol"
+            className={selectClass}
+            value={protocol?.id ?? ""}
+            aria-describedby={protocol ? "registration-protocol-conditions" : undefined}
+            onChange={(event) => edit(() => setProtocolVersionId(event.target.value))}
+          >
+            <option value="">{t("noProtocolSelected")}</option>
+            {protocols.map((item) => (
+              <option key={item.id} value={item.id}>
+                {t("frozenProtocol", { id: item.protocolId.slice(0, 8), version: formatNumber(locale, item.version) })}
+                {" · "}{item.targetRegion}
+              </option>
+            ))}
+          </select>
+          {protocol && (
+            <p id="registration-protocol-conditions" className="text-muted-foreground [overflow-wrap:anywhere]">
+              {tp("regionLine", { region: protocol.targetRegion })} · {tp("timezoneLine", { timezone: protocol.timezone })}
+              {" · "}{tp(protocol.newSessionRequired ? "sessionOn" : "sessionOff")}{" "}
+              {tp(protocol.searchRequired ? "searchOn" : "searchOff")}
+            </p>
+          )}
+        </div>
         <fieldset className="min-w-0 space-y-2">
           <legend className="text-sm font-medium">{t("track")}</legend>
           <div className="grid gap-2.5 sm:grid-cols-2">
@@ -290,6 +324,12 @@ export function RegistrationForm({
             region: snapshot.region,
             language: snapshot.language,
           })}</p>
+          {snapshot.samplingProtocol && (
+            <p className="[overflow-wrap:anywhere]">{t("frozenProtocol", {
+              id: snapshot.samplingProtocol.protocolId,
+              version: formatNumber(locale, snapshot.samplingProtocol.version),
+            })}</p>
+          )}
           <ul className="space-y-1">
             {snapshot.channels.map((channel) => (
               <li key={channel.channelId} className="[overflow-wrap:anywhere]">{t("previewChannel", {

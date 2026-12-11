@@ -8,7 +8,7 @@ import { recordCapability } from "../../src/features/capabilities/commands.ts";
 import { changeMaintenanceGrant } from "../../src/features/maintenance/core.ts";
 import { acceptMonitoringRun, previewMonitoringRun, readMonitoringRun } from "../../src/features/monitoring/commands.ts";
 import { previewRequestSchema } from "../../src/features/monitoring/contracts.ts";
-import { previewToken } from "../../src/features/monitoring/rules.ts";
+import { expiresAtFor, previewToken, previewTokenMatches, runFingerprint } from "../../src/features/monitoring/rules.ts";
 import { MonitoringDao } from "../../src/features/monitoring/dao.ts";
 import { classifyMonitoringReadiness, summarizePromptSet } from "../../src/features/monitoring/readiness.ts";
 import { PromptDao } from "../../src/features/prompts/dao.ts";
@@ -86,6 +86,27 @@ test("monitoring input rejects repeats outside 1–3 and extra fields", () => {
   assert.equal(previewRequestSchema.safeParse(command).success, true);
   for (const extra of [{ repeats: 0 }, { repeats: 4 }, { ceiling: { currency: "CNY", upperMinor: -1 } }, { note: "secret" }]) {
     assert.equal(previewRequestSchema.safeParse({ ...command, ...extra }).success, false);
+  }
+});
+
+test("a frozen protocol version is part of the signed preview and run identity", () => {
+  const previousScope = {
+    brandId: randomUUID(), track: "model_api", promptSetId: randomUUID(), promptSetVersion: 1,
+    repeats: 1, requestedNetworkMode: "unknown", channels: [{ channelId: randomUUID(), version: 1 }],
+    grantVersion: 1, ceiling: { currency: "CNY", upperMinor: 1 }, questionCount: 3, naturalCount: 3,
+    region: "CN", language: "zh-CN", previewedAt: time, expiresAt: expiresAtFor(time),
+  };
+  const samplingProtocol = { protocolId: randomUUID(), version: 1 };
+  const snapshot = { ...previousScope, samplingProtocol };
+  const token = previewToken(snapshot, secret);
+  assert.equal(previewTokenMatches(snapshot, token, secret), true);
+  for (const changed of [
+    previousScope,
+    { ...snapshot, samplingProtocol: { ...samplingProtocol, protocolId: randomUUID() } },
+    { ...snapshot, samplingProtocol: { ...samplingProtocol, version: 2 } },
+  ]) {
+    assert.equal(previewTokenMatches(changed, token, secret), false);
+    assert.notEqual(runFingerprint(changed), runFingerprint(snapshot));
   }
 });
 

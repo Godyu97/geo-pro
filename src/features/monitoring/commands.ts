@@ -6,6 +6,7 @@ import { CapabilityDao } from "../capabilities/dao.ts";
 import { formalRunEligibility } from "../capabilities/rules.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import { QuotaDao } from "../quotas/dao.ts";
 import { grantState } from "../quotas/ledger.ts";
 import {
@@ -19,6 +20,7 @@ import {
   type PreviewSnapshot,
 } from "./contracts.ts";
 import { MonitoringDao, type MonitoringAttemptRow, type MonitoringRunRow, type MonitoringSlotRow } from "./dao.ts";
+import { SamplingProtocolDao } from "./protocol-dao.ts";
 import { expiresAtFor, previewToken, previewTokenMatches, runFingerprint, scaleMinor } from "./rules.ts";
 
 type Denied = { error: MonitoringError; next: MonitoringNextStep | null };
@@ -63,6 +65,8 @@ function sameScope(left: PreviewSnapshot, right: PreviewSnapshot) {
     .map((item) => `${item.channelId}.${item.version}`).join(",");
   return left.brandId === right.brandId && left.track === right.track && left.promptSetId === right.promptSetId
     && left.promptSetVersion === right.promptSetVersion && left.repeats === right.repeats
+    && left.samplingProtocol?.protocolId === right.samplingProtocol?.protocolId
+    && left.samplingProtocol?.version === right.samplingProtocol?.version
     && left.requestedNetworkMode === right.requestedNetworkMode && channels(left.channels) === channels(right.channels)
     && left.grantVersion === right.grantVersion
     && left.ceiling?.currency === right.ceiling?.currency && left.ceiling?.upperMinor === right.ceiling?.upperMinor
@@ -72,19 +76,27 @@ function sameScope(left: PreviewSnapshot, right: PreviewSnapshot) {
 
 async function loadScope(
   connection: QueryConnection,
+  actorId: string,
   ownerId: string,
   input: PreviewRequest,
   now: string,
   requireQuota: boolean,
 ): Promise<Prepared | Denied> {
   const monitoring = new MonitoringDao(connection);
-  if (input.track === "model_api" && !(await monitoring.emailVerified(ownerId))) return denied("EMAIL_UNVERIFIED", "verify-email");
+  if (input.track === "model_api" && !(await monitoring.emailVerified(actorId))) return denied("EMAIL_UNVERIFIED", "verify-email");
   if (input.track === "model_api" && !input.ceiling) return denied("NO_TRUSTED_CEILING", "confirm-ceiling");
   if (input.track === "consumer_ui" && input.ceiling) return denied("INVALID_INPUT");
   if (new Set(input.channelIds).size !== input.channelIds.length) return denied("INVALID_INPUT");
 
   const prompt = await new PromptDao(connection, input.brandId).version(input.promptSetId);
   if (!prompt) return denied("NOT_FOUND");
+  if (input.samplingProtocol) {
+    const { protocolId, version } = input.samplingProtocol;
+    const protocol = await new SamplingProtocolDao(connection).versionForOwner(ownerId, protocolId, version);
+    if (protocol?.brandId !== input.brandId || protocol.status !== "frozen") return denied("PROTOCOL_UNAVAILABLE");
+    if (protocol.targetRegion !== prompt.region) return denied("PROTOCOL_REGION_MISMATCH");
+    if (protocol.searchRequired === 1 && input.requestedNetworkMode !== "on") return denied("NETWORK_REQUIRED");
+  }
   const confirmed = prompt.content.questions
     .filter((question) => question.status === "confirmed")
     .sort((left, right) => left.id.localeCompare(right.id));
@@ -128,6 +140,7 @@ async function loadScope(
       track: input.track,
       promptSetId: prompt.id,
       promptSetVersion: prompt.version,
+      ...(input.samplingProtocol && { samplingProtocol: input.samplingProtocol }),
       repeats: input.repeats,
       requestedNetworkMode: input.requestedNetworkMode,
       channels: ordered.map((channel) => ({ channelId: channel.channelId, version: channel.version })),
@@ -162,7 +175,7 @@ export async function previewMonitoringRun(
       const brand = await new QuotaDao(transaction).lockBrand(parsed.brandId, access.ownerId);
       if (!brand) return denied("NOT_FOUND");
       if (brand !== "active") return denied("NOT_ENTITLED");
-      return loadScope(transaction, actorId, parsed, time, false);
+      return loadScope(transaction, actorId, access.ownerId, parsed, time, false);
     });
     if (isDenied(result)) return result;
     return { snapshot: result.snapshot, token: previewToken(result.snapshot, secret) };
@@ -196,6 +209,10 @@ export async function acceptMonitoringRun(
       const quota = new QuotaDao(transaction);
       const brand = await quota.lockBrand(parsed.brandId, access.ownerId);
       if (!brand) return denied("NOT_FOUND");
+      await new TeamAccessDao(transaction).lockBrandActor(actorId, parsed.brandId);
+      const currentAccess = await authorizeMonitoringBrandWrite(transaction, actorId, parsed.brandId, now());
+      if ("error" in currentAccess) return currentAccess;
+      if (currentAccess.ownerId !== access.ownerId) return denied("NOT_FOUND");
       const monitoring = new MonitoringDao(transaction);
       const existing = await monitoring.runByOperation(parsed.brandId, parsed.operationId);
       if (existing) {
@@ -204,11 +221,12 @@ export async function acceptMonitoringRun(
       }
       if (Date.parse(parsed.expiresAt) <= Date.parse(time)) return denied("PREVIEW_EXPIRED", "refresh-preview");
       if (brand !== "active") return denied("NOT_ENTITLED");
-      const current = await loadScope(transaction, actorId, {
+      const current = await loadScope(transaction, actorId, access.ownerId, {
         action: "preview",
         brandId: parsed.brandId,
         track: parsed.track,
         promptSetId: parsed.promptSetId,
+        samplingProtocol: parsed.samplingProtocol,
         repeats: parsed.repeats,
         requestedNetworkMode: parsed.requestedNetworkMode,
         channelIds: parsed.channels.map((channel) => channel.channelId),
@@ -249,6 +267,15 @@ export async function acceptMonitoringRun(
         status: "queued", samplingComplete: 0, createdAt: time,
       };
       await monitoring.insertRun(run);
+      if (current.snapshot.samplingProtocol) {
+        await new SamplingProtocolDao(transaction).insertPin({
+          ...current.snapshot.samplingProtocol,
+          runId,
+          brandId: run.brandId,
+          ownerId: run.ownerId,
+          createdAt: time,
+        });
+      }
       await monitoring.insertSlots(slots);
       await new PromptDao(transaction, parsed.brandId).reference(
         parsed.promptSetId, current.questions.map((question) => question.id), runId,

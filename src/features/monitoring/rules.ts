@@ -32,6 +32,7 @@ export function previewMaterial(snapshot: PreviewSnapshot) {
     snapshot.language,
     snapshot.previewedAt,
     snapshot.expiresAt,
+    ...(snapshot.samplingProtocol ? [snapshot.samplingProtocol.protocolId, snapshot.samplingProtocol.version] : []),
   ].join("|");
 }
 

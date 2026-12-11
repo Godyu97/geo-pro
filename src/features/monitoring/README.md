@@ -10,8 +10,8 @@
 
 | 功能 | 入口与关键实现 | 读取、写入和返回 |
 | --- | --- | --- |
-| 选择登记范围 | `/dashboard/monitoring/new` → [run-page.tsx](../capabilities/run-page.tsx) → [service.ts](service.ts) 的 `readRegistration` | 读取当前品牌、冻结题集、计划和通道，呈现需补齐条件 |
-| 预览与确认 | `/api/monitoring/runs` → [api.ts](api.ts) → [commands.ts](commands.ts) | `previewMonitoringRun` 预览范围，`acceptMonitoringRun` 复核权限、版本、额度和操作 ID |
+| 选择登记范围 | `/dashboard/monitoring/new` → [run-page.tsx](../capabilities/run-page.tsx) → [service.ts](service.ts) 的 `readRegistration` | 读取当前品牌、冻结题集、冻结采样协议、计划和通道，呈现需补齐条件 |
+| 预览与确认 | `/api/monitoring/runs` → [api.ts](api.ts) → [commands.ts](commands.ts) | `previewMonitoringRun` 预览范围，`acceptMonitoringRun` 复核权限、版本、额度和操作 ID，并随运行保存所选协议引用 |
 | 官方执行 | `/api/monitoring/runs/[runId]` → [execution.ts](execution.ts) → [official-port.ts](official-port.ts) | 先提交尝试和预留，再发真实请求，保存回执或待核对状态 |
 | 协议与账务 | [protocol-commands.ts](protocol-commands.ts)、[failure-contract.ts](failure-contract.ts) | 冻结和固定协议版本。按实际尝试计算费用提示、安全重试与后续动作 |
 | 结果入证 | [证据命令](../evidence/commands.ts) 的 `ingestAdoptedObservation` | 按已采纳尝试写入唯一证据，并保留实际联网和引用字段 |

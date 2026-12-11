@@ -168,12 +168,17 @@ export class SamplingProtocolDao {
   }
 
   async latestFrozenForBrand(ownerId: string, brandId: string) {
-    const [row] = await queryWithParameters(this.db,
+    const [row] = await this.frozenForBrand(ownerId, brandId, 1);
+    return row ?? null;
+  }
+
+  async frozenForBrand(ownerId: string, brandId: string, limit = samplingProtocolListLimit) {
+    const rows = await queryWithParameters(this.db,
       `SELECT ${protocolColumns} FROM sampling_protocol
         WHERE owner_id = ? AND brand_id = ? AND status = 'frozen'
-        ORDER BY created_at DESC, id DESC LIMIT 1`,
-      [ownerId, brandId]);
-    return row ? protocolRow.parse(row) : null;
+        ORDER BY created_at DESC, id DESC LIMIT ?`,
+      [ownerId, brandId, limit]);
+    return z.array(protocolRow).parse(rows);
   }
 
   async family(ownerId: string, protocolId: string) {

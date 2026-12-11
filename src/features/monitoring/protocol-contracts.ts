@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { monitoringTracks, runStatuses } from "./contracts.ts";
+import { monitoringTracks, runStatuses, samplingProtocolRefSchema } from "./contracts.ts";
 
 export const samplingProtocolListLimit = 50;
 export const samplingProtocolFamilyLimit = 50;
@@ -38,10 +38,7 @@ export const freezeSamplingProtocolSchema = z.strictObject({
   ...protocolFields,
 });
 
-export const pinSamplingProtocolSchema = z.strictObject({
-  protocolId: brandIdSchema,
-  version: z.number().int().positive().max(2_147_483_647),
-});
+export const pinSamplingProtocolSchema = samplingProtocolRefSchema;
 
 export const samplingProtocolErrors = {
   SESSION_REQUIRED: 401,

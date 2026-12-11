@@ -56,13 +56,14 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
     const promptDao = new PromptDao(connection, brand.id);
     const planDao = new SamplingPlanDao(connection);
     const monitoringDao = new MonitoringDao(connection);
-    const [versions, capabilities, grant, ledger, recent, planVersions] = await Promise.all([
+    const [versions, capabilities, grant, ledger, recent, planVersions, protocols] = await Promise.all([
       promptDao.versions(),
       readUserCapabilities(),
       quotas.grant(brand.id, "sampling"),
       quotas.ledger(brand.id, "sampling"),
       monitoringDao.recent(brand.id, 10),
       requestedPlan?.success ? planDao.versions(scope.ownerId, requestedPlan.data) : Promise.resolve([]),
+      new SamplingProtocolDao(connection).frozenForBrand(scope.ownerId, brand.id),
     ]);
     if (!capabilities.items) return { kind: "unavailable" as const, traceId: capabilities.traceId };
     const time = new Date().toISOString();
@@ -145,6 +146,11 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
         language: item.language,
         questionCount: item.content.questions.filter((question) => question.status === "confirmed").length,
         naturalCount: item.content.questions.filter((question) => question.status === "confirmed" && question.primary).length,
+      })),
+      protocols: protocols.map(({ id, protocolId, version, targetRegion, timezone, newSessionRequired, searchRequired }) => ({
+        id, protocolId, version, targetRegion, timezone,
+        newSessionRequired: newSessionRequired === 1,
+        searchRequired: searchRequired === 1,
       })),
       channels: capabilities.items.map((item) => ({
         channelId: item.channelId,

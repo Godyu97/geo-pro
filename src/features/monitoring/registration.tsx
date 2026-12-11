@@ -30,7 +30,7 @@ export async function MonitoringRegistration({
   const session = await requireSession();
   const locale = await getLocale();
   const t = await getTranslator("monitoring");
-  const messages = getMessages(locale).monitoring;
+  const messages = getMessages(locale);
   const intake = brandIntakeOrigin(await headers());
   const result = initialResult ?? await readRegistration(session.user.id, brandId, promptSetId, planId);
   const canWrite = result.kind === "ready" ? result.role !== "read_only" : false;
@@ -112,10 +112,12 @@ export async function MonitoringRegistration({
             <RegistrationForm
               key={`${result.brand.id}:${result.planPreset?.planId ?? ""}:${result.planError ?? "none"}:${result.selectedPromptSetId ?? ""}:${result.promptSetMismatch ? "mismatch" : "ok"}`}
               locale={locale}
-              messages={messages}
+              messages={messages.monitoring}
+              protocolMessages={messages.samplingProtocols}
               brandId={result.brand.id}
               brandName={result.brand.name}
               sets={result.sets}
+              protocols={result.protocols}
               channels={result.channels}
               grant={result.grant}
               recent={result.recent}
