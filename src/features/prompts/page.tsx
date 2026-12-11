@@ -180,7 +180,7 @@ export async function PromptSetsPage({ params, searchParams }: {
       </header>
       <aside className="min-w-0 max-w-3xl space-y-2 rounded-xl border bg-muted/50 px-4 py-3 text-sm leading-6 text-muted-foreground">
         <p className="[overflow-wrap:anywhere]">{materialNotice(material, messages)}</p>
-        {material.mode === "mock" ? (
+        {material.mode === "mock" && !result.readOnly ? (
           <ApplyMockMaterialsButton
             brandId={id}
             label={messages.applyMockMaterials}

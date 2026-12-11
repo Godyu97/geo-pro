@@ -15,6 +15,8 @@ import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
 import { createOperationId } from "@/lib/operation-id";
 import { buyingStage, questionSource, questionStatus, questionType, type DraftContent, type PromptQuestion } from "./contracts";
+import { FrozenComparison } from "./frozen-comparison";
+import { clusterLabel, promptControlClass as controlClass, QuestionFilters, QuestionList } from "./question-filters";
 import { cursorValue } from "./params";
 import {
   activeQuestionLimit, professionalCategoryPreview, professionalTemplate, professionalTemplateNote,
@@ -26,7 +28,6 @@ type Copy = Messages["promptSets"];
 type PendingAction = "saveDraft" | "freeze" | "generate" | "accept" | "dismiss" | null;
 type StatusKind = "saved" | "info" | "error";
 
-const controlClass = "w-full min-w-0 rounded-lg border border-input bg-background px-3 py-2 text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 const inputClass = "h-10 bg-background";
 const actionClass = "h-auto min-h-9 max-w-full whitespace-normal text-center aria-disabled:opacity-60";
 const wrapBadgeClass = "h-auto max-w-full whitespace-normal py-1 text-left leading-5 [overflow-wrap:anywhere]";
@@ -64,6 +65,7 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
     ? view.questions
     : professionalTemplate(data.brand.language).map((row) => ({ status: "candidate", type: row.type, brandTerm: false, primary: false })));
   const href = `/dashboard/brands/${brandId}/questions`;
+  const frozenContent = data.selected?.content;
 
   function updateQuestion(id: string, patch: Partial<PromptQuestion>) {
     setContent((current) => ({
@@ -215,11 +217,11 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
     });
   }
 
-  return (
+  const editor = (
     <form aria-busy={pending} className="grid min-w-0 gap-5" onSubmit={submit}>
       {data.readOnly && (
         <p role="status" className="rounded-lg border bg-card p-3 text-sm leading-6">
-          {t("readOnly")}
+          {t(data.archived ? "readOnly" : "viewOnlyQuestions")}
         </p>
       )}
       {notice && (
@@ -293,18 +295,19 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
               exploration: formatNumber(locale, categories.exploration),
               primary: formatNumber(locale, categories.primary),
             })}</p>
-            <Button
-              type="button"
-              className={actionClass}
-              disabled={data.readOnly}
-              aria-disabled={pending}
-              onClick={() => {
-                if (pending) return;
-                loadProfessional();
-              }}
-            >
-              {t("loadProfessional")}
-            </Button>
+            {!data.readOnly && (
+              <Button
+                type="button"
+                className={actionClass}
+                aria-disabled={pending}
+                onClick={() => {
+                  if (pending) return;
+                  loadProfessional();
+                }}
+              >
+                {t("loadProfessional")}
+              </Button>
+            )}
           </CardContent>
         </Card>
       </section>
@@ -318,19 +321,20 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
               {data.candidates.map((candidate) => (
                 <li className="flex min-w-0 flex-wrap items-start justify-between gap-3 rounded-lg border bg-background p-3" key={candidate.key}>
                   <p className="min-w-0 flex-1 text-sm leading-6 [overflow-wrap:anywhere]">{candidate.text}</p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className={actionClass}
-                    disabled={data.readOnly}
-                    aria-disabled={pending}
-                    onClick={() => addQuestion({
-                      text: candidate.text, source: candidate.source, sourceNote: candidate.sourceNote,
-                      type: candidate.type, stage: candidate.stage, status: "candidate",
-                    })}
-                  >
-                    {t("addCandidate")}
-                  </Button>
+                  {!data.readOnly && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={actionClass}
+                      aria-disabled={pending}
+                      onClick={() => addQuestion({
+                        text: candidate.text, source: candidate.source, sourceNote: candidate.sourceNote,
+                        type: candidate.type, stage: candidate.stage, status: "candidate",
+                      })}
+                    >
+                      {t("addCandidate")}
+                    </Button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -343,18 +347,19 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
           <CardContent className="space-y-4 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="prompt-suggestions" className="text-base font-semibold">{t("generateSuggestions")}</h2>
-              <Button
-                type="button"
-                variant="outline"
-                className={actionClass}
-                disabled={data.readOnly}
-                aria-disabled={pending}
-                onClick={() => postSuggestion({
-                  action: "generate", promptSetId: data.selected?.id ?? data.draft?.baseSetId ?? null,
-                })}
-              >
-                {pending && pendingAction === "generate" ? t("generatingSuggestions") : t("generateSuggestions")}
-              </Button>
+              {!data.readOnly && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={actionClass}
+                  aria-disabled={pending}
+                  onClick={() => postSuggestion({
+                    action: "generate", promptSetId: data.selected?.id ?? data.draft?.baseSetId ?? null,
+                  })}
+                >
+                  {pending && pendingAction === "generate" ? t("generatingSuggestions") : t("generateSuggestions")}
+                </Button>
+              )}
             </div>
             <p className="text-sm leading-6 text-muted-foreground">{t("suggestionIntro")}</p>
             {suggestions.length === 0 ? (
@@ -367,27 +372,27 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
                     {suggestion.candidate.warnings.includes("similar") && (
                       <p className="text-sm leading-6 text-muted-foreground">{t("suggestionSimilar")}</p>
                     )}
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="button"
-                        className={actionClass}
-                        disabled={data.readOnly}
-                        aria-disabled={pending}
-                        onClick={() => postSuggestion({ action: "accept", id: suggestion.id })}
-                      >
-                        {t("acceptSuggestion")}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className={actionClass}
-                        disabled={data.readOnly}
-                        aria-disabled={pending}
-                        onClick={() => postSuggestion({ action: "dismiss", id: suggestion.id })}
-                      >
-                        {t("dismissSuggestion")}
-                      </Button>
-                    </div>
+                    {!data.readOnly && (
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          className={actionClass}
+                          aria-disabled={pending}
+                          onClick={() => postSuggestion({ action: "accept", id: suggestion.id })}
+                        >
+                          {t("acceptSuggestion")}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className={actionClass}
+                          aria-disabled={pending}
+                          onClick={() => postSuggestion({ action: "dismiss", id: suggestion.id })}
+                        >
+                          {t("dismissSuggestion")}
+                        </Button>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -405,12 +410,11 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
                 {data.onboarding.map((text) => (
                   <li className="flex min-w-0 flex-wrap items-start justify-between gap-3 rounded-lg border bg-background p-3" key={text}>
                     <p className="min-w-0 flex-1 text-sm leading-6 [overflow-wrap:anywhere]">{text}</p>
-                    {Array.from(text).length < 5 ? <p className="text-sm text-muted-foreground">{t("tooShort")}</p> : (
+                    {Array.from(text).length < 5 ? <p className="text-sm text-muted-foreground">{t("tooShort")}</p> : !data.readOnly && (
                       <Button
                         type="button"
                         variant="outline"
                         className={actionClass}
-                        disabled={data.readOnly}
                         aria-disabled={pending}
                         onClick={() => addQuestion({
                           text, source: "manual", sourceNote: "onboarding-draft", type: "discovery", stage: "consider", status: "candidate",
@@ -427,59 +431,62 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
         </section>
       )}
 
-      <section>
-        <Card className="min-w-0 py-0 shadow-none">
-          <CardContent className="space-y-4 p-4 sm:p-5">
-            <Field label={t("pasteLines")}>
-              <textarea className={controlClass} rows={4} value={paste} readOnly={data.readOnly} onChange={(event) => setPaste(event.target.value)} />
-            </Field>
-            <Button
-              type="button"
-              variant="outline"
-              className={actionClass}
-              disabled={data.readOnly}
-              aria-disabled={pending}
-              onClick={() => {
-                if (pending) return;
-                const lines = paste.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-                setContent((current) => {
-                  const clusters = current.clusters.length ? current.clusters : [emptyCluster()];
-                  const room = activeQuestionLimit(current.questions) - current.questions.filter((question) => question.status !== "inactive").length;
-                  const additions = lines.slice(0, Math.max(room, 0)).map((text) => ({
-                    id: createOperationId(), clusterId: clusters[0].id, text, source: "paste" as const, sourceNote: "line-paste",
-                    type: "discovery" as const, stage: "consider" as const, region: data.brand.region, language: data.brand.language,
-                    status: "candidate" as const, acceptSimilar: false, primary: false,
-                  }));
-                  return { clusters, questions: [...current.questions, ...additions] };
-                });
-                if (lines.length > questionLimit - activeCount) trimNotice();
-                setPaste("");
-              }}
-            >
-              {t("addPaste")}
-            </Button>
-          </CardContent>
-        </Card>
-      </section>
+      {!data.readOnly && (
+        <section>
+          <Card className="min-w-0 py-0 shadow-none">
+            <CardContent className="space-y-4 p-4 sm:p-5">
+              <Field label={t("pasteLines")}>
+                <textarea className={controlClass} rows={4} value={paste} onChange={(event) => setPaste(event.target.value)} />
+              </Field>
+              <Button
+                type="button"
+                variant="outline"
+                className={actionClass}
+                aria-disabled={pending}
+                onClick={() => {
+                  if (pending) return;
+                  const lines = paste.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+                  setContent((current) => {
+                    const clusters = current.clusters.length ? current.clusters : [emptyCluster()];
+                    const room = activeQuestionLimit(current.questions) - current.questions.filter((question) => question.status !== "inactive").length;
+                    const additions = lines.slice(0, Math.max(room, 0)).map((text) => ({
+                      id: createOperationId(), clusterId: clusters[0].id, text, source: "paste" as const, sourceNote: "line-paste",
+                      type: "discovery" as const, stage: "consider" as const, region: data.brand.region, language: data.brand.language,
+                      status: "candidate" as const, acceptSimilar: false, primary: false,
+                    }));
+                    return { clusters, questions: [...current.questions, ...additions] };
+                  });
+                  if (lines.length > questionLimit - activeCount) trimNotice();
+                  setPaste("");
+                }}
+              >
+                {t("addPaste")}
+              </Button>
+            </CardContent>
+          </Card>
+        </section>
+      )}
 
       <section aria-labelledby="prompt-clusters">
         <Card className="min-w-0 py-0 shadow-none">
           <CardContent className="space-y-4 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="prompt-clusters" className="text-base font-semibold">{t("cluster")}</h2>
-              <Button
-                type="button"
-                variant="outline"
-                className={actionClass}
-                disabled={data.readOnly || content.clusters.length >= 10}
-                aria-disabled={pending}
-                onClick={() => {
-                  if (pending) return;
-                  setContent((current) => ({ ...current, clusters: [...current.clusters, emptyCluster()] }));
-                }}
-              >
-                {t("addCluster")}
-              </Button>
+              {!data.readOnly && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={actionClass}
+                  disabled={content.clusters.length >= 10}
+                  aria-disabled={pending}
+                  onClick={() => {
+                    if (pending) return;
+                    setContent((current) => ({ ...current, clusters: [...current.clusters, emptyCluster()] }));
+                  }}
+                >
+                  {t("addCluster")}
+                </Button>
+              )}
             </div>
             {content.clusters.map((cluster, index) => (
               <div className="grid gap-3 border-t pt-3 sm:grid-cols-2" key={cluster.id}>
@@ -514,102 +521,116 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
           <CardContent className="space-y-4 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="prompt-questions" className="text-base font-semibold">{t("questions")}</h2>
-              <Button
-                type="button"
-                variant="outline"
-                className={actionClass}
-                disabled={data.readOnly}
-                aria-disabled={pending}
-                onClick={() => addQuestion({
-                  text: data.brand.language.toLowerCase().startsWith("zh") ? "请补充一个购买问题" : "Replace this buying question",
-                  source: "manual", sourceNote: "", type: "discovery", stage: "consider", status: "candidate",
-                })}
-              >
-                {t("addQuestion")}
-              </Button>
+              {!data.readOnly && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={actionClass}
+                  aria-disabled={pending}
+                  onClick={() => addQuestion({
+                    text: data.brand.language.toLowerCase().startsWith("zh") ? "请补充一个购买问题" : "Replace this buying question",
+                    source: "manual", sourceNote: "", type: "discovery", stage: "consider", status: "candidate",
+                  })}
+                >
+                  {t("addQuestion")}
+                </Button>
+              )}
             </div>
-            {content.questions.length === 0 ? (
-              <p className={emptySurfaceClass}>{t("empty")}</p>
-            ) : (
-              <div className="space-y-5">
-                {content.questions.map((question, index) => {
-                  const number = formatNumber(locale, index + 1);
-                  const effective = view.questions.find((item) => item.id === question.id);
-                  return (
-                    <fieldset className="w-full min-w-0 space-y-3 rounded-xl border bg-background p-4" key={question.id} disabled={data.readOnly}>
-                      <legend className="px-1 text-sm font-medium">{t("textLabel", { index: number })}</legend>
-                      <textarea aria-label={t("textLabel", { index: number })} className={controlClass} rows={3} value={question.text}
-                        onChange={(event) => updateQuestion(question.id, { text: event.target.value })} />
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-xs text-muted-foreground">{t("length", { count: formatNumber(locale, Array.from(question.text).length) })}</p>
-                        <Badge variant="outline" className={wrapBadgeClass}>{t(question.status)}</Badge>
-                        {effective && !effective.primary && question.status !== "inactive" && (
-                          <Badge variant="secondary" className={wrapBadgeClass}>{t("primaryExcluded")}</Badge>
+            <QuestionFilters questions={view.questions} clusters={content.clusters} locale={locale} t={t}>
+              {(matches) => content.questions.length === 0 ? (
+                <p className={emptySurfaceClass}>{t(data.readOnly ? "emptyReadOnlyQuestions" : "empty")}</p>
+              ) : (
+                <div className="space-y-5">
+                  {matches.map(({ question: effective, index }) => {
+                    const question = content.questions[index];
+                    const number = formatNumber(locale, index + 1);
+                    return (
+                      <fieldset className="w-full min-w-0 space-y-3 rounded-xl border bg-background p-4" key={question.id} disabled={data.readOnly}>
+                        <legend className="px-1 text-sm font-medium">{t("textLabel", { index: number })}</legend>
+                        <textarea aria-label={t("textLabel", { index: number })} className={controlClass} rows={3} value={question.text}
+                          onChange={(event) => updateQuestion(question.id, { text: event.target.value })} />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-xs text-muted-foreground">{t("length", { count: formatNumber(locale, Array.from(question.text).length) })}</p>
+                          <Badge variant="outline" className={wrapBadgeClass}>{t(question.status)}</Badge>
+                          {!effective.primary && question.status !== "inactive" && (
+                            <Badge variant="secondary" className={wrapBadgeClass}>{t("primaryExcluded")}</Badge>
+                          )}
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <Field label={t("type")}><select className={controlClass} value={question.type} onChange={(event) => updateQuestion(question.id, { type: event.target.value as PromptQuestion["type"] })}>
+                            {questionType.options.map((option) => <option key={option} value={option}>{t(option)}</option>)}
+                          </select></Field>
+                          <Field label={t("stage")}><select className={controlClass} value={question.stage} onChange={(event) => updateQuestion(question.id, { stage: event.target.value as PromptQuestion["stage"] })}>
+                            {buyingStage.options.map((option) => <option key={option} value={option}>{t(option)}</option>)}
+                          </select></Field>
+                          <Field label={t("source")}><select className={controlClass} value={question.source} onChange={(event) => updateQuestion(question.id, { source: event.target.value as PromptQuestion["source"] })}>
+                            {questionSource.options.map((option) => <option key={option} value={option}>{t(option)}</option>)}
+                          </select></Field>
+                          <Field label={t("statusLabel", { index: number })}><select aria-label={t("statusLabel", { index: number })} className={controlClass} value={question.status} onChange={(event) => updateQuestion(question.id, { status: event.target.value as PromptQuestion["status"] })}>
+                            {questionStatus.options.map((option) => <option key={option} value={option}>{t(option)}</option>)}
+                          </select></Field>
+                          <Field label={t("region")}><Input className={inputClass} value={question.region} onChange={(event) => updateQuestion(question.id, { region: event.target.value })} /></Field>
+                          <Field label={t("language")}><Input className={inputClass} value={question.language} onChange={(event) => updateQuestion(question.id, { language: event.target.value })} /></Field>
+                          <Field label={t("sourceNote")}><Input className={inputClass} value={question.sourceNote} onChange={(event) => updateQuestion(question.id, { sourceNote: event.target.value })} /></Field>
+                          <Field label={t("cluster")}><select className={controlClass} value={question.clusterId} onChange={(event) => updateQuestion(question.id, { clusterId: event.target.value })}>
+                            {content.clusters.map((cluster, clusterIndex) => <option key={cluster.id} value={cluster.id}>{clusterLabel(t, locale, cluster, clusterIndex)}</option>)}
+                          </select></Field>
+                        </div>
+                        <label className="flex items-start gap-2 text-sm leading-6">
+                          <input type="checkbox" className={checkboxClass} checked={question.acceptSimilar} onChange={(event) => updateQuestion(question.id, { acceptSimilar: event.target.checked })} />
+                          <span>{t("acceptSimilar")}</span>
+                        </label>
+                        {!data.readOnly && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className={actionClass}
+                            aria-disabled={pending}
+                            onClick={() => {
+                              if (pending) return;
+                              setContent((current) => ({
+                                ...current,
+                                questions: data.referenced.includes(question.id)
+                                  ? current.questions.map((item) => item.id === question.id ? { ...item, status: "inactive" } : item)
+                                  : current.questions.filter((item) => item.id !== question.id),
+                              }));
+                            }}
+                          >
+                            {data.referenced.includes(question.id) ? t("deactivate") : t("remove")}
+                          </Button>
                         )}
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <Field label={t("type")}><select className={controlClass} value={question.type} onChange={(event) => updateQuestion(question.id, { type: event.target.value as PromptQuestion["type"] })}>
-                          {questionType.options.map((option) => <option key={option} value={option}>{t(option)}</option>)}
-                        </select></Field>
-                        <Field label={t("stage")}><select className={controlClass} value={question.stage} onChange={(event) => updateQuestion(question.id, { stage: event.target.value as PromptQuestion["stage"] })}>
-                          {buyingStage.options.map((option) => <option key={option} value={option}>{t(option)}</option>)}
-                        </select></Field>
-                        <Field label={t("source")}><select className={controlClass} value={question.source} onChange={(event) => updateQuestion(question.id, { source: event.target.value as PromptQuestion["source"] })}>
-                          {questionSource.options.map((option) => <option key={option} value={option}>{t(option)}</option>)}
-                        </select></Field>
-                        <Field label={t("statusLabel", { index: number })}><select aria-label={t("statusLabel", { index: number })} className={controlClass} value={question.status} onChange={(event) => updateQuestion(question.id, { status: event.target.value as PromptQuestion["status"] })}>
-                          {questionStatus.options.map((option) => <option key={option} value={option}>{t(option)}</option>)}
-                        </select></Field>
-                        <Field label={t("region")}><Input className={inputClass} value={question.region} onChange={(event) => updateQuestion(question.id, { region: event.target.value })} /></Field>
-                        <Field label={t("language")}><Input className={inputClass} value={question.language} onChange={(event) => updateQuestion(question.id, { language: event.target.value })} /></Field>
-                        <Field label={t("sourceNote")}><Input className={inputClass} value={question.sourceNote} onChange={(event) => updateQuestion(question.id, { sourceNote: event.target.value })} /></Field>
-                        <Field label={t("cluster")}><select className={controlClass} value={question.clusterId} onChange={(event) => updateQuestion(question.id, { clusterId: event.target.value })}>
-                          {content.clusters.map((cluster, clusterIndex) => <option key={cluster.id} value={cluster.id}>{t("audienceLabel", { index: formatNumber(locale, clusterIndex + 1) })}</option>)}
-                        </select></Field>
-                      </div>
-                      <label className="flex items-start gap-2 text-sm leading-6">
-                        <input type="checkbox" className={checkboxClass} checked={question.acceptSimilar} onChange={(event) => updateQuestion(question.id, { acceptSimilar: event.target.checked })} />
-                        <span>{t("acceptSimilar")}</span>
-                      </label>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className={actionClass}
-                        aria-disabled={pending}
-                        onClick={() => {
-                          if (pending) return;
-                          setContent((current) => ({
-                            ...current,
-                            questions: data.referenced.includes(question.id)
-                              ? current.questions.map((item) => item.id === question.id ? { ...item, status: "inactive" } : item)
-                              : current.questions.filter((item) => item.id !== question.id),
-                          }));
-                        }}
-                      >
-                        {data.referenced.includes(question.id) ? t("deactivate") : t("remove")}
-                      </Button>
-                    </fieldset>
-                  );
-                })}
-              </div>
-            )}
+                      </fieldset>
+                    );
+                  })}
+                </div>
+              )}
+            </QuestionFilters>
           </CardContent>
         </Card>
       </section>
 
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" value="save" className={actionClass} disabled={data.readOnly} aria-disabled={pending}>
-          {pending && pendingAction === "saveDraft" ? t("saving") : t("save")}
-        </Button>
-        <Button type="submit" value="freeze" variant="outline" className={actionClass} disabled={data.readOnly} aria-disabled={pending}>
-          {pending && pendingAction === "freeze" ? t("saving") : t("freeze")}
-        </Button>
-      </div>
+      {!data.readOnly && (
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" value="save" className={actionClass} aria-disabled={pending}>
+            {pending && pendingAction === "saveDraft" ? t("saving") : t("save")}
+          </Button>
+          <Button type="submit" value="freeze" variant="outline" className={actionClass} aria-disabled={pending}>
+            {pending && pendingAction === "freeze" ? t("saving") : t("freeze")}
+          </Button>
+        </div>
+      )}
+    </form>
+  );
+
+  return (
+    <>
+      {editor}
 
       <section aria-labelledby="prompt-versions">
         <Card className="min-w-0 py-0 shadow-none">
           <CardContent className="space-y-4 p-4 sm:p-5">
             <h2 id="prompt-versions" className="text-base font-semibold">{t("frozen")}</h2>
+            <FrozenComparison brandId={brandId} versions={data.versionOptions} locale={locale} t={t} />
             {data.versions.items.length === 0 ? (
               <p className={emptySurfaceClass}>{t("noVersions")}</p>
             ) : (
@@ -636,7 +657,7 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
                 {t("earlier")}
               </Link>
             )}
-            {data.selected && (
+            {data.selected && frozenContent && (
               <div className="space-y-3 border-t pt-3">
                 <Badge variant="secondary">{t("version", { version: formatNumber(locale, data.selected.version) })}</Badge>
                 <p className="text-sm leading-6 [overflow-wrap:anywhere]">
@@ -658,11 +679,9 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
                     })}
                   </ul>
                 )}
-                <ul className="space-y-2 text-sm leading-6 [overflow-wrap:anywhere]">
-                  {data.selected.content.questions.map((question) => (
-                    <li key={question.id} className="rounded-lg border bg-background px-3 py-2">{question.text}</li>
-                  ))}
-                </ul>
+                <QuestionFilters questions={frozenContent.questions} clusters={frozenContent.clusters} locale={locale} t={t}>
+                  {(matches) => <QuestionList questions={matches} clusters={frozenContent.clusters} locale={locale} t={t} />}
+                </QuestionFilters>
               </div>
             )}
             {data.exclusion.length > 0 && !data.selected && (
@@ -676,6 +695,6 @@ export function PromptWorkspaceView({ brandId, locale, data, messages }: {
           </CardContent>
         </Card>
       </section>
-    </form>
+    </>
   );
 }

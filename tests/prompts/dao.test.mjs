@@ -7,7 +7,7 @@ import { parseDatabaseConfig } from "../../src/lib/db/config.ts";
 import { initialBrandFields } from "../../src/features/brands/contracts.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { PurgeDao } from "../../src/features/brands/purge-dao.ts";
-import { executePromptCommand, readPromptWorkspace } from "../../src/features/prompts/service.ts";
+import { executePromptCommand, readPromptComparison, readPromptWorkspace } from "../../src/features/prompts/service.ts";
 import { PromptDao } from "../../src/features/prompts/dao.ts";
 import { isNearDuplicate, normalizeQuestion } from "../../src/features/prompts/rules.ts";
 import { migrateThrough, structure, testDatabase } from "../maintenance/helpers.mjs";
@@ -176,10 +176,50 @@ for (const kind of ["sqlite", "postgresql"]) {
       console.log(`${kind} prompt workspace ${baseline} SQL, before bulk ${(performance.now() - before).toFixed(2)} ms, 500 versions ${(performance.now() - started).toFixed(2)} ms`);
       const older = await readPromptWorkspace(db, scope, { version: frozenId, after: listed.versions.next }, clock);
       assert.ok(older.versions.items.every((item) => !listed.versions.items.some((first) => first.id === item.id)));
+      assert.equal(older.versionOptions.length, 502);
+      assert.ok(older.versionOptions.some(({ id }) => id === frozenId));
 
-      const byIds = await new PromptDao(db, scope.brandId).versionsByIds([frozenId, secondId, randomUUID()]);
+      const dao = new PromptDao(db, scope.brandId);
+      const byIds = await dao.versionsByIds([frozenId, secondId, randomUUID()]);
       assert.deepEqual(byIds.map((item) => item.id).sort(), [frozenId, secondId].sort());
       assert.deepEqual(await new PromptDao(db, other.brandId).versionsByIds([frozenId]), []);
+
+      const movedCluster = { ...cluster(), id: randomUUID(), intent: "区分新版购买条件" };
+      const addedId = randomUUID();
+      const thirdId = randomUUID();
+      const next = {
+        clusters: [cluster(), movedCluster],
+        questions: [
+          { ...edited[0], clusterId: movedCluster.id, primary: false, status: "inactive" },
+          ...second.content.questions.slice(1, 3),
+          question(addedId, "购买时怎样核对续费条件与维护范围"),
+        ],
+      };
+      await dao.insertSet({ id: thirdId, setId, version: 3, entityVersion: 1, region: "CN", language: "zh-CN", content: next, createdAt: time });
+      const otherId = randomUUID();
+      await new PromptDao(db, other.brandId).insertSet({
+        id: otherId, setId: randomUUID(), version: 1, entityVersion: 1, region: "CN", language: "zh-CN", content: ready, createdAt: time,
+      });
+      captured.length = 0;
+      const differences = await readPromptComparison(observed, scope, { baselineVersion: frozenId, comparisonVersion: thirdId });
+      assert.deepEqual(differences.added.map(({ id }) => id), [addedId]);
+      assert.deepEqual(differences.removed.map(({ id }) => id), [ids[3]]);
+      assert.equal(differences.changed.length, 1);
+      const [change] = differences.changed;
+      assert.deepEqual(new Set(change.fields), new Set(["text", "cluster", "primary", "status"]));
+      assert.equal(change.before.text, primaryTexts[0]);
+      assert.equal(change.after.text, changedText);
+      assert.equal(change.after.cluster.id, movedCluster.id);
+      const frozenQueries = captured.filter(({ sql }) => sql.includes("FROM prompt_set"));
+      assert.equal(frozenQueries.length, 1);
+      assert.deepEqual(frozenQueries[0].values, [scope.brandId, frozenId, thirdId]);
+      const reverse = await readPromptComparison(db, scope, { baselineVersion: thirdId, comparisonVersion: frozenId });
+      assert.deepEqual(reverse.added, differences.removed);
+      assert.deepEqual(reverse.removed, differences.added);
+      assert.equal(await readPromptComparison(db, scope, { baselineVersion: frozenId, comparisonVersion: otherId }), null);
+      assert.equal(await readPromptComparison(db, { ...scope, ownerId: other.ownerId }, {
+        baselineVersion: frozenId, comparisonVersion: thirdId,
+      }), null);
 
       await db.transaction((tx) => new PurgeDao(tx).clearContents(scope, time));
       for (const table of ["prompt_draft", "prompt_set", "prompt_reference", "prompt_ai_suggestion"]) {

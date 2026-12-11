@@ -20,7 +20,7 @@ import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { assistantBrandUnavailable } from "@/features/assistant/brand-access";
-import { brandIntakeDecision, type BrandIntakeMode } from "@/features/brands/intake";
+import { brandIntakeDecision, brandMaterialAccess, type BrandIntakeMode } from "@/features/brands/intake";
 import { feedbackBrandUnavailable } from "@/features/business-feedback/workspace";
 import { calendarBrandUnavailable } from "@/features/content/calendar-workspace";
 import { publicationCitationPathUnavailable } from "@/features/content/publication-citations";
@@ -51,7 +51,7 @@ export default async function DashboardLayout({
   if (await assistantBrandUnavailable(connection, user.id, requestPath)
     || await dataConnectionsBrandUnavailable(connection, user.id, requestPath)
     || await localPresenceBrandUnavailable(connection, user.id, requestPath)
-    || await questionEntryBrandUnavailable(connection, user.id, requestPath)
+    || await questionEntryBrandUnavailable(connection, user.id, requestPath, brandMaterialAccess(requestHeaders, user.email).ok)
     || await entityBrandUnavailable(user.id, requestPath)
     || await retestBrandUnavailable(user.id, requestPath)
     || await feedbackBrandUnavailable(user.id, requestPath)

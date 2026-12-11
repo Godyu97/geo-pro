@@ -64,6 +64,12 @@ export class PromptDao {
     return z.array(setRow).parse(rows).map((row) => ({ ...row, content: parseContent(row.content) }));
   }
 
+  async versionOptions() {
+    const rows = await this.query(`SELECT id, version, created_at AS "createdAt"
+      FROM prompt_set WHERE brand_id = ? ORDER BY created_at DESC, id DESC`, [this.brandId]);
+    return z.array(setRow.pick({ id: true, version: true, createdAt: true })).parse(rows);
+  }
+
   async version(id: string) {
     const [row] = await this.query(`SELECT id, set_id AS "setId", version, entity_version AS "entityVersion",
       region, language, content, created_at AS "createdAt"

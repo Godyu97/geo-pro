@@ -1,6 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import type { z } from "zod";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { authorizeBrandActor, authorizeBrandViewer, workspaceBrandViewer } from "../team-access/brand-scope.ts";
@@ -8,6 +9,8 @@ import type { DatabaseConnection, QueryConnection } from "../../lib/db/connectio
 import { draftContent, maxDraftQuestions, promptCommand, promptScope, type DraftContent, type PromptCursor, type PromptScope } from "./contracts.ts";
 import type { BrandFields } from "../brands/contracts.ts";
 import { PromptDao, pageSize } from "./dao.ts";
+import { compareFrozenQuestions } from "./comparison.ts";
+import type { comparisonParams } from "./params.ts";
 import {
   annotateDraft, budgetInput, changedQuestionIds, defaultCandidates, termList, validateDraft,
   type BriefGap, type BudgetInput, type PromptPreview, type PromptWarning,
@@ -24,9 +27,10 @@ export async function readPromptWorkspace(db: QueryConnection, scope: PromptScop
   const brand = await new BrandDao(db).version(access.ownerId, scope.brandId);
   if (!brand) return null;
   const dao = new PromptDao(db, scope.brandId);
-  const [draft, versions, selected, referenced, family, suggestions] = await Promise.all([
+  const [draft, versions, versionOptions, selected, referenced, family, suggestions] = await Promise.all([
     dao.draft(),
     dao.versions(query.after),
+    dao.versionOptions(),
     query.version ? dao.version(query.version) : Promise.resolve(null),
     dao.referencedIds(),
     dao.familyId(),
@@ -45,6 +49,7 @@ export async function readPromptWorkspace(db: QueryConnection, scope: PromptScop
     return {
     brandName: brand.fields.name,
     readOnly: brand.status !== "active" || access.role === null || access.role === "read_only",
+    archived: brand.status !== "active",
     brand: fallback,
     terms,
     onboarding: brand.fields.questions.filter((text) => !editor.questions.some((question) => question.text === text)),
@@ -58,6 +63,7 @@ export async function readPromptWorkspace(db: QueryConnection, scope: PromptScop
     referenced,
     suggestions,
     familyId: family,
+    versionOptions,
     versions: {
       items: versions.slice(0, pageSize).map((item) => ({
         id: item.id, version: item.version, createdAt: item.createdAt,
@@ -74,6 +80,20 @@ export async function readPromptWorkspace(db: QueryConnection, scope: PromptScop
     },
     budget: budgetInput(annotated.questions, fallback),
   };
+}
+
+export async function readPromptComparison(
+  db: QueryConnection,
+  scope: PromptScope,
+  { baselineVersion, comparisonVersion }: z.infer<typeof comparisonParams>,
+) {
+  const access = await authorizeBrandViewer(db, scope.ownerId, scope.brandId);
+  if (!access) return null;
+  const versions = await new PromptDao(db, scope.brandId).versionsByIds([baselineVersion, comparisonVersion]);
+  const baseline = versions.find(({ id }) => id === baselineVersion);
+  const comparison = versions.find(({ id }) => id === comparisonVersion);
+  if (!baseline || !comparison) return null;
+  return compareFrozenQuestions(baseline.content, comparison.content);
 }
 
 function briefFrom(content: DraftContent): BriefGap[] {
@@ -261,9 +281,20 @@ export async function readQuestionEntry(db: QueryConnection, ownerId: string, re
 const questionEntryPath = "/dashboard/brands/questions";
 
 /** Rejects an explicit but malformed or unauthorized question-entry brandId before the loading boundary streams. */
-export async function questionEntryBrandUnavailable(db: QueryConnection, actorId: string, requestPath: string | null) {
+export async function questionEntryBrandUnavailable(
+  db: QueryConnection, actorId: string, requestPath: string | null, materialOpen = true,
+) {
   if (!requestPath) return false;
   const url = new URL(requestPath, "http://localhost");
+  const brandPath = /^\/dashboard\/brands\/([^/]+)\/questions\/?$/.exec(url.pathname);
+  if (brandPath && materialOpen) {
+    try {
+      const brandId = brandIdSchema.safeParse(decodeURIComponent(brandPath[1]));
+      return !brandId.success || !await authorizeBrandViewer(db, actorId, brandId.data);
+    } catch {
+      return false;
+    }
+  }
   if (url.pathname !== questionEntryPath) return false;
   const brandIds = url.searchParams.getAll("brandId");
   if (brandIds.length === 0) return false;

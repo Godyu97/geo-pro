@@ -6,8 +6,8 @@ import { isAllowedApiOrigin } from "@/lib/http/web-cors";
 import { readBoundedJson } from "@/lib/http/read-bounded-json";
 import { brandIdSchema } from "@/features/brands/contracts";
 import { brandMaterialAccess } from "@/features/brands/intake";
-import { executePromptCommand, promptUnavailable, readPromptWorkspace } from "./service";
-import { workspaceParams } from "./params";
+import { executePromptCommand, promptUnavailable, readPromptComparison, readPromptWorkspace } from "./service";
+import { comparisonParams, workspaceParams } from "./params";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -31,10 +31,14 @@ export async function GET(request: Request, context: Context) {
   const scope = await access(request, context);
   if (scope instanceof Response) return scope;
   const params = new URL(request.url).searchParams;
-  const query = workspaceParams.safeParse(Object.fromEntries(params));
+  const query = (params.has("baselineVersion") || params.has("comparisonVersion") ? comparisonParams : workspaceParams)
+    .safeParse(Object.fromEntries(params));
   if (!query.success || params.size !== new Set(params.keys()).size) return json({ error: "invalidInput" }, 400);
   try {
-    const data = await readPromptWorkspace(getConnection(), scope, query.data);
+    const db = getConnection();
+    const data = "baselineVersion" in query.data
+      ? await readPromptComparison(db, scope, query.data)
+      : await readPromptWorkspace(db, scope, query.data);
     return data ? json(data) : json({ error: "notFound" }, 404);
   } catch {
     return json(promptUnavailable(), 503);
