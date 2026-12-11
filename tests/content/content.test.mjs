@@ -47,6 +47,7 @@ import {
   parseSelectedBatchBriefIds,
 } from "../../src/features/content/rules.ts";
 import { grantBrandMember } from "../../src/features/team-access/commands.ts";
+import { QuotaDao } from "../../src/features/quotas/dao.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -295,6 +296,15 @@ for (const kind of ["sqlite", "postgresql"]) {
     const brief4 = await confirmedBrief(factA, "cluster-4");
     const brief5Fact = await approveFact(db, owner, brand, "Synthetic revoke target");
     const brief5 = await confirmedBrief(brief5Fact, "cluster-5");
+    const quotas = new QuotaDao(db);
+    await quotas.appendGrant({
+      action: "set", brandId: brand, actorId: owner, kind: "generation", expectedVersion: null,
+      operationId: randomUUID(), reason: "pilot-approval", countLimit: 2, budgetMinor: 0, currency: "CNY",
+      expiresAt: "2026-12-31T12:00:00.000Z",
+    }, {
+      action: "set", version: 1, countLimit: 2, budgetMinor: 0, currency: "CNY", changedAt: time,
+      expiresAt: "2026-12-31T12:00:00.000Z",
+    }, "a".repeat(64));
     const pausedBatch = await generateBatch(db, owner, {
       action: "generate-batch",
       brandId: brand,
@@ -332,6 +342,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     const unit4 = resumed.units.find((unit) => unit.briefId === brief4);
     const unit5 = resumed.units.find((unit) => unit.briefId === brief5);
     assert.equal(unit4.status, "succeeded");
+    const reservation = await quotas.reservation({ brandId: brand, kind: "generation", reservationId: pausedBatch.batch.reservationId });
+    assert.equal(reservation.upperMinor, 0);
+    assert.equal(reservation.state, "settled");
     assert.equal(unit5.status, "blocked");
     assert.match(unit5.blockedReason ?? "", /facts_unusable|fact/);
     const brief5Detail = await readBriefDetail(db, owner, brief5);

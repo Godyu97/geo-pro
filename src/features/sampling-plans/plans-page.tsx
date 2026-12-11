@@ -27,7 +27,7 @@ import {
 import { listSamplingPlans } from "./commands";
 import type { SamplingPlanView } from "./commands";
 import { listAttachableOfficialRuns, listSamplingDueWindows, manualSheetsForBrand, readSamplingWindowDetail } from "./due-commands";
-import { assessPlanDueWindow, isTimeZone } from "./due-window";
+import { assessPlanDueWindow, isTimeZone, localWindowId } from "./due-window";
 import { ManualSheetQuestions } from "./manual-sheet-questions";
 
 const fieldClass = "h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
@@ -98,6 +98,10 @@ export default async function SamplingPlansPage({
     const { detail } = focused;
     if (requestedBrandId && detail.brandId !== requestedBrandId) notFound();
     const detailBrandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(detail.brandId)}` : "";
+    const now = new Date().toISOString();
+    const canStartWindow = detail.plan.phase === "active"
+      && detail.slots.some((slot) => !slot.manual && slot.status === "scheduled" && slot.at <= now)
+      && Boolean(await authorizeBrandActor(connection, session.user.id, detail.brandId, "write"));
     const [alertsT, capabilities] = await Promise.all([
       getTranslator("qualityAlerts"),
       readUserCapabilities(),
@@ -132,6 +136,9 @@ export default async function SamplingPlansPage({
             ) : null}
           </div>
           <div className="flex max-w-full flex-wrap gap-2">
+            {canStartWindow && <Button asChild className="h-auto min-h-8 max-w-full whitespace-normal">
+              <Link href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(detail.brandId)}&planId=${encodeURIComponent(detail.plan.id)}&windowId=${encodeURIComponent(detail.reading.windowId)}`} prefetch={false}>{t("startRunFromPlan")}</Link>
+            </Button>}
             <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
               <Link href={`/dashboard/monitoring/alerts${detailBrandQuery}`} prefetch={false}>{t("backAlerts")}</Link>
             </Button>
@@ -419,6 +426,14 @@ export default async function SamplingPlansPage({
         const dueSummary = plan.phase === "active"
           ? assessPlanDueWindow(plan.slots, brandTimeZone, pageNow)
           : null;
+        const nextOfficial = plan.phase === "active" ? plan.slots.find((slot) => !slot.manual
+          && slot.status === "scheduled" && slot.at <= pageNow) : undefined;
+        const officialWindow = nextOfficial ? localWindowId(nextOfficial.at, brandTimeZone) : null;
+        const officialRunId = nextOfficial && due.runs.find((run) => run.slotId === nextOfficial.id && run.kind === "official")
+          ?.monitoringRunId;
+        const officialHref = canWrite && officialWindow
+          ? `/dashboard/monitoring/new?brandId=${encodeURIComponent(scope.brandId)}&planId=${encodeURIComponent(plan.id)}&windowId=${encodeURIComponent(officialWindow)}`
+          : officialRunId ? `/dashboard/monitoring/runs/${encodeURIComponent(officialRunId)}` : null;
         const boundPromptSet = plan.promptSetId ? promptSetById.get(plan.promptSetId) ?? null : null;
         const boundPromptLabel = plan.promptSetId
           ? (boundPromptSet
@@ -466,14 +481,14 @@ export default async function SamplingPlansPage({
                   {t("dueSlotCountLine", { count: formatNumber(locale, dueSummary.dueSlotCount) })}
                 </p>
               ) : null}
-              {canWrite ? (
+              {officialHref ? (
                 <div className="pt-1">
                   <Button asChild variant={dueSummary.status === "due" ? "default" : "outline"} className="h-auto min-h-9 max-w-full whitespace-normal">
                     <Link
-                      href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(scope.brandId)}&planId=${encodeURIComponent(plan.id)}`}
+                      href={officialHref}
                       prefetch={false}
                     >
-                      {t("startRunFromPlan")}
+                      {canWrite ? t("startRunFromPlan") : monitoring("openRun", { id: officialRunId?.slice(0, 8) ?? "" })}
                     </Link>
                   </Button>
                 </div>
@@ -539,9 +554,11 @@ export default async function SamplingPlansPage({
               </div>
             ) : (
               <div key={run.id} className="space-y-3 rounded-xl border p-3 text-sm [overflow-wrap:anywhere]">
-                {run.status === "accepted" && run.monitoringRunId ? (
+                {run.monitoringRunId ? (
                   <>
-                    <p>{t("dueOfficial", { slot: run.slotId, run: run.monitoringRunId, amount: amount(plan.currency, run.chargedMinor) })}</p>
+                    {run.status === "accepted"
+                      ? <p>{t("dueOfficial", { slot: run.slotId, run: run.monitoringRunId, amount: amount(plan.currency, run.chargedMinor) })}</p>
+                      : <p>{t("dueRunRegistered")}</p>}
                     <Button asChild variant="outline">
                       <Link href={`/dashboard/monitoring/runs/${encodeURIComponent(run.monitoringRunId)}`} prefetch={false}>
                         {monitoring("openRun", { id: run.monitoringRunId.slice(0, 8) })}

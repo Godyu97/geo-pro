@@ -7,6 +7,7 @@ import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
+import { BrandQuotaMaintenance } from "../quotas/maintenance-panel";
 import { AdminBrandMembersPanel, AdminBrandProfileForm } from "./admin-brand-forms";
 import { loadAdminBrandDetail } from "./commands";
 import type { AdminAuditAction } from "./contracts";
@@ -153,6 +154,8 @@ export default async function AdminBrandDetailPage({
           </Button>
         </nav>
       </section>
+
+      {active && <BrandQuotaMaintenance actorId={user.id} brandId={brand.id} locale={locale} />}
 
       <AdminBrandProfileForm
         key={brand.id}

@@ -539,7 +539,7 @@ export default async function ContentVersionPage({
                   ].map((file) => (
                     <a
                       key={file}
-                      href={`/api/content/packages/${pkg.id}?file=${file}`}
+                      href={`/api/content/packages/${pkg.id}?file=${file}&download=signed`}
                       className="underline-offset-4 hover:underline"
                     >
                       {t("download")} {file}

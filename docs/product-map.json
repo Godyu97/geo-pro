@@ -1,7 +1,19 @@
 {
-  "version": "3.1",
-  "date": "2026-11-26",
+  "version": "3.2",
+  "date": "2026-12-11",
   "current_level": "M0",
+  "delivery_tiers": {
+    "workspace_baseline": {
+      "levels": ["M0", "M1"],
+      "verification": "ordinary_account_ui_readback",
+      "tracking_issue": 190
+    },
+    "external_ecosystem": {
+      "levels": ["M2"],
+      "supported_modes": ["authorized_remote", "manual_handoff", "local_receipt"],
+      "mode_audit_issue": 299
+    }
+  },
   "features": [
     {
       "level": "M0",
@@ -16,9 +28,9 @@
       "acceptance": [
         {
           "id": "AC-M0-01-1",
-          "given": "未填官网且竞品为空",
-          "when": "填品牌、业务和地区并完成引导",
-          "then": "品牌可保存，官网引用为不适用，不伪造官网"
+          "given": "开放工作区中已登录的新普通用户，未填官网且竞品为空",
+          "when": "从正常入口填品牌、业务和地区，确认保留策略并完成引导",
+          "then": "品牌可保存并回读，可继续事实与题集；官网引用为不适用"
         },
         {
           "id": "AC-M0-01-2",

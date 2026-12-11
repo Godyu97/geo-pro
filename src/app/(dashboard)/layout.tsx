@@ -20,7 +20,7 @@ import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { assistantBrandUnavailable } from "@/features/assistant/brand-access";
-import { brandIntakeDecision, brandMaterialAccess, type BrandIntakeMode } from "@/features/brands/intake";
+import { brandIntakeOrigin } from "@/features/brands/intake";
 import { feedbackBrandUnavailable } from "@/features/business-feedback/workspace";
 import { calendarBrandUnavailable } from "@/features/content/calendar-workspace";
 import { publicationCitationPathUnavailable } from "@/features/content/publication-citations";
@@ -48,10 +48,11 @@ export default async function DashboardLayout({
   // Reject inaccessible brands before the dashboard loading boundary can stream.
   const requestPath = requestHeaders.get("x-geo-path");
   const connection = getConnection();
+  const brandIntake = brandIntakeOrigin(requestHeaders)?.mode ?? "closed";
   if (await assistantBrandUnavailable(connection, user.id, requestPath)
     || await dataConnectionsBrandUnavailable(connection, user.id, requestPath)
     || await localPresenceBrandUnavailable(connection, user.id, requestPath)
-    || await questionEntryBrandUnavailable(connection, user.id, requestPath, brandMaterialAccess(requestHeaders, user.email).ok)
+    || await questionEntryBrandUnavailable(connection, user.id, requestPath, brandIntake !== "closed")
     || await entityBrandUnavailable(user.id, requestPath)
     || await retestBrandUnavailable(user.id, requestPath)
     || await feedbackBrandUnavailable(user.id, requestPath)
@@ -70,10 +71,6 @@ export default async function DashboardLayout({
   const messages = getMessages(locale);
   const t = await getTranslator("common");
   const settings = await getTranslator("settings");
-  const decision = brandIntakeDecision(requestHeaders, user.email);
-  let brandIntake: BrandIntakeMode | "closed" | "dev-denied" = "closed";
-  if (decision.state === "denied") brandIntake = "dev-denied";
-  if (decision.state === "open") brandIntake = decision.intake.mode;
   const locationLabels: Record<WorkspaceSectionId, string> = {
     overview: t("overview"),
     assistant: messages.dashboard.assistant,

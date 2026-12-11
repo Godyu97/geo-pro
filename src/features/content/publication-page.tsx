@@ -283,7 +283,10 @@ export default async function ContentPublicationPage({
     { href: backHref, label: t("backToList") },
     { href: `/dashboard/brands/${publication.brandId}/facts`, label: t("brandFactsLink") },
     ...(status === "verified_public" || status === "verified_manual" ? [
-      { href: `/dashboard/monitoring/new?brandId=${encodeURIComponent(publication.brandId)}`, label: t("startRetestMonitoring") },
+      ...(canEdit && publication.effectiveAt ? [{
+        href: `/dashboard/monitoring/new?brandId=${encodeURIComponent(publication.brandId)}&publicationId=${encodeURIComponent(publication.id)}`,
+        label: t("startRetestMonitoring"),
+      }] : []),
       { href: `/dashboard/reports?brandId=${encodeURIComponent(publication.brandId)}&publicationId=${encodeURIComponent(publication.id)}#comparison-heading`, label: t("openReportsLink") },
     ] : []),
   ];

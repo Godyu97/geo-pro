@@ -18,6 +18,7 @@ export type OfficialHttpRequest = {
   citationCapability: "complete" | "partial" | "unsupported";
   currency: string | null;
   upperMinor: number | null;
+  maxOutputTokens?: number;
 };
 
 export async function requestOfficialSample(
@@ -38,6 +39,7 @@ export async function requestOfficialSample(
     store: false,
   };
   if (request.requestedNetworkMode === "on") body.tools = [{ type: "web_search" }];
+  if (request.maxOutputTokens !== undefined) body.max_output_tokens = request.maxOutputTokens;
 
   // Each durable attempt authorizes one POST. A broken connection can occur
   // after acceptance, so only the response classifier can allow another try.

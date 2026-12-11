@@ -16,7 +16,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { BrandIntakeMode } from "@/features/brands/pilot-admission";
+import type { BrandIntakeMode } from "@/features/brands/intake";
 import type { TeamRole } from "@/features/team-access/contracts";
 import { useLocale } from "@/lib/i18n/client";
 import type { Messages } from "@/lib/i18n/server";
@@ -54,7 +54,7 @@ export function BrandSwitcher({
   brands: BrandSwitcherBrand[];
   defaultBrandId: string | null;
   loaded: boolean;
-  brandIntake: BrandIntakeMode | "closed" | "dev-denied";
+  brandIntake: BrandIntakeMode | "closed";
   messages: Messages["dashboard"];
 }) {
   const router = useRouter();
@@ -66,7 +66,7 @@ export function BrandSwitcher({
   if (!loaded) return null;
 
   if (brands.length === 0) {
-    const createHref = brandIntake === "closed" || brandIntake === "dev-denied"
+    const createHref = brandIntake === "closed"
       ? "/dashboard/brands"
       : "/dashboard/brands/new";
     return (

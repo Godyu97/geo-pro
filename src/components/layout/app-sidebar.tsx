@@ -22,7 +22,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 
-import type { BrandIntakeMode } from "@/features/brands/pilot-admission";
+import type { BrandIntakeMode } from "@/features/brands/intake";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
 import { useLocale } from "@/lib/i18n/client";
@@ -32,14 +32,13 @@ const sidebarCopy = {
   real: "sidebarReal",
   mock: "sidebarMock",
   dev: "sidebarDev",
-  "dev-denied": "sidebarDevDenied",
   closed: "sidebarEmpty",
 } as const;
 
 export function AppSidebar({ messages, modules, brandIntake, isPlatformAdmin = false }: {
   messages: Messages["dashboard"];
   modules: Messages["modules"];
-  brandIntake: BrandIntakeMode | "closed" | "dev-denied";
+  brandIntake: BrandIntakeMode | "closed";
   isPlatformAdmin?: boolean;
 }) {
   const { locale, t: common } = useLocale();

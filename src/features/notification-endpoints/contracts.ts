@@ -53,6 +53,7 @@ export type EndpointStatus = (typeof endpointStatuses)[number];
 
 export type NotificationDeliveryView = {
   id: string;
+  mode: "local_receipt";
   sent: boolean;
   bodyHasCustomerText: boolean;
   bodyHash: string;
@@ -61,6 +62,7 @@ export type NotificationDeliveryView = {
 
 export type NotificationEndpointView = {
   id: string;
+  mode: "local_receipt";
   brandId: string;
   label: string;
   status: EndpointStatus;

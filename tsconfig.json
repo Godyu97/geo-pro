@@ -31,5 +31,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", ".cache", "test-results", "playwright-report"]
+  "exclude": ["node_modules", ".cache", "tmp", "test-results", "playwright-report"]
 }

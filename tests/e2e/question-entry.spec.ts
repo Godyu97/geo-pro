@@ -22,8 +22,7 @@ const copy = {
     openBrand: "去建档",
     related: "相关入口",
     overview: "返回工作台",
-    closed: "真实品牌资料收集尚未开放。",
-    denied: "当前账号不在开发环境品牌联调名单中，不能查看或冻结题集。",
+    closed: "当前工作区未启用资料维护，请联系站点维护者。",
     allBrands: "查看全部品牌",
     browseCandidates: "浏览默认候选",
     emptyQuestions: "还没有题目。可使用候选、逐行粘贴或手工输入。",
@@ -40,8 +39,7 @@ const copy = {
     openBrand: "Open brands",
     related: "Related entries",
     overview: "Back to overview",
-    closed: "Collection of real brand materials is still closed.",
-    denied: "This account is not on the development brand-intake allowlist and cannot view or freeze question sets.",
+    closed: "Material management is disabled in this workspace. Contact your site operator.",
     allBrands: "View all brands",
     browseCandidates: "Browse default candidates",
     emptyQuestions: "No questions yet. Use a candidate, paste lines, or type one.",
@@ -196,31 +194,29 @@ test("question entry shows the next action, then opens the active brand question
       }
     }
 
-    for (const access of ["closed", "denied"] as const) {
-      for (const locale of locales) {
-        const t = copy[locale];
-        await context.addCookies([
-          { name: "geo-locale", value: locale, url: origin },
-          { name: "geo-question-entry-access", value: access, url: origin },
-        ]);
-        for (const width of widths) {
-          await page.setViewportSize({ width, height: 800 });
-          await page.goto(entryPath);
-          await page.evaluate(() => window.scrollTo(0, 0));
-          await expect(page).toHaveURL(entryPath);
-          const main = page.getByRole("main");
-          await expect(main).toHaveCount(1);
-          await expect(main.getByRole("heading", { level: 1, name: t.title, exact: true })).toBeVisible();
-          await expect(main.getByRole("status")).toContainText(access === "closed" ? t.closed : t.denied);
-          const allBrands = main.getByRole("link", { name: t.allBrands, exact: true });
-          await expect(allBrands).toBeVisible();
-          await expect(main.getByText(brandName, { exact: true })).toHaveCount(0);
-          await expect(main.getByText(t.noBrand, { exact: true })).toHaveCount(0);
-          await expectNoOverflow(page);
-          if (width === 375) {
-            await expect(allBrands).toBeInViewport();
-            await capture(page, screenshotDir, `${access}-${locale}-375.png`);
-          }
+    for (const locale of locales) {
+      const t = copy[locale];
+      await context.addCookies([
+        { name: "geo-locale", value: locale, url: origin },
+        { name: "geo-question-entry-access", value: "closed", url: origin },
+      ]);
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(entryPath);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await expect(page).toHaveURL(entryPath);
+        const main = page.getByRole("main");
+        await expect(main).toHaveCount(1);
+        await expect(main.getByRole("heading", { level: 1, name: t.title, exact: true })).toBeVisible();
+        await expect(main.getByRole("status")).toContainText(t.closed);
+        const allBrands = main.getByRole("link", { name: t.allBrands, exact: true });
+        await expect(allBrands).toBeVisible();
+        await expect(main.getByText(brandName, { exact: true })).toHaveCount(0);
+        await expect(main.getByText(t.noBrand, { exact: true })).toHaveCount(0);
+        await expectNoOverflow(page);
+        if (width === 375) {
+          await expect(allBrands).toBeInViewport();
+          await capture(page, screenshotDir, `closed-${locale}-375.png`);
         }
       }
     }

@@ -21,7 +21,7 @@
 | `GEO_AUTH_MAIL_MOCK` | 开发阶段跳过外发 | 开发试点使用 `true`。生产开放及严格 `verify:account-email` 检查使用真实或隔离测试网关的约定配置 |
 | `GEO_AUTH_EMAIL_VERIFIED_MOCK` | 开发阶段把邮箱视为已验证 | 开发试点使用 `true`。严格恢复分支验证数据库里的 `email_verified` |
 | `GEO_BRANDS_FIXTURE` | 历史回环隔离入口 | 现行开发测试从已配置的真实开发入口执行，使用私有 `tmp/dev/` 说明中的账号与品牌 |
-| `GEO_BRAND_DEV_INTAKE` | 开发环境获准品牌入口 | 精确等于 `true`，且 `GEO_BRAND_DEV_INTAKE_DATABASE` 等于当前库名、主机匹配 `BETTER_AUTH_URL`、账号邮箱在 `GEO_BRAND_DEV_INTAKE_ACTORS` 中才可写。与 `GEO_FUNCTIONAL_MOCK=1` 同时设置时入口关闭。不记录五项正式开放条件 |
+| `GEO_WORKSPACE_MODE` | 开放或封闭工作区 | `open` 开放普通登录账号从可信应用地址建档、维护资料和导出本人品牌数据，`restricted` 关闭这些品牌入口。开发默认开放；常规自部署显式设置 `open`。旧开发配置可在未设本变量时继续使用已匹配的开发库 |
 | `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL` | 服务端 Responses API | 留空时不调用。它不代替官方采样通道 |
 | `GEO_OFFICIAL_SAMPLING_BASE_URL` | 官方采样地址 | 与下面三项同时具备才可能发起采样 |
 | `GEO_OFFICIAL_SAMPLING_API_KEY` | 官方采样凭据 | 只放服务器 |

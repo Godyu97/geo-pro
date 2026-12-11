@@ -34,11 +34,11 @@ export function RunConfirmForm({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ space, channelIds: selected }),
       });
-      const body = await response.json() as { error?: { message?: string; code?: string }; reason?: string };
+      const body = await response.json() as { error?: { message?: string; code?: string }; eligible?: boolean };
       if (body.error?.code === "CHANNEL_UNVERIFIED") setResult(t("CHANNEL_UNVERIFIED"));
       else if (body.error?.code === "INVALID_INPUT") setResult(t("INVALID_INPUT"));
       else if (space === "demo") setResult(t("demoNotFormal"));
-      else if (body.reason === "RUN_NOT_OPEN" || body.error?.code === "RUN_NOT_OPEN") setResult(t("RUN_NOT_OPEN"));
+      else if (body.eligible) setResult(t("eligibilityConfirmed"));
       else setResult(body.error?.message ?? t("SERVICE_UNAVAILABLE"));
     } catch {
       setResult(t("SERVICE_UNAVAILABLE"));
@@ -90,10 +90,10 @@ export function RunConfirmForm({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" className={actionClass} disabled={pending} aria-disabled={pending} onClick={() => void submit("formal")}>
+        <Button type="button" className={actionClass} disabled={pending || selected.length === 0} aria-disabled={pending || selected.length === 0} onClick={() => void submit("formal")}>
           {t("confirmFormal")}
         </Button>
-        <Button type="button" variant="outline" className={actionClass} disabled={pending} aria-disabled={pending} onClick={() => void submit("demo")}>
+        <Button type="button" variant="outline" className={actionClass} disabled={pending || selected.length === 0} aria-disabled={pending || selected.length === 0} onClick={() => void submit("demo")}>
           {t("confirmDemo")}
         </Button>
       </div>

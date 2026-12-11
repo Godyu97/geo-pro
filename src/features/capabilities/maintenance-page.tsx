@@ -1,12 +1,17 @@
 import Link from "next/link";
 import { ArrowLeft, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { parseOfficialSamplingConfig } from "@/lib/ai/official-sampling";
 import { requireSession } from "@/lib/auth/session";
+import { formatDateTime } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { currentMaintenanceAccess } from "../maintenance/service";
 import { CapabilityEditor } from "./editor";
 import { CapabilityRetryButton } from "./retry-button";
-import { readMaintenanceCapabilities } from "./service";
+import { officialProbeQuote } from "./official-probe";
+import { OfficialVerifyButton } from "./official-verify-button";
+import { formalRunEligibility } from "./rules";
+import { executableOfficialChannels, readMaintenanceCapabilities } from "./service";
 
 export async function generateMetadata() {
   const t = await getTranslator("capabilities");
@@ -19,6 +24,11 @@ export default async function CapabilityMaintenancePage() {
   const t = await getTranslator("capabilities");
   const locale = await getLocale();
   const result = access.status === "allowed" ? await readMaintenanceCapabilities() : null;
+  const config = access.status === "allowed" ? parseOfficialSamplingConfig(process.env) : null;
+  const now = new Date();
+  const readyIds = new Set(executableOfficialChannels(result?.items ?? [], now.toISOString()).map((item) => item.channelId));
+  const quoteFor = (model: string) => config?.success ? officialProbeQuote(config.data, model) : null;
+  const messages = getMessages(locale).capabilities;
 
   return (
     <div className="space-y-7">
@@ -46,21 +56,51 @@ export default async function CapabilityMaintenancePage() {
           <p className="text-sm text-muted-foreground">{t("privacy")}</p>
           {result.items.length === 0 && <p className="text-sm text-muted-foreground">{t("empty")}</p>}
           <div className="grid gap-3">
-            {result.items.map((item) => (
-              <article key={`${item.channelId}:${item.version}`} className="min-w-0 space-y-2 rounded-xl border bg-card p-5 text-sm">
-                <h2 className="font-medium wrap-anywhere">{item.displayName}</h2>
-                <p className="text-muted-foreground">{t(item.kind)} · {t(item.status)} · v{item.version}</p>
-                <p className="wrap-anywhere text-muted-foreground">{t("sop")}: {item.sopSummary}</p>
-                <p className="wrap-anywhere text-muted-foreground">{t("limits")}: {item.limitsSummary}</p>
-              </article>
-            ))}
+            {result.items.map((item) => {
+              const eligible = formalRunEligibility(item, now.toISOString());
+              const expiring = eligible === "eligible" && item.expiresAt
+                && Date.parse(item.expiresAt) - now.getTime() < 7 * 86_400_000;
+              const matchesOfficial = config?.success && item.kind === "model_api" && item.productEntry === config.data.productEntry;
+              const quote = matchesOfficial && item.searchRequired === 0 && item.status !== "disabled" ? quoteFor(item.modelVersion) : null;
+              return (
+                <article key={item.channelId} className="min-w-0 space-y-2 rounded-xl border bg-card p-5 text-sm">
+                  <h2 className="font-medium wrap-anywhere">{item.displayName}</h2>
+                  <p className="text-muted-foreground">{item.kind === "consumer_ui" ? t("manualConsumerTrack")
+                    : readyIds.has(item.channelId) ? t("officialExecution") : t(item.kind)} · {t(eligible)} · v{item.version}</p>
+                  {item.expiresAt && <p>{t("expiresAt")} <time dateTime={item.expiresAt}>{formatDateTime(locale, new Date(item.expiresAt))}</time>
+                    {expiring ? ` · ${t("expiringSoon")}` : null}</p>}
+                  <p className="wrap-anywhere text-muted-foreground">{t("sop")}: {item.sopSummary}</p>
+                  <p className="wrap-anywhere text-muted-foreground">{t("limits")}: {item.limitsSummary}</p>
+                  {quote ? <OfficialVerifyButton input={{
+                    actorId: user.id, channelId: item.channelId, expectedVersion: item.version, model: item.modelVersion, ...quote,
+                  }} locale={locale} messages={messages} /> : matchesOfficial && item.searchRequired === 1
+                    ? <p className="text-muted-foreground">{t("officialProbeSearchRequired")}</p> : null}
+                </article>
+              );
+            })}
           </div>
+          <section aria-labelledby="official-setup-heading" className="space-y-3 rounded-xl border bg-card p-5">
+            <h2 id="official-setup-heading" className="font-medium">{t("officialProbeHeading")}</h2>
+            <p className="text-sm text-muted-foreground">{t("officialProbeDescription")}</p>
+            {config?.success ? Object.keys(config.data.priceTable.models).map((model) => {
+              const existing = result.items.find((item) => item.kind === "model_api"
+                && item.productEntry === config.data.productEntry && item.modelVersion === model && item.searchRequired === 0);
+              const quote = quoteFor(model);
+              if (existing) return null;
+              return <div key={model} className="space-y-2 border-t pt-3">
+                <p className="text-sm font-medium wrap-anywhere">{model}</p>
+                {quote ? <OfficialVerifyButton input={{
+                  actorId: user.id, channelId: null, expectedVersion: null, model, ...quote,
+                }} locale={locale} messages={messages} /> : <p className="text-sm">{t("OFFICIAL_PROBE_UNAVAILABLE")}</p>}
+              </div>;
+            }) : <p className="text-sm">{t("officialProbeNotConfigured")}</p>}
+          </section>
           <section aria-labelledby="record-heading" className="rounded-xl border bg-card p-5">
             <h2 id="record-heading" className="mb-4 font-medium">{t("recordHeading")}</h2>
             <CapabilityEditor
               actorId={user.id}
               locale={locale}
-              messages={getMessages(locale).capabilities}
+              messages={messages}
               channels={result.items}
             />
           </section>

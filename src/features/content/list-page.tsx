@@ -646,10 +646,6 @@ export default async function ContentListPage({
               )}
             </fieldset>
             <label className="block min-w-0 text-sm break-words sm:col-span-2">
-              <span className="mb-1 block text-muted-foreground">{t("factIds")}</span>
-              <textarea name="factVersionIds" rows={2} className={areaClass} />
-            </label>
-            <label className="block min-w-0 text-sm break-words sm:col-span-2">
               <span className="mb-1 block text-muted-foreground">{t("competitorSource")}</span>
               <input name="competitorSource" className={fieldClass} />
             </label>
@@ -859,7 +855,7 @@ export default async function ContentListPage({
                       ].map((file) => (
                         <a
                           key={file}
-                          href={`/api/content/packages/${pkg.id}?file=${file}`}
+                          href={`/api/content/packages/${pkg.id}?file=${file}&download=signed`}
                           className="underline-offset-4 hover:underline"
                         >
                           {t("download")} {file}

@@ -83,6 +83,7 @@ export async function PilotQuotaPanel({
             <div key={kind} className="space-y-2 rounded-lg border p-3">
               <h3 className="font-medium">{t(kind)}</h3>
               <p className="text-muted-foreground">{t(status)}</p>
+              {status !== "active" && <p className="text-muted-foreground">{t("requestQuota")}</p>}
               <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] gap-x-2 gap-y-1 wrap-anywhere">
                 <dt>{t("remaining")}</dt><dd>{formatNumber(locale, remaining)}</dd>
                 {grant && <>

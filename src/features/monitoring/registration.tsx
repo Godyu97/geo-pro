@@ -9,7 +9,9 @@ import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIntakeOrigin } from "@/features/brands/intake";
 import { ApplyMockQuotaButton } from "@/features/functional-mock/run-buttons";
 import { CapabilityRetryButton } from "../capabilities/retry-button";
+import { planRegistrationMessages } from "./contracts";
 import { RegistrationForm } from "./registration-form";
+import type { RetestRegistrationPreset } from "./retest-registration";
 import { readRegistration } from "./service";
 
 type RegistrationResult = Awaited<ReturnType<typeof readRegistration>>;
@@ -21,11 +23,13 @@ export async function MonitoringRegistration({
   promptSetId,
   planId,
   initialResult,
+  retestPreset,
 }: {
   brandId?: string;
   promptSetId?: string;
   planId?: string;
   initialResult?: RegistrationResult;
+  retestPreset?: RetestRegistrationPreset | null;
 }) {
   const session = await requireSession();
   const locale = await getLocale();
@@ -89,7 +93,7 @@ export async function MonitoringRegistration({
             <div className="space-y-3">
               {result.planError && (
                 <div role="alert" className="space-y-2 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm leading-6 [overflow-wrap:anywhere]">
-                  <p>{result.planError === "PLAN_NOT_ACTIVE" ? t("planNotActive") : t("planMismatch")}</p>
+                  <p>{t(planRegistrationMessages[result.planError])}</p>
                   <div className="flex flex-wrap gap-3">
                     <Link href={`/dashboard/monitoring/plans?brandId=${encodeURIComponent(result.brand.id)}`} prefetch={false} className="underline underline-offset-4">
                       {t("backToPlans")}
@@ -110,14 +114,16 @@ export async function MonitoringRegistration({
           )}
           {result.kind === "ready" && result.sets.length > 0 && (
             <RegistrationForm
-              key={`${result.brand.id}:${result.planPreset?.planId ?? ""}:${result.planError ?? "none"}:${result.selectedPromptSetId ?? ""}:${result.promptSetMismatch ? "mismatch" : "ok"}`}
+              key={JSON.stringify([result.brand.id, retestPreset?.runId, result.planPreset?.planId, result.planPreset?.version,
+                result.planPreset?.window?.slotId, result.planError, result.selectedPromptSetId, result.promptSetMismatch])}
               locale={locale}
               messages={messages.monitoring}
               protocolMessages={messages.samplingProtocols}
               brandId={result.brand.id}
               brandName={result.brand.name}
               sets={result.sets}
-              protocols={result.protocols}
+              protocols={retestPreset && !result.protocols.some((item) => item.id === retestPreset.protocol.id)
+                ? [retestPreset.protocol, ...result.protocols] : result.protocols}
               channels={result.channels}
               grant={result.grant}
               recent={result.recent}
@@ -127,6 +133,7 @@ export async function MonitoringRegistration({
               promptSetMismatch={result.promptSetMismatch}
               planPreset={result.planPreset}
               planError={result.planError}
+              retestPreset={retestPreset}
             />
           )}
         </CardContent>

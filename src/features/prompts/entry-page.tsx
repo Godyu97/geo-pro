@@ -14,12 +14,6 @@ const entryPath = "/dashboard/brands/questions";
 const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center";
 const relatedLinkClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 whitespace-normal [overflow-wrap:anywhere] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
-function materialNotice(material: { ok: false; error: "closed" | "devActorDenied" }, messages: {
-  devActorDenied: string; closed: string;
-}) {
-  return material.error === "devActorDenied" ? messages.devActorDenied : messages.closed;
-}
-
 export async function generateMetadata() {
   const t = await getTranslator("promptSets");
   return { title: t("title"), robots: { index: false, follow: false } };
@@ -40,7 +34,7 @@ export default async function QuestionEntryPage({
   const locale = await getLocale();
   const t = await getTranslator("promptSets");
   const messages = getMessages(locale).promptSets;
-  const material = brandMaterialAccess(requestHeaders, user.email);
+  const material = brandMaterialAccess(requestHeaders);
 
   if (!material.ok) {
     return (
@@ -49,7 +43,7 @@ export default async function QuestionEntryPage({
           <h1 className="text-2xl font-semibold tracking-tight">{messages.title}</h1>
           <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{messages.description}</p>
           <p role="status" className="max-w-3xl rounded-xl border border-dashed bg-card px-4 py-5 text-sm leading-6 break-words text-muted-foreground [overflow-wrap:anywhere]">
-            {materialNotice(material, messages)}
+            {messages.closed}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button asChild className={actionClass}>

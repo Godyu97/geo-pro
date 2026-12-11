@@ -31,7 +31,7 @@ export type DueIdentity = {
   slotId: string;
   channelId: string;
   windowId: string;
-  status: "reserved" | "accepted" | "sheet";
+  status: "reserved" | "registered" | "accepted" | "sheet";
 };
 
 export function isTimeZone(timeZone: string) {
@@ -217,7 +217,7 @@ export function decideDueWindow(input: {
     if (gateOf(slot.channelId) !== "eligible") continue;
     const prior = known.get(identityKey(slot.channelId, windowId, slot.id));
     if (prior) {
-      if (prior.status === "reserved") pending.push(slot.id);
+      if (prior.status === "reserved" || prior.status === "registered") pending.push(slot.id);
       else replays.push(slot.id);
       continue;
     }

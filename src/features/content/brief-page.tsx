@@ -361,17 +361,18 @@ export default async function ContentBriefPage({
                   ))}
                 </ul>
               )}
+              {otherFactIds.length > 0 && <ul className="space-y-2">
+                {otherFactIds.map((id, index) => (
+                  <li key={id}>
+                    <label className="flex min-w-0 items-start gap-2.5 text-muted-foreground">
+                      <input type="checkbox" name="factVersionId" value={id} defaultChecked
+                        className="mt-1 size-4 shrink-0 accent-primary focus-visible:ring-3 focus-visible:ring-ring/50" />
+                      <span>{t("historicalFactBinding", { index: index + 1 })}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>}
             </fieldset>
-            <label className="block min-w-0 text-sm break-words sm:col-span-2" htmlFor="brief-fact-ids">
-              <span className="mb-1 block text-muted-foreground">{t("factIds")}</span>
-              <textarea
-                id="brief-fact-ids"
-                name="factVersionIds"
-                rows={2}
-                defaultValue={otherFactIds.join("\n")}
-                className={`${areaClass} scroll-mt-28 [overflow-wrap:anywhere]`}
-              />
-            </label>
             <label className="block min-w-0 text-sm break-words sm:col-span-2" htmlFor="brief-competitor">
               <span className="mb-1 block text-muted-foreground">{t("competitorSource")}</span>
               <input id="brief-competitor" name="competitorSource" defaultValue={fields?.competitorSource ?? ""} className={`${fieldClass} scroll-mt-28`} />

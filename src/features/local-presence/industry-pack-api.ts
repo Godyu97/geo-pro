@@ -64,7 +64,7 @@ export async function industryPackCommandResponse(request: Request, packId: stri
     const command = industryPackCommandSchema.safeParse(await readBoundedJson(request, 8 * 1024));
     if (!command.success) return failure("INVALID_INPUT");
     const { user } = gate.session.session;
-    const promptsAvailable = command.data.action !== "adopt" || brandMaterialAccess(request.headers, user.email).ok;
+    const promptsAvailable = command.data.action !== "adopt" || brandMaterialAccess(request.headers).ok;
     const result = await executeIndustryPackCommand(getConnection(), user.id, id.data, command.data, { promptsAvailable });
     return "error" in result ? failure(result.error) : json(result);
   } catch {

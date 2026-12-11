@@ -4,7 +4,7 @@ import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 
-const dueStatusSchema = z.enum(["reserved", "accepted", "sheet"]);
+const dueStatusSchema = z.enum(["reserved", "registered", "accepted", "sheet"]);
 
 const dueRow = z.object({
   id: brandIdSchema,
@@ -276,10 +276,19 @@ export class SamplingDueDao {
       this.db,
       `UPDATE sampling_due_run
        SET status = 'accepted', monitoring_run_id = ?, charged_minor = ?
-       WHERE id = ? AND owner_id = ? AND status = 'reserved' AND kind = 'official'
+       WHERE id = ? AND owner_id = ? AND status IN ('reserved', 'registered') AND kind = 'official'
+         AND (monitoring_run_id IS NULL OR monitoring_run_id = ?)
        RETURNING id`,
-      [monitoringRunId, chargedMinor, id, ownerId],
+      [monitoringRunId, chargedMinor, id, ownerId, monitoringRunId],
     );
+    return rows.length === 1;
+  }
+
+  async replaceRegisteredRun(ownerId: string, id: string, previousRunId: string, runId: string, version: number) {
+    const rows = await queryWithParameters(this.db, `UPDATE sampling_due_run
+      SET monitoring_run_id = ?, plan_version = ?
+      WHERE id = ? AND owner_id = ? AND kind = 'official' AND status = 'registered' AND monitoring_run_id = ?
+      RETURNING id`, [runId, version, id, ownerId, previousRunId]);
     return rows.length === 1;
   }
 

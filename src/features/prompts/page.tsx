@@ -17,12 +17,9 @@ const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center";
 const relatedLinkClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 whitespace-normal [overflow-wrap:anywhere] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
 function materialNotice(material: ReturnType<typeof brandMaterialAccess>, messages: {
-  mock: string; dev: string; fixture: string; devActorDenied: string; closed: string;
+  mock: string; dev: string; fixture: string; real: string; closed: string;
 }) {
-  if (!material.ok) return material.error === "devActorDenied" ? messages.devActorDenied : messages.closed;
-  if (material.mode === "mock") return messages.mock;
-  if (material.mode === "dev") return messages.dev;
-  return messages.fixture;
+  return material.ok ? messages[material.mode] : messages.closed;
 }
 
 export async function promptMetadata() {
@@ -39,7 +36,7 @@ export async function PromptSetsPage({ params, searchParams }: {
   const messages = getMessages(locale).promptSets;
   const query = workspaceParams.safeParse(raw);
   if (!brandIdSchema.safeParse(id).success || !query.success) notFound();
-  const material = brandMaterialAccess(requestHeaders, user.email);
+  const material = brandMaterialAccess(requestHeaders);
   const enabled = material.ok;
   const href = `/dashboard/brands/${id}`;
 

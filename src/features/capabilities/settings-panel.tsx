@@ -9,12 +9,16 @@ import { brandIntakeOrigin } from "@/features/brands/intake";
 import { ApplyMockChannelsButton } from "@/features/functional-mock/channel-button";
 import { mockVendorId } from "@/features/functional-mock/channels";
 import { CapabilityRetryButton } from "./retry-button";
-import { readUserCapabilities } from "./service";
+import { executableOfficialChannels, readUserCapabilities } from "./service";
 
-export async function MonitoringCapabilityPanel({ locale, brandId }: { locale: Locale; brandId?: string }) {
+export async function MonitoringCapabilityPanel({ locale, brandId, capabilities }: {
+  locale: Locale;
+  brandId?: string;
+  capabilities?: Awaited<ReturnType<typeof readUserCapabilities>>;
+}) {
   const [t, result, intake] = await Promise.all([
     getTranslator("capabilities"),
-    readUserCapabilities(),
+    capabilities ?? readUserCapabilities(),
     headers().then((value) => brandIntakeOrigin(value)),
   ]);
   if (!result.items) {
@@ -28,11 +32,11 @@ export async function MonitoringCapabilityPanel({ locale, brandId }: { locale: L
   }
 
   const formal = result.items.filter((item) => item.eligibility === "eligible");
-  const realFormal = formal.filter((item) => item.vendorId !== mockVendorId);
+  const official = new Set(executableOfficialChannels(formal).map((item) => item.channelId));
   const mockFormal = formal.filter((item) => item.vendorId === mockVendorId);
   return (
     <div className="space-y-3 text-sm">
-      <p className="text-muted-foreground">{t(realFormal.length ? "formalAvailable" : mockFormal.length ? "mockChannels" : "noneFormal")}</p>
+      <p className="text-muted-foreground">{official.size > 0 ? t("officialChannelCount", { count: official.size }) : t(intake?.mode === "mock" && mockFormal.length ? "mockChannels" : "noneOfficial")}</p>
       {intake?.mode === "mock" && (
         <ApplyMockChannelsButton
           label={t("applyMockChannels")}
@@ -46,7 +50,13 @@ export async function MonitoringCapabilityPanel({ locale, brandId }: { locale: L
         {result.items.map((item) => (
           <article key={item.channelId} className="min-w-0 space-y-2 rounded-lg border p-3">
             <h3 className="font-medium wrap-anywhere">{item.displayName}</h3>
-            <p className="text-muted-foreground">{t(item.kind)} · {t(item.eligibility)}</p>
+            <p className="text-muted-foreground">
+              {item.kind === "consumer_ui" ? t("manualConsumerTrack")
+                : item.kind === "model_api" && official.has(item.channelId) ? t("officialExecution")
+                  : t(item.kind)} · {t(item.eligibility)}
+              {item.kind === "model_api" && item.eligibility === "eligible" && !official.has(item.channelId) && item.vendorId !== mockVendorId
+                ? ` · ${t("officialNotConnected")}` : null}
+            </p>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
               <dt>{t("vendor")}</dt><dd className="wrap-anywhere">{item.vendorId}</dd>
               <dt>{t("productEntry")}</dt><dd className="wrap-anywhere">{item.productEntry}</dd>

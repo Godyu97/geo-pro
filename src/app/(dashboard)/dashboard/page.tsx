@@ -11,9 +11,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { requireSession } from "@/lib/auth/session";
+import { InfrastructureStatus } from "@/features/capabilities/infrastructure-status";
+import { executableOfficialChannels, readUserCapabilities } from "@/features/capabilities/service";
 import { MonitoringCapabilityPanel } from "@/features/capabilities/settings-panel";
 import { brandIdSchema } from "@/features/brands/contracts";
-import { brandIntakeDecision } from "@/features/brands/intake";
+import { brandIntakeOrigin } from "@/features/brands/intake";
 import { WorkspaceHomePanel } from "@/features/evidence/workspace-home-panel.tsx";
 import { authorizeBrandActor } from "@/features/team-access/brand-scope";
 
@@ -37,29 +39,11 @@ export default async function DashboardPage({
   const locale = await getLocale();
   const t = await getTranslator("dashboard");
   const brands = await getTranslator("brands");
-  const decision = brandIntakeDecision(await headers(), user.email);
-  const intake = decision.state === "open" ? decision.intake : null;
-  const brandDenied = decision.state === "denied";
-  const brandFixture = intake?.mode === "fixture";
-  const brandReal = intake?.mode === "real";
-  const brandMock = intake?.mode === "mock";
-  let brandStatus = t("unavailable");
-  let brandDescription: string | null = null;
-  if (brandDenied) {
-    brandStatus = brands("devDeniedStatus");
-    brandDescription = brands("devActorDeniedDescription");
-  } else if (brandFixture) {
-    brandStatus = brands("fixtureStatus");
-  } else if (brandReal) {
-    brandStatus = brands("realStatus");
-    brandDescription = brands("realDescription");
-  } else if (brandMock) {
-    brandStatus = brands("mockStatus");
-    brandDescription = brands("mockDescription");
-  } else if (intake?.mode === "dev") {
-    brandStatus = brands("devStatus");
-    brandDescription = brands("devDescription");
-  }
+  const [requestHeaders, capabilities] = await Promise.all([headers(), readUserCapabilities()]);
+  const mode = brandIntakeOrigin(requestHeaders)?.mode;
+  const brandStatus = mode ? brands(({ real: "realStatus", fixture: "fixtureStatus", mock: "mockStatus", dev: "devStatus" } as const)[mode])
+    : brands("closedTitle");
+  const officialCount = capabilities.items ? executableOfficialChannels(capabilities.items).length : 0;
   const moduleLinks = getModuleLinks(getMessages(locale).modules);
 
   return (
@@ -89,7 +73,8 @@ export default async function DashboardPage({
       <section aria-labelledby="channels-title" className="max-w-3xl space-y-3 rounded-2xl border bg-card p-6">
         <h2 id="channels-title" className="text-lg font-semibold">{t("channelsTitle")}</h2>
         <p className="text-sm leading-7 text-muted-foreground">{t("channelsDescription")}</p>
-        <MonitoringCapabilityPanel locale={locale} />
+        <InfrastructureStatus databaseReadable={Boolean(capabilities.items)} />
+        <MonitoringCapabilityPanel locale={locale} brandId={requestedBrandId} capabilities={capabilities} />
       </section>
       <section id="modules" aria-labelledby="modules-title">
         <h2 id="modules-title" className="mb-5 text-lg font-semibold">
@@ -104,13 +89,15 @@ export default async function DashboardPage({
                     <span className="flex size-10 items-center justify-center rounded-xl bg-secondary text-primary">
                       <Icon className="size-5" aria-hidden="true" />
                     </span>
-                    {id === "brands" && (
-                      <Badge variant="outline" className="font-normal text-muted-foreground">{brandStatus}</Badge>
+                    {(id === "brands" || id === "monitoring") && (
+                      <Badge variant="outline" className="max-w-full whitespace-normal font-normal text-muted-foreground">
+                        {id === "brands" ? brandStatus : capabilities.items ? t("officialChannelCount", { count: officialCount }) : t("channelStatusUnavailable")}
+                      </Badge>
                     )}
                   </div>
                   <h3 className="font-medium">{title}</h3>
                   <p className="mt-2 min-h-14 text-sm leading-7 text-muted-foreground">
-                    {id === "brands" ? brandDescription ?? description : description}
+                    {description}
                   </p>
                   <Link
                     href={requestedBrandId

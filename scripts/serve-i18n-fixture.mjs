@@ -41,7 +41,7 @@ await writeFile(layout, (await readFile(layout, "utf8")).replace(
 const dashboard = path.join(fixture, "src/app/(dashboard)/dashboard/page.tsx");
 await writeFile(dashboard, (await readFile(dashboard, "utf8")).replace(
   '  const { user } = await requireSession();',
-  '  const { user } = await requireSession();\n  const requestHeaders = await (await import("next/headers")).headers();\n  if (requestHeaders.get("x-geo-path")?.includes("probeError=true")) throw new Error("Private dashboard test failure");',
+  '  const { user } = await requireSession();\n  const fixtureHeaders = await (await import("next/headers")).headers();\n  if (fixtureHeaders.get("x-geo-path")?.includes("probeError=true")) throw new Error("Private dashboard test failure");',
 ));
 
 const session = path.join(fixture, "src/lib/auth/session.ts");
@@ -619,14 +619,12 @@ await writeFile(promptService, questionEntrySource.replace(questionEntryRead, `$
 
 const questionEntryPage = path.join(fixture, "src/features/prompts/entry-page.tsx");
 const questionEntryPageSource = await readFile(questionEntryPage, "utf8");
-const questionEntryAccess = "  const material = brandMaterialAccess(requestHeaders, user.email);";
+const questionEntryAccess = "  const material = brandMaterialAccess(requestHeaders);";
 assert.ok(questionEntryPageSource.includes(questionEntryAccess));
 await writeFile(questionEntryPage, questionEntryPageSource.replace(questionEntryAccess, `  const entryAccess = (await (await import("next/headers")).cookies()).get("geo-question-entry-access")?.value;
   const material = entryAccess === "closed"
     ? { ok: false as const, error: "closed" as const }
-    : entryAccess === "denied"
-      ? { ok: false as const, error: "devActorDenied" as const }
-      : brandMaterialAccess(requestHeaders, user.email);`));
+    : brandMaterialAccess(requestHeaders);`));
 
 const entityCommands = path.join(fixture, "src/features/entity-accuracy/commands.ts");
 const entityCommandsSource = await readFile(entityCommands, "utf8");

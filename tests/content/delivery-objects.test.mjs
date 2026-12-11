@@ -15,6 +15,7 @@ import {
   readDeliveryPackage,
   registerAsset,
   saveBriefDraft,
+  signDeliveryPackageFile,
   submitReview,
   updateVariant,
 } from "../../src/features/content/commands.ts";
@@ -338,6 +339,21 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(Number(objectMeta.immutable), 1);
     assert.equal(objectMeta.status, "ready");
     assert.match(objectMeta.objectKey, /\/delivery-package\//);
+    const signOptions = {
+      env: { ...storageEnv, S3_ENDPOINT_BROWSER: "https://files.example.test" },
+      storage: {
+        ...storage,
+        async presignGet(input) {
+          assert.equal(input.fileName, "content.md");
+          assert.equal(input.expiresInSeconds, 60);
+          return { ok: true, url: "https://files.example.test/content.md?X-Amz-Expires=60", expiresInSeconds: 60 };
+        },
+      },
+    };
+    const signed = await signDeliveryPackageFile(db, owner, firstId, "content.md", signOptions);
+    assert.equal(new URL(signed.url).hostname, "files.example.test");
+    assert.equal((await signDeliveryPackageFile(db, outsider, firstId, "content.md", signOptions)).error, "NOT_FOUND");
+    assert.equal(await signDeliveryPackageFile(db, owner, firstId, "content.md", options), null);
 
     const readFirst = await readDeliveryPackage(db, owner, firstId, options);
     assert.equal(readFirst.error, undefined);

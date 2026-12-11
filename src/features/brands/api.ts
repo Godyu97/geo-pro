@@ -9,7 +9,7 @@ import { getTranslator } from "@/lib/i18n/server";
 import { executeBrandCommand } from "./commands";
 import { brandCommandSchema, brandFieldNameSchema, brandIdSchema, brandVersionParam, type BrandErrorCode, type BrandFieldName } from "./contracts";
 import { brandErrorMessage } from "./error-messages";
-import { brandIntakeDecision } from "./intake";
+import { brandIntakeOrigin } from "./intake";
 import { authorizeBrandViewer } from "../team-access/brand-scope";
 import { brandUnavailable, readBrandData } from "./service";
 
@@ -40,17 +40,14 @@ async function fail(code: BrandErrorCode, traceId?: string, fields?: BrandFieldN
   }, errorStatuses[code]);
 }
 
-function intakeGate(request: Request, email: string) {
-  const decision = brandIntakeDecision(request.headers, email);
-  if (decision.state === "closed") return fail("INTAKE_CLOSED");
-  if (decision.state === "denied") return fail("DEV_ACTOR_DENIED");
-  return decision.intake;
+function intakeGate(request: Request) {
+  return brandIntakeOrigin(request.headers) ?? fail("INTAKE_CLOSED");
 }
 
 export async function readBrandResponse(request: Request) {
   const session = await getSessionState();
   if (session.status !== "authenticated") return fail(session.status === "anonymous" ? "SESSION_REQUIRED" : "SERVICE_UNAVAILABLE");
-  const intake = await intakeGate(request, session.session.user.email);
+  const intake = await intakeGate(request);
   if (intake instanceof Response) return intake;
 
   const params = new URL(request.url).searchParams;
@@ -67,7 +64,7 @@ export async function readBrandResponse(request: Request) {
 export async function writeBrandResponse(request: Request) {
   const session = await getSessionState();
   if (session.status !== "authenticated") return fail(session.status === "anonymous" ? "SESSION_REQUIRED" : "SERVICE_UNAVAILABLE");
-  const intake = await intakeGate(request, session.session.user.email);
+  const intake = await intakeGate(request);
   if (intake instanceof Response) return intake;
   if (!isAllowedApiOrigin(request, intake.origin)) return fail("FORBIDDEN");
 

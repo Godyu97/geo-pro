@@ -127,7 +127,7 @@ export async function createFactFromSourceAction(brandId: string, fragmentId: st
   const session = await requireSession();
   const brand = brandIdSchema.safeParse(brandId);
   if (!brand.success) redirect("/dashboard/content/sources?error=NOT_FOUND");
-  const material = brandMaterialAccess(await headers(), session.user.email);
+  const material = brandMaterialAccess(await headers());
   if (!material.ok) redirect(sourcesPath(brand.data, { error: "FORBIDDEN" }));
   const result = await Promise.resolve()
     .then(() => executeFactCommand(getConnection(), { ownerId: session.user.id, brandId: brand.data }, {

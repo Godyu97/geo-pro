@@ -2,6 +2,7 @@ import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
 import { minorAmountSchema, quotaCurrencySchema } from "../quotas/contracts.ts";
+import { windowIdSchema } from "../sampling-plans/contracts.ts";
 
 export const monitoringTracks = ["model_api", "consumer_ui"] as const;
 export const monitoringTrackSchema = z.enum(monitoringTracks);
@@ -23,18 +24,36 @@ export const samplingProtocolRefSchema = z.strictObject({
   version: z.int().positive().max(2_147_483_647),
 });
 
+const planWindowRefSchema = z.strictObject({
+  planId: brandIdSchema,
+  version: z.int().positive(),
+  windowId: windowIdSchema,
+  slotId: brandIdSchema,
+});
+
 export const previewRequestSchema = z.strictObject({
   action: z.literal("preview"),
   brandId: brandIdSchema,
   track: monitoringTrackSchema,
   promptSetId: brandIdSchema,
   samplingProtocol: samplingProtocolRefSchema.optional(),
+  planWindow: planWindowRefSchema.optional(),
   repeats: repeatSchema,
   requestedNetworkMode: z.enum(networkModes),
   channelIds: z.array(brandIdSchema).min(1).max(5),
+  expectedChannelVersions: z.array(channelRefSchema).min(1).max(5).optional(),
   ceiling: ceilingSchema,
 });
 export type PreviewRequest = z.infer<typeof previewRequestSchema>;
+
+export const planRegistrationMessages = {
+  PLAN_NOT_ACTIVE: "planNotActive",
+  PLAN_MISMATCH: "planMismatch",
+  PLAN_WINDOW_NOT_DUE: "planWindowNotDue",
+  PLAN_SCOPE_MISSING: "planScopeMissing",
+  PLAN_BUDGET_INSUFFICIENT: "planBudgetInsufficient",
+} as const;
+export type PlanRegistrationError = keyof typeof planRegistrationMessages;
 
 export const previewSnapshotSchema = z.strictObject({
   brandId: brandIdSchema,
@@ -42,6 +61,7 @@ export const previewSnapshotSchema = z.strictObject({
   promptSetId: brandIdSchema,
   promptSetVersion: z.int().positive(),
   samplingProtocol: samplingProtocolRefSchema.optional(),
+  planWindow: planWindowRefSchema.optional(),
   repeats: repeatSchema,
   requestedNetworkMode: z.enum(networkModes),
   channels: z.array(channelRefSchema).min(1).max(5),

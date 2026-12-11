@@ -21,7 +21,7 @@ import { archiveCursorSchema, brandIdSchema, brandVersionParam } from "./contrac
 import { BrandDeletionButtons } from "./deletion-buttons";
 import { brandErrorMessage } from "./error-messages";
 import { mockBrandFields } from "@/features/functional-mock/brand-profile";
-import { brandIntakeDecision, type BrandIntakeMode } from "./intake";
+import { brandIntakeOrigin, type BrandIntakeMode } from "./intake";
 import { CapabilityRetryButton } from "@/features/capabilities/retry-button";
 import {
   BrandMonitoringReadiness,
@@ -32,7 +32,6 @@ import {
 } from "@/features/monitoring/brand-readiness";
 import { readBrandMonitoringReadiness } from "@/features/monitoring/service";
 import { runLedgerHref } from "@/features/monitoring/run-ledger";
-import { readPilotAdmission, type PilotAdmissionItem } from "./pilot-admission";
 import { brandUnavailable, readBrandData, readDeletionPreview, readDeletionRecovery, readNewBrandWorkspace } from "./service";
 import type { RetentionView } from "./dao";
 
@@ -53,14 +52,6 @@ function BrandFrame({ title, back, backLabel, children }: { title: string; back:
     </div>
   );
 }
-
-const admissionLabel = {
-  emailDelivery: "admissionEmailDelivery",
-  accountRecovery: "admissionAccountRecovery",
-  retentionDisclosure: "admissionRetentionDisclosure",
-  backupDrill: "admissionBackupDrill",
-  pilotAuthorization: "admissionPilotAuthorization",
-} as const;
 
 function intakeCopy(mode: BrandIntakeMode) {
   if (mode === "real") return { label: "realLabel", description: "realDescription" } as const;
@@ -191,7 +182,7 @@ function BrandCanvas({
   );
 }
 
-function ClosedBrandIntake({ t, items }: { t: Translate; items: PilotAdmissionItem[] }) {
+function closedBrandIntake(t: Translate) {
   return (
     <BrandCanvas
       title={t("title")}
@@ -207,52 +198,9 @@ function ClosedBrandIntake({ t, items }: { t: Translate; items: PilotAdmissionIt
         </Button>
       )}
       relatedLabel={t("relatedEntries")}
-      related={brandResourceLinks(t)}
-    >
-      <section aria-labelledby="pilot-admission" className="min-w-0 space-y-3 rounded-2xl border bg-card p-5">
-        <h2 id="pilot-admission" className="break-words font-semibold">{t("admissionTitle")}</h2>
-        <p className="break-words text-sm leading-6 text-muted-foreground">{t("admissionDescription")}</p>
-        <ul className="divide-y rounded-lg border">
-          {items.map((item) => (
-            <li key={item.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 p-3 text-sm">
-              <span className="min-w-0 break-words">{t(admissionLabel[item.id])}</span>
-              <span className="text-muted-foreground">{item.met ? t("admissionMet") : t("admissionUnmet")}</span>
-            </li>
-          ))}
-        </ul>
-        <p className="break-words text-sm leading-6 text-muted-foreground">{t("admissionRealIntakeClosed")}</p>
-      </section>
-    </BrandCanvas>
-  );
-}
-
-function closedBrandIntake(t: Translate) {
-  return <ClosedBrandIntake t={t} items={readPilotAdmission(process.env).items} />;
-}
-
-function DevActorDenied({ t }: { t: Translate }) {
-  return (
-    <BrandCanvas
-      title={t("title")}
-      summary={(
-        <div className="max-w-2xl space-y-2">
-          <h2 className="break-words text-base font-semibold">{t("devActorDeniedTitle")}</h2>
-          <p className="break-words text-sm leading-7 text-muted-foreground">{t("devActorDeniedDescription")}</p>
-        </div>
-      )}
-      primary={(
-        <Button asChild className={brandActionClass}>
-          <Link href="/dashboard" prefetch={false}>{t("workspace")}</Link>
-        </Button>
-      )}
-      relatedLabel={t("relatedEntries")}
-      related={brandResourceLinks(t)}
+      related={[]}
     />
   );
-}
-
-async function requireOpenIntake(email: string) {
-  return brandIntakeDecision(await headers(), email);
 }
 
 function BrandLoadFailure({ t, href }: { t: Translate; href: string }) {
@@ -270,10 +218,8 @@ export async function BrandIndexPage({ searchParams }: { searchParams: Promise<Q
   const { user } = await requireSession();
   const locale = await getLocale();
   const t = await getTranslator("brands");
-  const decision = await requireOpenIntake(user.email);
-  if (decision.state === "closed") return closedBrandIntake(t);
-  if (decision.state === "denied") return <DevActorDenied t={t} />;
-  const intake = decision.intake;
+  const intake = brandIntakeOrigin(await headers());
+  if (!intake) return closedBrandIntake(t);
   const query = await searchParams;
   const cursor = archiveCursorSchema.safeParse({ at: query.before, id: query.id });
   const frozenCursor = archiveCursorSchema.safeParse({ at: query.frozenBefore, id: query.frozenId });
@@ -415,10 +361,8 @@ export async function NewBrandPage() {
   const { user } = await requireSession();
   const locale = await getLocale();
   const t = await getTranslator("brands");
-  const decision = await requireOpenIntake(user.email);
-  if (decision.state === "closed") return closedBrandIntake(t);
-  if (decision.state === "denied") return <DevActorDenied t={t} />;
-  const intake = decision.intake;
+  const intake = brandIntakeOrigin(await headers());
+  if (!intake) return closedBrandIntake(t);
   const result = await readNewBrandWorkspace(user.id).catch(() => brandUnavailable());
   const related = [{ href: "/dashboard/brands", label: t("allBrands") }, ...brandResourceLinks(t)];
   if ("unavailable" in result) {
@@ -488,10 +432,8 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
   const { user } = await requireSession();
   const locale = await getLocale();
   const t = await getTranslator("brands");
-  const decision = await requireOpenIntake(user.email);
-  if (decision.state === "closed") return closedBrandIntake(t);
-  if (decision.state === "denied") return <DevActorDenied t={t} />;
-  const intake = decision.intake;
+  const intake = brandIntakeOrigin(await headers());
+  if (!intake) return closedBrandIntake(t);
   const { id } = await params;
   const query = await searchParams;
   const version = brandVersionParam.safeParse(query.version);
@@ -682,10 +624,8 @@ export async function BrandDeletionPage({ params }: { params: Promise<{ id: stri
   const { user } = await requireSession();
   const locale = await getLocale();
   const t = await getTranslator("brands");
-  const decision = await requireOpenIntake(user.email);
-  if (decision.state === "closed") return closedBrandIntake(t);
-  if (decision.state === "denied") return <DevActorDenied t={t} />;
-  const intake = decision.intake;
+  const intake = brandIntakeOrigin(await headers());
+  if (!intake) return closedBrandIntake(t);
   const { id } = await params;
   if (!brandIdSchema.safeParse(id).success) notFound();
   const href = "/dashboard/brands/" + id;
@@ -762,10 +702,8 @@ export async function BrandRecoveryPage({ params }: { params: Promise<{ id: stri
   const locale = await getLocale();
   const t = await getTranslator("brands");
   const email = await getTranslator("accountEmail");
-  const decision = await requireOpenIntake(user.email);
-  if (decision.state === "closed") return closedBrandIntake(t);
-  if (decision.state === "denied") return <DevActorDenied t={t} />;
-  const intake = decision.intake;
+  const intake = brandIntakeOrigin(await headers());
+  if (!intake) return closedBrandIntake(t);
   const { id } = await params;
   if (!brandIdSchema.safeParse(id).success) notFound();
   const brandHref = "/dashboard/brands/" + id;

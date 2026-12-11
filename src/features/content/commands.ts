@@ -107,8 +107,8 @@ import {
   type PackageStoredMedia,
   type StoredPackageIndex,
 } from "./package.ts";
-import { createObjectStorage } from "../../lib/storage/index.ts";
-import { saveStoredObject, type ObjectStorageClient } from "../stored-objects/commands.ts";
+import { createObjectStorage, parseStorageEnvironment } from "../../lib/storage/index.ts";
+import { presignStoredObject, saveStoredObject, type ObjectStorageClient } from "../stored-objects/commands.ts";
 import { CONTENT_TYPES, MAX_STORED_OBJECT_BYTES, sanitizeObjectFileName } from "../stored-objects/contracts.ts";
 import { loadBrandObjectsByIds, markObjectFailed, type StoredObjectRow } from "../stored-objects/dao.ts";
 import {
@@ -718,7 +718,8 @@ export async function generateBatch(
   const quotaDao = new QuotaDao(db);
   const grant = await quotaDao.grant(input.brandId, "generation");
   const activeGrant = grant && grantState(grant, now) === "active" ? grant : null;
-  const upperMinor = 100;
+  // Batch generation fills a local template and consumes a batch count without a provider charge.
+  const upperMinor = 0;
   const currency = activeGrant?.currency ?? "CNY";
   const reservationId = activeGrant ? randomUUID() : null;
   const ledger: CostLedger = {
@@ -736,11 +737,11 @@ export async function generateBatch(
       kind: "generation",
       reservationId,
       version: activeGrant.version,
-      upperMinor: upperMinor * input.briefIds.length,
+      upperMinor,
       currency: currency as "CNY" | "USD" | "JPY",
     }, clock);
     if (reserved !== "applied" && reserved !== "replayed") {
-      return denied("INVALID_INPUT");
+      return denied("GENERATION_QUOTA_UNAVAILABLE");
     }
   }
 
@@ -945,7 +946,7 @@ export async function resumeBatch(
       failSet: new Set(),
       reservationId: batch.reservationId,
       useQuota: ledger.mode === "quota" && Boolean(batch.reservationId),
-      upperMinor: ledger.upperMinor || 100,
+      upperMinor: ledger.upperMinor ?? 100,
       currency: ledger.currency || "CNY",
       clock,
       ledger,
@@ -1023,7 +1024,7 @@ export async function retryFailed(
       failSet: new Set(),
       reservationId: batch.reservationId,
       useQuota: ledger.mode === "quota" && Boolean(batch.reservationId),
-      upperMinor: ledger.upperMinor || 100,
+      upperMinor: ledger.upperMinor ?? 100,
       currency: ledger.currency || "CNY",
       clock,
       ledger,
@@ -1407,29 +1408,48 @@ export async function listContentVersions(
   return new ContentDao(db).listFilteredContentVersions(ownerId, brandId, normalized, limit);
 }
 
+async function authorizedPackage(db: DatabaseConnection, actorId: string, packageId: string) {
+  const dao = new ContentDao(db);
+  const identity = await dao.packageIdentity(packageId);
+  if (!identity) return null;
+  const ownerId = await adoptOwner(db, actorId, identity.brandId, "download");
+  if (!ownerId || ownerId !== identity.ownerId) return null;
+  const row = await dao.getPackage(ownerId, packageId);
+  return row && await new BrandDao(db).owned(ownerId, row.brandId) ? row : null;
+}
+
 export async function readDeliveryPackage(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   packageId: string,
   options: ObjectCommandOptions = {},
 ) {
-  const dao = new ContentDao(db);
-  const identity = await dao.packageIdentity(packageId);
-  if (!identity) return denied("NOT_FOUND");
-  const adopted = await adoptOwner(db, ownerId, identity.brandId, "download");
-  if (!adopted || adopted !== identity.ownerId) return denied("NOT_FOUND");
-  ownerId = adopted;
-  const row = await dao.getPackage(ownerId, packageId);
+  const row = await authorizedPackage(db, actorId, packageId);
   if (!row) return denied("NOT_FOUND");
-  if (!await new BrandDao(db).owned(ownerId, row.brandId)) return denied("NOT_FOUND");
   const parsed: unknown = JSON.parse(row.filesJson);
   const inline = inlinePackageFiles(parsed);
   if (inline) return { package: summarizePackage(row), files: inline };
   const index = storedPackageIndex(parsed);
   if (!index) return denied("NOT_FOUND");
-  const loaded = await readStoredPackageFiles(db, ownerId, row.brandId, index, options);
+  const loaded = await readStoredPackageFiles(db, row.ownerId, row.brandId, index, options);
   if (!loaded.ok) return denied(loaded.error);
   return { package: summarizePackage(row), files: loaded.files };
+}
+
+/** Returns null for historical inline, review or server-streamed downloads. */
+export async function signDeliveryPackageFile(db: DatabaseConnection, actorId: string, packageId: string, name: string, options: ObjectCommandOptions = {}) {
+  const row = await authorizedPackage(db, actorId, packageId);
+  if (!row) return denied("NOT_FOUND");
+  const index = storedPackageIndex(JSON.parse(row.filesJson));
+  const config = parseStorageEnvironment(options.env);
+  if (row.kind !== "formal" || !index || !config.success || !config.data.browserEndpoint || config.data.browserEndpointInvalid) return null;
+  const file = index.files.find((item) => item.name === name);
+  if (!file) return denied("NOT_FOUND");
+  const [object] = await loadBrandObjectsByIds(db, row.ownerId, row.brandId, [file.objectId]);
+  if (!matchesStoredPackageFile(object, file)) return denied("NOT_FOUND");
+  const signed = await presignStoredObject(db, { actorId, objectId: file.objectId, expiresInSeconds: 60 }, storageCommandOptions(options));
+  if (!signed.ok) return denied(signed.code === "not-found" ? "NOT_FOUND" : "SERVICE_UNAVAILABLE");
+  return { url: signed.url };
 }
 
 export async function readBriefDetail(
@@ -2280,6 +2300,12 @@ async function storeDeliveryFile(
   };
 }
 
+function matchesStoredPackageFile(row: StoredObjectRow | undefined, file: PackageFileDescriptor): row is StoredObjectRow & { objectKey: string } {
+  return !!row && row.status === "ready" && row.class === "delivery-package" && row.visibility === "internal"
+    && row.fileName === file.name && row.contentType === file.contentType
+    && row.byteSize === file.byteSize && row.sha256 === file.sha256 && Boolean(row.objectKey);
+}
+
 async function readStoredPackageFiles(
   db: DatabaseConnection,
   ownerId: string,
@@ -2293,9 +2319,7 @@ async function readStoredPackageFiles(
   const files: Record<string, string> = {};
   for (const file of index.files) {
     const row = byId.get(file.objectId);
-    if (!row || row.status !== "ready" || row.class !== "delivery-package" || row.visibility !== "internal"
-      || row.fileName !== file.name || row.contentType !== file.contentType
-      || row.byteSize !== file.byteSize || row.sha256 !== file.sha256 || !row.objectKey) {
+    if (!matchesStoredPackageFile(row, file)) {
       return { ok: false, error: "NOT_FOUND" };
     }
     let loaded: Awaited<ReturnType<ObjectStorageClient["getObject"]>>;

@@ -4,8 +4,10 @@ import { z } from "zod";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { opaqueIdSchema } from "../maintenance/contracts.ts";
-import { minorAmountSchema, quotaCurrencySchema, quotaKindSchema, type GrantSnapshot } from "./contracts.ts";
+import { grantState, minorAmountSchema, quotaCurrencySchema, quotaKindSchema } from "./contracts.ts";
 import { QuotaDao } from "./dao.ts";
+
+export { grantState } from "./contracts.ts";
 
 const unit = { brandId: brandIdSchema, kind: quotaKindSchema, reservationId: z.uuid() };
 const attempt = { ...unit, attemptId: z.uuid() };
@@ -19,12 +21,6 @@ const ledgerCommandSchema = z.discriminatedUnion("action", [
 
 type LedgerCommand = z.infer<typeof ledgerCommandSchema>;
 type LedgerOutcome = "applied" | "replayed" | "conflict" | "not-found" | "not-entitled" | "over-limit" | "unresolved";
-
-export function grantState(grant: GrantSnapshot | null, time: string) {
-  if (!grant) return "ungranted";
-  if (grant.action === "revoke") return "revoked";
-  return grant.expiresAt <= time ? "expired" : "active";
-}
 
 // Trusted callers supply the owner from the authorized resource. An applied start
 // reserves one attempt. Callers must also enforce the run, provider and consent

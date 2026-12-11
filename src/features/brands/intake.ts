@@ -2,9 +2,8 @@ import "server-only";
 
 import { parseDatabaseConfig } from "../../lib/db/config.ts";
 import { functionalMockRequested } from "../functional-mock/mode.ts";
-import { readPilotAdmission, type BrandIntakeMode } from "./pilot-admission.ts";
 
-export type { BrandIntakeMode };
+export type BrandIntakeMode = "fixture" | "real" | "mock" | "dev";
 
 const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -12,7 +11,7 @@ type HeaderSource = Pick<Headers, "get">;
 
 function configuredOrigin(env: NodeJS.ProcessEnv) {
   const app = URL.parse(env.BETTER_AUTH_URL ?? "");
-  if (!app || !["http:", "https:"].includes(app.protocol)) return null;
+  if (!app || !["http:", "https:"].includes(app.protocol) || app.username || app.password || app.search || app.hash) return null;
   return app;
 }
 
@@ -35,15 +34,9 @@ export function brandFixtureOrigin(headers: HeaderSource, env: NodeJS.ProcessEnv
 }
 
 export type BrandIntake = { mode: BrandIntakeMode; origin: string };
-export type BrandIntakeDecision =
-  | { state: "closed" }
-  | { state: "denied"; intake: BrandIntake }
-  | { state: "open"; intake: BrandIntake };
 
-const materialModes = new Set<BrandIntakeMode>(["fixture", "mock", "dev"]);
-
-/** Labeled stand-in writes. Host must match BETTER_AUTH_URL. This does not record pilot admission. */
-export function functionalMockOrigin(headers: HeaderSource, env: NodeJS.ProcessEnv = process.env) {
+/** Labeled stand-in writes. Host must match BETTER_AUTH_URL. */
+function functionalMockOrigin(headers: HeaderSource, env: NodeJS.ProcessEnv) {
   if (!functionalMockRequested(env)) return null;
   const app = configuredOrigin(env);
   if (!app || !hostMatches(headers, app)) return null;
@@ -57,75 +50,59 @@ function configuredDatabaseName(env: NodeJS.ProcessEnv) {
     const name = db.data.SQLITE_PATH.split(/[/\\]/).pop();
     return name || null;
   }
-  const name = decodeURIComponent(new URL(db.data.DATABASE_URL).pathname.replace(/^\//, ""));
-  return name || null;
+  try {
+    return decodeURIComponent(new URL(db.data.DATABASE_URL).pathname.slice(1)) || null;
+  } catch {
+    return null;
+  }
 }
 
 export type DevIntakeBlock = "switch_missing" | "target_mismatch" | "host_mismatch" | "lane_conflict" | "open";
 
-/** Why the development lane is closed. HTTP responses stay generic; this is for tests and operators. */
+/** Backward compatibility for the named-database development lane. */
 export function explainDevIntake(headers: HeaderSource, env: NodeJS.ProcessEnv = process.env): { status: DevIntakeBlock; origin?: string } {
   if (functionalMockRequested(env) && env.GEO_BRAND_DEV_INTAKE === "true") return { status: "lane_conflict" };
-  const devServer = env.NODE_ENV === "development" && env.GEO_BRAND_DEV_INTAKE !== "false" && env.GEO_BRAND_DEV_INTAKE !== "0";
-  if (!devServer && env.GEO_BRAND_DEV_INTAKE !== "true") return { status: "switch_missing" };
+  if (env.GEO_BRAND_DEV_INTAKE !== "true") return { status: "switch_missing" };
   const expected = env.GEO_BRAND_DEV_INTAKE_DATABASE?.trim() ?? "";
   const actual = configuredDatabaseName(env);
-  if (!actual || (expected ? expected !== actual : !devServer)) return { status: "target_mismatch" };
+  if (!actual || (expected ? expected !== actual : env.NODE_ENV !== "development")) return { status: "target_mismatch" };
   const app = configuredOrigin(env);
   if (!app || !hostMatches(headers, app)) return { status: "host_mismatch" };
   return { status: "open", origin: app.origin };
 }
 
-export function devIntakeActorAllowed(email: string, env: NodeJS.ProcessEnv = process.env) {
-  const actors = (env.GEO_BRAND_DEV_INTAKE_ACTORS ?? "")
-    .split(",")
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-  const normalized = email.trim().toLowerCase();
-  return actors.length > 0 && actors.includes(normalized);
-}
-
-/** Isolated loopback testing stays fixture. Production real writes stay on pilot attestation. */
 export function brandIntakeOrigin(headers: HeaderSource, env: NodeJS.ProcessEnv = process.env): BrandIntake | null {
+  const workspace = env.GEO_WORKSPACE_MODE?.trim();
+  if (workspace && workspace !== "open") return null;
   const fixture = brandFixtureOrigin(headers, env);
   if (fixture) return { mode: "fixture", origin: fixture };
-  if (functionalMockRequested(env) && env.GEO_BRAND_DEV_INTAKE === "true") return null;
-  const mock = functionalMockOrigin(headers, env);
-  if (mock) return { mode: "mock", origin: mock };
-  if (readPilotAdmission(env).realIntakeOpen) {
-    const app = configuredOrigin(env);
-    if (!app || !hostMatches(headers, app)) return null;
-    return { mode: "real", origin: app.origin };
+  if (functionalMockRequested(env)) {
+    if (env.GEO_BRAND_DEV_INTAKE === "true") return null;
+    const mock = functionalMockOrigin(headers, env);
+    return mock ? { mode: "mock", origin: mock } : null;
   }
-  const dev = explainDevIntake(headers, env);
-  if (dev.status === "open" && dev.origin) return { mode: "dev", origin: dev.origin };
-  return null;
+  if (!workspace && env.GEO_BRAND_DEV_INTAKE === "true") {
+    const dev = explainDevIntake(headers, env);
+    return dev.status === "open" && dev.origin ? { mode: "dev", origin: dev.origin } : null;
+  }
+  const developmentDefault = env.NODE_ENV === "development"
+    && env.GEO_BRAND_DEV_INTAKE !== "false" && env.GEO_BRAND_DEV_INTAKE !== "0";
+  if (workspace !== "open" && !developmentDefault) return null;
+  const app = configuredOrigin(env);
+  if (!app || !hostMatches(headers, app) || !parseDatabaseConfig(env).success) return null;
+  return { mode: "real", origin: app.origin };
 }
 
-/** Brand-scoped personal exports are enabled for development and isolated acceptance. */
 export function brandExportAllowed(headers: HeaderSource, env: NodeJS.ProcessEnv = process.env) {
   const mode = brandIntakeOrigin(headers, env)?.mode;
-  return mode === "dev" || mode === "fixture";
+  return mode === "real" || mode === "dev" || mode === "fixture";
 }
 
-export function brandIntakeDecision(headers: HeaderSource, email: string, env: NodeJS.ProcessEnv = process.env): BrandIntakeDecision {
-  void email;
-  const intake = brandIntakeOrigin(headers, env);
-  if (!intake) return { state: "closed" };
-  return { state: "open", intake };
-}
-
-/** Fixture, functional mock, and authorized development material editors. Production real intake stays on its own gate. */
 export function brandMaterialOrigin(headers: HeaderSource, env: NodeJS.ProcessEnv = process.env) {
-  const intake = brandIntakeOrigin(headers, env);
-  if (intake && materialModes.has(intake.mode)) return intake.origin;
-  return null;
+  return brandIntakeOrigin(headers, env)?.origin ?? null;
 }
 
-export function brandMaterialAccess(headers: HeaderSource, email: string, env: NodeJS.ProcessEnv = process.env) {
-  const decision = brandIntakeDecision(headers, email, env);
-  if (decision.state === "closed") return { ok: false as const, error: "closed" as const };
-  if (!materialModes.has(decision.intake.mode)) return { ok: false as const, error: "closed" as const };
-  if (decision.state === "denied") return { ok: false as const, error: "devActorDenied" as const };
-  return { ok: true as const, origin: decision.intake.origin, mode: decision.intake.mode };
+export function brandMaterialAccess(headers: HeaderSource, env: NodeJS.ProcessEnv = process.env) {
+  const intake = brandIntakeOrigin(headers, env);
+  return intake ? { ok: true as const, ...intake } : { ok: false as const, error: "closed" as const };
 }

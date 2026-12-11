@@ -248,9 +248,9 @@ async function finishOfficial(
   executor: DueOfficialExecutor,
   onlySlotId?: string,
 ) {
-  const pending = (await new SamplingDueDao(db).runsForPlan(ownerId, planId)).filter((row) => (
-    row.status === "reserved" && (onlySlotId === undefined || row.slotId === onlySlotId)
-  ));
+  const pending = (await new SamplingDueDao(db).runsForPlan(ownerId, planId)).filter((row) =>
+    onlySlotId === undefined ? row.status === "reserved"
+      : row.slotId === onlySlotId && (row.status === "reserved" || row.status === "registered"));
   if (pending.length === 0) return;
   const slots = await new SamplingPlanDao(db).slotsForPlans(ownerId, [planId]);
   const costById = new Map(slots.map((slot) => [slot.id, slot.costMinor]));
@@ -560,7 +560,7 @@ export async function readSamplingWindowDetail(
     }));
   const runViews = dueRuns.map((row) => toRunView(row, false));
   const accepted = dueRuns.filter((row) => row.kind === "official" && row.status === "accepted" && row.monitoringRunId);
-  const reservedRuns = runViews.filter((row) => row.kind === "official" && row.status === "reserved");
+  const reservedRuns = runViews.filter((row) => row.kind === "official" && (row.status === "reserved" || row.status === "registered"));
   const manualRuns = runViews.filter((row) => row.kind === "manual");
   const manualSheets = await manualSheetsForBrand(db, reading.brandId, manualRuns);
   const runIds = [...new Set(accepted.map((row) => row.monitoringRunId).filter((id): id is string => Boolean(id)))];
@@ -670,8 +670,12 @@ async function prepareExistingRun(
   const linked = await due.dueRunsForMonitoringRun(ownerId, current.brandId, receipt.id);
   if (linked.length > 1) return { error: "EXISTING_RUN_REJECTED" };
   const [existing] = linked;
-  if (existing && existing.planId !== current.id) return { error: "EXISTING_RUN_REJECTED" };
-  if (existing) return { replay: true };
+  if (existing) {
+    if (existing.planId !== current.id) return { error: "EXISTING_RUN_REJECTED" };
+    if (existing.status === "accepted") return { replay: true };
+    if (existing.status === "registered") return { slotId: existing.slotId, receipt };
+    return { error: "EXISTING_RUN_REJECTED" };
+  }
   const gate = input.channels.find((channel) => channel.channelId === receipt.channelId);
   if (input.channels.length > 0 && gate?.state !== "eligible") return { error: "EXISTING_RUN_REJECTED" };
   const runWindow = localWindowId(receipt.createdAt, input.timezone);
@@ -814,7 +818,7 @@ async function driveParsed(
     version: saved.plan.version,
     pausedBudgetIds: saved.decision.pauses.filter((pause) => pause.reason === "budget").map((pause) => pause.id),
     pausedChannelIds: saved.decision.pauses.filter((pause) => pause.reason === "channel").map((pause) => pause.id),
-    runs: runs.map((row) => toRunView(row, prior.has(row.id) && row.status !== "reserved")),
+    runs: runs.map((row) => toRunView(row, prior.has(row.id) && (row.status === "accepted" || row.status === "sheet"))),
     readings: readings.map(toReadingView),
     pendingOfficialSlotIds: slots
       .filter((slot) => slot.manual === 0 && slot.status === "scheduled" && slot.at <= input.now)

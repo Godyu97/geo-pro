@@ -19,7 +19,7 @@ export async function access(request: Request, context: Context) {
   const session = await getSessionState();
   if (session.status === "anonymous") return json({ error: "signIn" }, 401);
   if (session.status !== "authenticated") return json(promptUnavailable(), 503);
-  const material = brandMaterialAccess(request.headers, session.session.user.email);
+  const material = brandMaterialAccess(request.headers);
   if (!material.ok) return json({ error: material.error }, 403);
   if (request.method === "POST" && !isAllowedApiOrigin(request, material.origin)) return json({ error: "forbidden" }, 403);
   const id = brandIdSchema.safeParse((await context.params).id);

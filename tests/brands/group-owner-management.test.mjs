@@ -45,6 +45,7 @@ function emptyOverviewPayload(brandId, brandName) {
     smallSample: false,
     metrics: { mentioned: emptyRate, recommended: emptyRate, officialSiteCited: emptyRate, ownedPageCited: emptyRate },
     questionClusters: [],
+    recommendationRepeats: [],
     coverage: {
       status: "na", reason: "no-frozen-plan-slots", planned: 0, valid: 0, eligible: 0,
       failed: 0, paused: 0, pending: 0, networkUnknown: 0, validRate: null, eligibleRate: null,

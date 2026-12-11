@@ -104,7 +104,7 @@ export default async function SourceOriginalsPage({
   }
 
   const { brandId, canImport, canDownload, canManage, files } = workspace;
-  const canCreateFact = workspace.canCreateFact && brandMaterialAccess(await headers(), session.user.email).ok;
+  const canCreateFact = workspace.canCreateFact && brandMaterialAccess(await headers()).ok;
   const groups = new Map<string, typeof files>();
   for (const file of files) {
     const group = groups.get(file.batchId);

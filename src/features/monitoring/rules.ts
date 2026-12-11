@@ -33,6 +33,9 @@ export function previewMaterial(snapshot: PreviewSnapshot) {
     snapshot.previewedAt,
     snapshot.expiresAt,
     ...(snapshot.samplingProtocol ? [snapshot.samplingProtocol.protocolId, snapshot.samplingProtocol.version] : []),
+    ...(snapshot.planWindow ? [
+      snapshot.planWindow.planId, snapshot.planWindow.version, snapshot.planWindow.windowId, snapshot.planWindow.slotId,
+    ] : []),
   ].join("|");
 }
 

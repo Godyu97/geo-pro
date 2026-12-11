@@ -16,6 +16,7 @@ import {
 } from "./transport.ts";
 
 const capabilityStatuses = ["candidate", "verified", "degraded", "disabled"] as const;
+const maximumSamplingOutputTokens = 1200;
 
 function gateFromRequest(input: SamplingRequest): OfficialChannelGate | null {
   const capability = input.capability;
@@ -76,6 +77,7 @@ export function createOfficialSamplingPort(
         citationCapability: capability.citationCapability,
         currency: input.currency ?? null,
         upperMinor: input.upperMinor ?? null,
+        maxOutputTokens: maximumSamplingOutputTokens,
       }, options.fetchImpl);
     },
   };

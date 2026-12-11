@@ -5,6 +5,14 @@
 
 ## Requirements
 
+### Requirement: 交付和签收关联正式批次
+
+交付签收 MUST 仅关联获准品牌已生成的正式出包批次或报告快照。试阅与待审批次不可登记为正式交付。每次下载重新校验使用人权限及源记录。
+
+#### Scenario: 请求签收试阅批次
+- **WHEN** 获准用户直接提交只用于审阅的批次 ID
+- **THEN** 该批次不能被登记为正式交付，也不能通过签收入口下载
+
 ### Requirement: Explicit review and approval with invalidation
 
 The system SHALL support ContentVersion statuses `draft`, `in_review`, `approved`, `rejected`, and `invalidated`. Generating drafts MUST NOT auto-approve. An owner MAY explicitly self-approve or reject while in review, recording actor and time. ANY change to title, body, images, bound fact versions, target channel, or labeling profile for that variant MUST invalidate an existing approval; previous Approval rows and delivery packages MUST remain readable and marked do-not-reuse when superseded.

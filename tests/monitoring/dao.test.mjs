@@ -10,9 +10,12 @@ import { acceptMonitoringRun, previewMonitoringRun, readMonitoringRun } from "..
 import { previewRequestSchema } from "../../src/features/monitoring/contracts.ts";
 import { expiresAtFor, previewToken, previewTokenMatches, runFingerprint } from "../../src/features/monitoring/rules.ts";
 import { MonitoringDao } from "../../src/features/monitoring/dao.ts";
+import { cancelMonitoringRun } from "../../src/features/monitoring/execution.ts";
 import { classifyMonitoringReadiness, summarizePromptSet } from "../../src/features/monitoring/readiness.ts";
 import { PromptDao } from "../../src/features/prompts/dao.ts";
 import { updateQuota } from "../../src/features/quotas/commands.ts";
+import { saveSamplingPlan } from "../../src/features/sampling-plans/commands.ts";
+import { SamplingDueDao } from "../../src/features/sampling-plans/due-dao.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, structure, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -201,7 +204,22 @@ for (const kind of ["sqlite", "postgresql"]) {
       action: "accept", ...stale.snapshot, token: stale.token, operationId,
     }, secret, clock)).error, "VERSION_CONFLICT");
 
-    const preview = await previewMonitoringRun(db, owner, { action: "preview", ...base }, secret, clock);
+    const slotId = randomUUID();
+    const saved = await saveSamplingPlan(db, owner, {
+      action: "create", brandId: brand, phase: "active", currency: "CNY", budgetMinor: 40,
+      spentMinor: 0, pendingMinor: 0, nextAt: time, promptSetId: setId, repeatCount: 1,
+      slots: [{ id: slotId, channelId: verified.channelId, status: "scheduled", manual: false, at: time, costMinor: 40 }],
+    }, clock);
+    assert.equal(saved.error, undefined);
+    const planWindow = { planId: saved.plan.id, version: 1, slotId, windowId: "2026-11-19" };
+    const offer = { action: "preview", ...base, planWindow };
+    assert.equal((await previewMonitoringRun(db, owner, { ...offer, repeats: 2 }, secret, clock)).error, "VERSION_CONFLICT");
+    assert.equal((await previewMonitoringRun(db, owner, {
+      ...offer, ceiling: { currency: "CNY", upperMinor: 11 },
+    }, secret, clock)).error, "QUOTA_INSUFFICIENT");
+    const preview = await previewMonitoringRun(db, owner, offer, secret, clock);
+    assert.deepEqual(preview.snapshot.planWindow, planWindow);
+    const ordinaryPreview = await previewMonitoringRun(db, owner, { action: "preview", ...base }, secret, clock);
     assert.equal(preview.snapshot.questionCount, 4);
     assert.equal(preview.snapshot.naturalCount, 3);
     assert.equal(preview.snapshot.customerPayableMinor, undefined);
@@ -218,6 +236,17 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(run.estimateHighMinor, 40);
     assert.equal(new Set(accepted.map((item) => item.id)).size, 1);
     assert.equal(new Set(run.slots.map((slot) => slot.reservationId)).size, 4);
+    const [windowRun] = await new SamplingDueDao(db).runsForWindow(owner, saved.plan.id, planWindow.windowId);
+    assert.equal(windowRun.monitoringRunId, run.id);
+    assert.equal(windowRun.status, "registered");
+    assert.equal(run.promptSetId, setId);
+    assert.equal(run.attempts.length, 0);
+    assert.equal((await acceptMonitoringRun(db, owner, {
+      ...acceptBody, planWindow: { ...planWindow, slotId: randomUUID() },
+    }, secret, clock)).error, "INVALID_INPUT");
+    assert.equal((await acceptMonitoringRun(db, owner, {
+      ...acceptBody, operationId: randomUUID(),
+    }, secret, clock)).error, "VERSION_CONFLICT");
     const [reserved] = await queryWithParameters(db, "SELECT COUNT(*) AS count FROM quota_reservation WHERE brand_id = ?", [brand]);
     assert.equal(Number(reserved.count), 4);
     const repeated = await acceptMonitoringRun(db, owner, acceptBody, secret, () => later);
@@ -232,7 +261,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       action: "accept", ...preview.snapshot, token: preview.token, operationId: randomUUID(),
     }, secret, () => later)).error, "PREVIEW_EXPIRED");
     assert.equal((await acceptMonitoringRun(db, owner, {
-      action: "accept", ...preview.snapshot, token: preview.token, operationId: randomUUID(),
+      action: "accept", ...ordinaryPreview.snapshot, token: ordinaryPreview.token, operationId: randomUUID(),
     }, secret, clock)).error, "QUOTA_INSUFFICIENT");
 
     const manualPreview = await previewMonitoringRun(db, owner, {
@@ -283,5 +312,18 @@ for (const kind of ["sqlite", "postgresql"]) {
     const listed = await new MonitoringDao(db).recent(brand, 10);
     assert.equal(listed.length, 2);
     assert.equal(listed.every((item) => item.brandId === brand), true);
+    const cancelled = await cancelMonitoringRun(db, owner, run.id, clock);
+    assert.equal(cancelled.status, "cancelled");
+    const refreshed = await previewMonitoringRun(db, owner, offer, secret, clock);
+    const replacement = await acceptMonitoringRun(db, owner, {
+      action: "accept", ...refreshed.snapshot, token: refreshed.token, operationId: randomUUID(),
+    }, secret, clock);
+    assert.equal(replacement.status, "queued");
+    assert.notEqual(replacement.id, run.id);
+    assert.equal(replacement.attempts.length, 0);
+    const linked = await new SamplingDueDao(db).runsForWindow(owner, saved.plan.id, planWindow.windowId);
+    assert.equal(linked.length, 1);
+    assert.equal(linked[0].monitoringRunId, replacement.id);
+    assert.equal((await readMonitoringRun(db, owner, run.id)).status, "cancelled");
   });
 }

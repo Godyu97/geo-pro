@@ -35,6 +35,7 @@ function bit(value: boolean): 0 | 1 {
 function toDelivery(row: NotificationDeliveryRecord): NotificationDeliveryView {
   return {
     id: row.id,
+    mode: "local_receipt",
     sent: row.sent === 1,
     bodyHasCustomerText: row.bodyHasCustomerText === 1,
     bodyHash: row.bodyHash,
@@ -45,6 +46,7 @@ function toDelivery(row: NotificationDeliveryRecord): NotificationDeliveryView {
 function toEndpoint(row: NotificationEndpointRecord, deliveries: readonly NotificationDeliveryRecord[]): NotificationEndpointView {
   return {
     id: row.id,
+    mode: "local_receipt",
     brandId: row.brandId,
     label: row.label,
     status: row.status,

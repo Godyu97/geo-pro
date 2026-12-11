@@ -1,18 +1,20 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { getAuthEnvironment } from "@/lib/auth/env";
 import { getSessionState } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { isAllowedApiOrigin } from "@/lib/http/web-cors";
 import { readBoundedJson } from "@/lib/http/read-bounded-json";
 import { getTranslator } from "@/lib/i18n/server";
-import { confirmFormalRun, recordCapability, saveAnswerNetwork } from "./commands";
+import { confirmFormalRun, recordCapability, saveAnswerNetwork, verifyOfficialCapability } from "./commands";
 import {
   answerNetworkInputSchema,
   capabilityChangeSchema,
   capabilityErrors,
   formalRunSchema,
+  officialVerificationSchema,
   type CapabilityError,
 } from "./contracts";
 
@@ -49,9 +51,13 @@ export async function changeCapabilityResponse(request: Request) {
   const gate = await requireTrustedOrigin(request);
   if ("error" in gate) return gate.error;
   try {
-    const command = capabilityChangeSchema.safeParse(await readBoundedJson(request, 8192));
+    const command = z.union([capabilityChangeSchema, officialVerificationSchema]).safeParse(await readBoundedJson(request, 8192));
     if (!command.success || new URL(request.url).searchParams.size) return failure("INVALID_INPUT");
-    const result = await recordCapability(getConnection(), gate.session.session.user.id, command.data);
+    const connection = getConnection();
+    const actorId = gate.session.session.user.id;
+    const result = command.data.action === "verifyOfficial"
+      ? await verifyOfficialCapability(connection, actorId, command.data)
+      : await recordCapability(connection, actorId, command.data);
     if (result.status === "unavailable") return failure("SERVICE_UNAVAILABLE", result.traceId);
     if (result.status === "denied") return failure(result.reason === "session-required" ? "SESSION_REQUIRED" : "FORBIDDEN", result.traceId);
     if ("error" in result.data) {

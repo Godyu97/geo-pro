@@ -22,7 +22,8 @@ import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { getSessionState } from "@/lib/auth/session";
 import { brandIntakeOrigin } from "@/features/brands/intake";
-import { readPublicCapabilities } from "@/features/capabilities/service";
+import { InfrastructureStatus } from "@/features/capabilities/infrastructure-status";
+import { executableOfficialChannels, readPublicCapabilities } from "@/features/capabilities/service";
 
 export async function MarketingHomePage() {
   const { status } = await getSessionState();
@@ -33,25 +34,32 @@ export async function MarketingHomePage() {
   const common = await getTranslator("common");
   const moduleLinks = getModuleLinks(getMessages(locale).modules);
   const publicCapabilities = await readPublicCapabilities();
-  const devBrandSetup = !accountUnavailable && brandIntakeOrigin(await headers())?.mode === "dev";
+  const mode = brandIntakeOrigin(await headers())?.mode;
+  const workspaceOpen = !accountUnavailable && (mode === "real" || mode === "dev");
+  const official = executableOfficialChannels(publicCapabilities.items);
+  const publicChannels = [...official, ...publicCapabilities.items.filter((item) => item.kind === "consumer_ui")];
+  const brandStatus = workspaceOpen ? t("available") : t("restricted");
+  const monitoringStatus = !publicCapabilities.readable ? t("statusUnavailable")
+    : official.length > 0 && workspaceOpen ? t("available") : t("needsChannel");
   const brandSetupHref = "/dashboard/brands/new";
   const signup = new URLSearchParams({ mode: "signup" });
-  if (devBrandSetup) signup.set("returnTo", brandSetupHref);
-  const entryHref = authenticated ? (devBrandSetup ? brandSetupHref : "/dashboard") : `/login?${signup}`;
+  if (workspaceOpen) signup.set("returnTo", brandSetupHref);
+  const entryHref = authenticated ? "/dashboard" : `/login?${signup}`;
   const entryLabel = authenticated ? t("continue") : accountUnavailable ? t("accountEntry") : t("start");
   const availability = [
-    { icon: UserRound, title: t("accountTitle"), description: t("accountDescription"), status: t("foundation") },
+    { icon: UserRound, title: t("accountTitle"), description: t("accountDescription"), status: t(accountUnavailable ? "statusUnavailable" : "available") },
     {
       icon: Building2,
       title: t("brandTitle"),
-      description: t(devBrandSetup ? "devBrandDescription" : "brandDescription"),
-      status: t(devBrandSetup ? "available" : "preparing"),
+      description: t(workspaceOpen ? "brandOpenDescription" : "brandDescription"),
+      status: brandStatus,
     },
     {
       icon: Radar,
       title: t("monitoringTitle"),
-      description: publicCapabilities.items.length ? t("monitoringVerifiedDescription") : t("monitoringDescription"),
-      status: t("preparing"),
+      description: !publicCapabilities.readable ? t("monitoringUnavailable")
+        : workspaceOpen && official.length > 0 ? t("officialChannelCount", { count: official.length }) : t("monitoringDescription"),
+      status: monitoringStatus,
     },
   ];
   const steps = [
@@ -129,7 +137,7 @@ export async function MarketingHomePage() {
               </Button>
             </div>
             <p className="mt-5 text-sm leading-6 text-muted-foreground" role={accountUnavailable ? "status" : undefined}>
-              {status === "not-configured" ? t("accountNotConfigured") : status === "unavailable" ? t("accountUnavailable") : t(devBrandSetup ? "devAvailability" : "availability")}
+              {status === "not-configured" ? t("accountNotConfigured") : status === "unavailable" ? t("accountUnavailable") : t(workspaceOpen ? "workspaceOpen" : "workspaceRestricted")}
             </p>
             <div className="mt-9 flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted-foreground">
               {[t("principleEvidence"), t("principleUnknown"), t("principleRanking")].map(
@@ -191,21 +199,18 @@ export async function MarketingHomePage() {
                 </Card>
               ))}
             </div>
-            {publicCapabilities.items.length > 0 && (
+            <div className="mt-4"><InfrastructureStatus databaseReadable={publicCapabilities.readable} /></div>
+            {publicChannels.length > 0 && (
               <ul className="mt-4 grid gap-3 md:grid-cols-2">
-                {publicCapabilities.items.map((item) => (
+                {publicChannels.map((item) => (
                   <li key={item.channelId} className="rounded-xl border bg-card p-4 text-sm leading-7">
                     <p className="font-medium wrap-anywhere">{item.displayName}</p>
-                    <p className="text-muted-foreground wrap-anywhere">{item.kind} · {item.productEntry}</p>
+                    <p className="text-muted-foreground wrap-anywhere">{t(item.kind === "consumer_ui" ? "manualChannel" : "officialChannel")}</p>
                     <p className="text-muted-foreground wrap-anywhere">{item.limitsSummary}</p>
                   </li>
                 ))}
               </ul>
             )}
-            <div className="mt-6 rounded-xl border bg-card p-6">
-              <h3 className="font-medium">{t("pilotTitle")}</h3>
-              <p className="mt-2 text-sm leading-7 text-muted-foreground">{t("pilotDescription")}</p>
-            </div>
           </div>
         </section>
         <section id="capabilities" className="scroll-mt-8 border-y bg-white/55">
@@ -219,9 +224,6 @@ export async function MarketingHomePage() {
                   {t("capabilitiesTitle")}
                 </h2>
               </div>
-              <p className="text-sm text-muted-foreground">
-                {t(devBrandSetup ? "devCapabilities" : "planned")}
-              </p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {moduleLinks.map(({ id, title, icon: Icon, description }) => (
@@ -233,9 +235,9 @@ export async function MarketingHomePage() {
                     />
                     <div className="mb-3 flex items-center justify-between gap-3">
                       <h3 className="font-medium">{title}</h3>
-                      <span className="text-xs text-muted-foreground">
-                        {t(devBrandSetup && id === "brands" ? "available" : "preparing")}
-                      </span>
+                      {id === "brands" || id === "monitoring" ? (
+                        <span className="text-xs text-muted-foreground">{id === "brands" ? brandStatus : monitoringStatus}</span>
+                      ) : null}
                     </div>
                     <p className="text-sm leading-7 text-muted-foreground">
                       {description}
@@ -249,7 +251,6 @@ export async function MarketingHomePage() {
       </main>
       <footer className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-8 text-xs text-muted-foreground sm:px-8">
         <p>{t("footerEvidence")}</p>
-        <p>{t(devBrandSetup ? "pilotTitle" : "footerAvailability")}</p>
       </footer>
     </div>
   );

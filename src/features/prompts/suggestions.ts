@@ -22,6 +22,7 @@ const promptSuggestionInstructions = [
   "Return JSON only, with the shape {\"questions\":[{\"text\":\"\",\"type\":\"discovery\",\"stage\":\"awareness\"}]}.",
   "Allowed type values are discovery, scenario, constraint, comparison, brand_fact, and exploration.",
   "Allowed stage values are awareness, consider, compare, and decide.",
+  "Return four concise questions. Each item contains only text, type and stage.",
   "Write each question in the business language from the data.",
   "Ask about the purchase decision.",
   "Do not name a brand, alias, or competitor, and do not ask for a single winner.",
@@ -44,8 +45,10 @@ type SuggestionOptions = {
 type ModelQuestion = z.infer<typeof modelQuestions>["questions"][number];
 
 function parseModelQuestions(outputText: string) {
+  const output = outputText.trim();
+  const fenced = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i.exec(output);
   try {
-    const parsed = modelQuestions.safeParse(JSON.parse(outputText));
+    const parsed = modelQuestions.safeParse(JSON.parse(fenced?.[1] ?? output));
     return parsed.success ? parsed.data.questions : null;
   } catch {
     return null;
@@ -121,7 +124,7 @@ async function generate(db: DatabaseConnection, scope: PromptScope, promptSetId:
       }),
       store: false,
       text: { format: { type: "json_object" } },
-      maxOutputTokens: 800,
+      maxOutputTokens: 1200,
     }, { env, fetchImpl: options.fetchImpl });
   } catch (error) {
     if (error instanceof AiResponseError && error.code === "AI_MODEL_MISSING") return { error: "aiUnavailable" as const };

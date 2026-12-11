@@ -864,8 +864,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     const compatibleResult = await executeMonitoringRun(db, owner, compatible.id, controlPort, clock);
     assert.equal(compatibleResult.status, "succeeded");
     assert.equal(controlRequests, 3);
-    assert.equal(controlServer.requests.every(({ body }) => Object.keys(body).sort().join(",") === "input,model,store,tools"
-      && body.tools[0].type === "web_search" && content.questions.some((question) => question.text === body.input)), true);
+    assert.equal(controlServer.requests.every(({ body }) => Object.keys(body).sort().join(",") === "input,max_output_tokens,model,store,tools"
+      && body.max_output_tokens === 1200 && body.store === false && body.tools[0].type === "web_search"
+      && content.questions.some((question) => question.text === body.input)), true);
 
     async function changeDuringClaim(change, reply, recover = false) {
       const run = await acceptSmall();

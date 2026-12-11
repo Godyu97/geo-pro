@@ -53,9 +53,8 @@ export const samplingSlot = pgTable("sampling_slot", {
     and length(${table.at}) between 20 and 40`),
 ]);
 
-// One row per plan slot in a timezone window. A retry reads this row instead of
-// opening another official run. Reserved rows have no run id until the controlled
-// execution returns; accepted rows keep that run id and the charged minor units.
+// One row per plan slot in a timezone window. A registered run already has an ID.
+// Acceptance records the known charge after the run's receipts can be read.
 export const samplingDueRun = pgTable("sampling_due_run", {
   id: text("id").primaryKey(),
   planId: text("plan_id").notNull(),
@@ -79,7 +78,7 @@ export const samplingDueRun = pgTable("sampling_due_run", {
   index("sampling_due_run_owner_idx").on(table.ownerId, table.planId, table.windowId, table.id),
   check("sampling_due_run_state_check", sql`${table.planVersion} > 0
     and ${table.kind} in ('official', 'manual')
-    and ${table.status} in ('reserved', 'accepted', 'sheet')
+    and ${table.status} in ('reserved', 'registered', 'accepted', 'sheet')
     and ${table.chargedMinor} >= 0
     and length(${table.windowId}) = 10
     and length(${table.timezone}) between 1 and 64
@@ -97,8 +96,9 @@ export const samplingDueRun = pgTable("sampling_due_run", {
       or (${table.kind} = 'official' and ${table.status} = 'reserved'
         and ${table.monitoringRunId} is null and ${table.chargedMinor} = 0
         and ${table.promptIdsJson} is null and ${table.promptSetId} is null and ${table.promptSetVersion} is null)
-      or (${table.kind} = 'official' and ${table.status} = 'accepted'
+      or (${table.kind} = 'official' and ${table.status} in ('registered', 'accepted')
         and ${table.monitoringRunId} is not null
+        and (${table.status} = 'accepted' or ${table.chargedMinor} = 0)
         and ${table.promptIdsJson} is null and ${table.promptSetId} is null and ${table.promptSetVersion} is null)
     )`),
 ]);

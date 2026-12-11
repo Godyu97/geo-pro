@@ -74,7 +74,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.equal(allowFetch, true);
         const body = JSON.parse(init.body);
         calls.push({ url: String(url), body, authorization: init.headers.Authorization });
-        const text = mode === "invalid"
+        const output = mode === "invalid"
           ? "内部口令不要写入题集"
           : JSON.stringify({
             questions: [
@@ -83,6 +83,7 @@ for (const kind of ["sqlite", "postgresql"]) {
               { text: fresh, type: "constraint", stage: "compare" },
             ],
           });
+        const text = mode === "ok" ? "\x60\x60\x60json\n" + output + "\n\x60\x60\x60" : output;
         return new Response(JSON.stringify({
           id: "resp_loopback", status: "completed", model: "loopback-model",
           output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }],

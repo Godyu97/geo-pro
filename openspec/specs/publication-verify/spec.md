@@ -5,6 +5,14 @@
 
 ## Requirements
 
+### Requirement: 已核验公开页的原生引用与历史替代
+
+系统 SHALL 从当前发布取得规范化 URL 和首次生效时刻，按同品牌匹配已保存原生引用并对回答去重。窗口结束于实际核验的同目标替代版本生效时刻。页面区分样本缺失、不完整和无匹配，原文按证据权限获取。核验记录保留批准主张和历史版本。
+
+#### Scenario: 参数归一和替代窗口
+- **WHEN** 原生引用重复出现且仅跟踪参数、锚点不同，另有业务参数不同的 URL，且替代版已生效
+- **THEN** 同答同目标计一次，业务参数不同不匹配，替代生效边界的样本归新版，不能据此断定引擎读过该稿件
+
 ### Requirement: Draft and restricted pages never set effective_at
 
 Backfilling a draft-box or login-wall page MUST record `draft_only` or `access_limited` without writing `effective_at`, and MUST NOT count as public verification success.

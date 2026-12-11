@@ -443,7 +443,7 @@ test("北岸设备 isolated M0 flow, i18n matrix and negative paths", async ({ p
         expect((await brief.json()).brief.optimizationTaskId).toBe(optimizationTaskId);
         const firstFact = page.locator(`input[name="factVersionId"][value="${factIds[0]}"]`);
         await expect(firstFact).toBeChecked();
-        await expect(page.getByLabel("批准事实版本 ID", { exact: true })).toHaveValue("");
+        await expect(page.getByLabel("批准事实版本 ID", { exact: true })).toHaveCount(0);
         const editBrief = async () => {
           const response = page.waitForResponse((item) =>
             item.request().method() === "POST" && item.url() === page.url(),

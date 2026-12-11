@@ -5,7 +5,7 @@ import { headers } from "next/headers";
 import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import { SignOutButton } from "@/components/layout/sign-out-button";
 import { Card, CardContent } from "@/components/ui/card";
-import { brandIntakeDecision } from "@/features/brands/intake";
+import { brandIntakeOrigin } from "@/features/brands/intake";
 import { brandIdSchema } from "@/features/brands/contracts";
 import { DataExportPanel } from "@/features/data-exports/settings-panel";
 import { MonitoringCapabilityPanel } from "@/features/capabilities/settings-panel";
@@ -17,7 +17,7 @@ import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { ProfileForm } from "./profile-form";
 import { accountAccessPath } from "./email/contracts";
-import { hasVerifiedEmail } from "@/lib/auth/verified-email";
+import { hasVerifiedEmail, isEmailVerificationMocked, isMailMockEnabled } from "@/lib/auth/verified-email";
 
 function withBrandQuery(path: string, brandId?: string) {
   return brandId ? `${path}?brandId=${encodeURIComponent(brandId)}` : path;
@@ -40,7 +40,7 @@ export default async function AccountSettingsPage({
   const quota = await getTranslator("quotas");
   const capabilities = await getTranslator("capabilities");
   const email = await getTranslator("accountEmail");
-  const brandManagementAvailable = brandIntakeDecision(await headers(), user.email).state === "open";
+  const brandManagementAvailable = brandIntakeOrigin(await headers()) !== null;
   const emailVerified = hasVerifiedEmail(user);
   const rawBrandId = (await searchParams).brandId;
   const parsedBrandId = typeof rawBrandId === "string" && rawBrandId.trim()
@@ -97,6 +97,11 @@ export default async function AccountSettingsPage({
           </section>
           <section id="security" aria-labelledby="security-heading" className="space-y-3 rounded-xl border bg-card p-5">
             <h2 id="security-heading" className="font-medium">{t("security")}</h2>
+            {isMailMockEnabled() && (
+              <p role="status" className="text-sm text-muted-foreground">
+                {t(isEmailVerificationMocked() ? "mailMockAndVerification" : "mailMock")}
+              </p>
+            )}
             <div className="flex">
               <SignOutButton />
             </div>

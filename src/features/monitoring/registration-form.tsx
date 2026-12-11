@@ -10,10 +10,11 @@ import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
 import { createOperationId } from "@/lib/operation-id";
-import type { PreviewSnapshot } from "./contracts";
+import { planRegistrationMessages, type PlanRegistrationError, type PreviewSnapshot } from "./contracts";
 import { formatMinorUnits } from "./format";
 import type { SamplingProtocolView } from "./protocol-contracts";
-import type { PlanRegistrationError, PlanRegistrationPreset } from "./service";
+import type { PlanRegistrationPreset } from "./service";
+import type { RetestRegistrationPreset } from "./retest-registration";
 
 type Copy = Messages["monitoring"];
 type SetOption = { id: string; version: number; region: string; language: string; questionCount: number; naturalCount: number };
@@ -32,7 +33,7 @@ const actionClass = "h-auto min-h-10 max-w-full whitespace-normal text-center ar
 
 export function RegistrationForm({
   locale, messages, protocolMessages, brandId, brandName, sets, protocols, channels, grant, recent, emailVerified, canWrite = true,
-  initialPromptSetId, promptSetMismatch = false, planPreset = null, planError = null,
+  initialPromptSetId, promptSetMismatch = false, planPreset = null, planError = null, retestPreset = null,
 }: {
   locale: Locale;
   messages: Copy;
@@ -50,24 +51,33 @@ export function RegistrationForm({
   promptSetMismatch?: boolean;
   planPreset?: PlanRegistrationPreset | null;
   planError?: PlanRegistrationError | null;
+  retestPreset?: RetestRegistrationPreset | null;
 }) {
   const t = createTranslator(locale, messages);
   const tp = createTranslator(locale, protocolMessages);
   const router = useRouter();
   const planBlocked = Boolean(planError);
+  const planWindow = planPreset?.window;
+  const frozenPlanWindow = Boolean(planWindow);
   const resolvedInitialSetId = planBlocked || promptSetMismatch
     ? ""
     : (initialPromptSetId && sets.some((item) => item.id === initialPromptSetId)
       ? initialPromptSetId
       : (sets[0]?.id ?? ""));
   const [setId, setSetId] = useState(resolvedInitialSetId);
-  const [protocolVersionId, setProtocolVersionId] = useState("");
-  const [track, setTrack] = useState<"model_api" | "consumer_ui">(planPreset?.track ?? "model_api");
-  const [selected, setSelected] = useState<string[]>(planBlocked ? [] : (planPreset?.channelIds ?? []));
-  const [repeats, setRepeats] = useState<number>(planPreset?.repeats ?? 1);
-  const [network, setNetwork] = useState<"on" | "off" | "unknown">("unknown");
-  const [currency, setCurrency] = useState(grant?.currency ?? planPreset?.currency ?? "CNY");
-  const [upper, setUpper] = useState("");
+  const [protocolVersionId, setProtocolVersionId] = useState(retestPreset?.protocol.id ?? "");
+  const [track, setTrack] = useState<"model_api" | "consumer_ui">(retestPreset?.track ?? planPreset?.track ?? "model_api");
+  const [selected, setSelected] = useState<string[]>(planBlocked ? []
+    : (retestPreset?.channels.map((channel) => channel.channelId) ?? planPreset?.channelIds ?? []));
+  const [repeats, setRepeats] = useState<number>(retestPreset?.repeats ?? planPreset?.repeats ?? 1);
+  const [network, setNetwork] = useState<"on" | "off" | "unknown">(retestPreset?.network ?? "unknown");
+  const [currency, setCurrency] = useState((planWindow && planPreset?.currency)
+    || grant?.currency || retestPreset?.currency || planPreset?.currency || "CNY");
+  const planSlotCount = (sets.find((item) => item.id === resolvedInitialSetId)?.questionCount ?? 0) * repeats;
+  const [upper, setUpper] = useState(() => {
+    if (planWindow && planSlotCount > 0) return String(Math.floor(planWindow.costMinor / planSlotCount));
+    return retestPreset?.upperMinor == null ? "" : String(retestPreset.upperMinor);
+  });
   const [preview, setPreview] = useState<{ snapshot: PreviewSnapshot; token: string; operationId: string } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -97,6 +107,10 @@ export function RegistrationForm({
     const body = action === "preview" || !preview ? {
       action: "preview", brandId, track, promptSetId: setId, repeats, requestedNetworkMode: network,
       ...(protocol && { samplingProtocol: { protocolId: protocol.protocolId, version: protocol.version } }),
+      ...(planWindow && { planWindow: {
+        planId: planWindow.planId, version: planWindow.version, windowId: planWindow.windowId, slotId: planWindow.slotId,
+      } }),
+      ...(retestPreset && { expectedChannelVersions: retestPreset.channels }),
       channelIds: selected, ceiling,
     } : { action: "accept", ...preview.snapshot, token: preview.token, operationId: preview.operationId };
     try {
@@ -140,7 +154,7 @@ export function RegistrationForm({
     <form className="min-w-0 space-y-5" onSubmit={(event) => event.preventDefault()}>
       {planError && (
         <div role="alert" className="space-y-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm leading-6 [overflow-wrap:anywhere]">
-          <p>{planError === "PLAN_NOT_ACTIVE" ? t("planNotActive") : t("planMismatch")}</p>
+          <p>{t(planRegistrationMessages[planError])}</p>
           <div className="flex flex-wrap gap-3">
             <Link href={`/dashboard/monitoring/plans?brandId=${encodeURIComponent(brandId)}`} prefetch={false} className="underline underline-offset-4">
               {t("backToPlans")}
@@ -154,6 +168,12 @@ export function RegistrationForm({
       {!planError && planPreset && (
         <div className="space-y-1.5 rounded-xl border bg-muted/30 px-3.5 py-2.5 text-sm leading-6 [overflow-wrap:anywhere]">
           <p>{t("planPrefillNotice", { id: planPreset.planId.slice(0, 8), version: formatNumber(locale, planPreset.version) })}</p>
+          {planWindow && (
+            <p>{t("planWindowPrefill", {
+              window: planWindow.windowId,
+              budget: formatMinorUnits(locale, planWindow.costMinor, planPreset.currency),
+            })}</p>
+          )}
           {planPreset.missingChannelIds.length > 0 && (
             <p className="text-muted-foreground">{t("planChannelMissing", { channels: planPreset.missingChannelIds.join(", ") })}</p>
           )}
@@ -164,6 +184,9 @@ export function RegistrationForm({
           </div>
         </div>
       )}
+      {retestPreset && <p className="rounded-xl border bg-muted/30 px-3.5 py-2.5 text-sm">{t("retestFrozenNotice", {
+        id: retestPreset.runId.slice(0, 8), version: formatNumber(locale, retestPreset.entityVersion),
+      })}</p>}
       <fieldset disabled={pending || !canWrite || planBlocked} className="min-w-0 space-y-4">
         {!emailVerified && (
           <p className="rounded-xl border border-dashed bg-muted/20 px-3.5 py-2.5 text-sm leading-6 text-muted-foreground">
@@ -177,7 +200,7 @@ export function RegistrationForm({
         )}
         <label className="block min-w-0 space-y-1.5 text-sm">
           <span className="font-medium">{t("promptSet")}</span>
-          <select className={selectClass} value={setId} onChange={(event) => edit(() => setSetId(event.target.value))}>
+          <select className={selectClass} value={setId} disabled={Boolean(retestPreset) || frozenPlanWindow} onChange={(event) => edit(() => setSetId(event.target.value))}>
             {!setId && (
               <option value="">{t("selectPromptSetPlaceholder")}</option>
             )}
@@ -194,6 +217,7 @@ export function RegistrationForm({
             id="registration-protocol"
             className={selectClass}
             value={protocol?.id ?? ""}
+            disabled={Boolean(retestPreset)}
             aria-describedby={protocol ? "registration-protocol-conditions" : undefined}
             onChange={(event) => edit(() => setProtocolVersionId(event.target.value))}
           >
@@ -213,7 +237,7 @@ export function RegistrationForm({
             </p>
           )}
         </div>
-        <fieldset className="min-w-0 space-y-2">
+        <fieldset disabled={Boolean(retestPreset) || frozenPlanWindow} className="min-w-0 space-y-2">
           <legend className="text-sm font-medium">{t("track")}</legend>
           <div className="grid gap-2.5 sm:grid-cols-2">
             {(["model_api", "consumer_ui"] as const).map((item) => (
@@ -233,7 +257,7 @@ export function RegistrationForm({
             ))}
           </div>
         </fieldset>
-        <fieldset className="min-w-0 space-y-2">
+        <fieldset disabled={Boolean(retestPreset) || frozenPlanWindow} className="min-w-0 space-y-2">
           <legend className="text-sm font-medium">{t("channels")}</legend>
           {visible.length === 0 ? (
             <p className="rounded-xl border border-dashed bg-muted/20 px-4 py-4 text-sm leading-6 text-muted-foreground">{t("noChannel")}</p>
@@ -270,12 +294,13 @@ export function RegistrationForm({
               min={1}
               max={3}
               value={repeats}
+              disabled={Boolean(retestPreset) || frozenPlanWindow}
               onChange={(event) => edit(() => setRepeats(Number(event.target.value)))}
             />
           </label>
           <label className="min-w-0 space-y-1.5 text-sm">
             <span className="block font-medium">{t("network")}</span>
-            <select className={selectClass} value={network} onChange={(event) => edit(() => setNetwork(event.target.value as "on" | "off" | "unknown"))}>
+            <select className={selectClass} value={network} disabled={Boolean(retestPreset)} onChange={(event) => edit(() => setNetwork(event.target.value as "on" | "off" | "unknown"))}>
               <option value="on">{t("networkOn")}</option>
               <option value="off">{t("networkOff")}</option>
               <option value="unknown">{t("networkUnknown")}</option>
@@ -291,6 +316,7 @@ export function RegistrationForm({
                 className={`${inputClass} uppercase`}
                 maxLength={3}
                 value={currency}
+                readOnly={frozenPlanWindow}
                 onChange={(event) => edit(() => setCurrency(event.target.value.toUpperCase()))}
               />
             </label>

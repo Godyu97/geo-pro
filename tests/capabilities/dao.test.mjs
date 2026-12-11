@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
-import { confirmFormalRun, recordCapability, saveAnswerNetwork } from "../../src/features/capabilities/commands.ts";
+import { confirmFormalRun, recordCapability, saveAnswerNetwork, verifyOfficialCapability } from "../../src/features/capabilities/commands.ts";
 import { capabilityChangeSchema } from "../../src/features/capabilities/contracts.ts";
 import { CapabilityDao } from "../../src/features/capabilities/dao.ts";
 import { deriveNetworkEvidence, formalRunEligibility } from "../../src/features/capabilities/rules.ts";
@@ -49,6 +49,57 @@ test("capability input rejects secrets-shaped extras and invalid verified state"
 });
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: an authorized official probe creates one version and rejects stale or unknown refreshes`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const [operator, outsider] = await Promise.all([account(db), account(db)]);
+    await changeMaintenanceGrant(db, {
+      action: "grant", operatorId: operator, userId: operator, permission: "capabilities.manage", reason: "initial-setup",
+    });
+    const env = {
+      GEO_OFFICIAL_SAMPLING_BASE_URL: "https://fixture.example.invalid",
+      GEO_OFFICIAL_SAMPLING_API_KEY: "fixture-key",
+      GEO_OFFICIAL_SAMPLING_PRODUCT_ENTRY: "responses",
+      GEO_OFFICIAL_SAMPLING_PRICE_TABLE: JSON.stringify({
+        currency: "CNY", models: { "fixture-model": { inputMinorPerMillion: 1, outputMinorPerMillion: 1 } },
+      }),
+    };
+    const input = {
+      action: "verifyOfficial", actorId: operator, operationId: randomUUID(), channelId: null,
+      expectedVersion: null, model: "fixture-model", currency: "CNY", upperMinor: 1,
+    };
+    let calls = 0;
+    let fail = false;
+    const fetchImpl = async (_url, request) => {
+      calls++;
+      const payload = JSON.parse(request.body);
+      assert.equal(payload.store, false);
+      assert.equal(payload.max_output_tokens, 64);
+      assert.equal(payload.tools, undefined);
+      if (fail) throw new Error("Isolated provider timeout");
+      return Response.json({
+        model: "fixture-model", status: "completed", output_text: "OK",
+        usage: { input_tokens: 9, output_tokens: 2, total_tokens: 11 },
+      });
+    };
+    const verify = (actorId, command) => verifyOfficialCapability(db, actorId, command, { env, fetchImpl });
+    assert.equal((await verify(outsider, { ...input, actorId: outsider })).reason, "not-granted");
+    assert.equal(calls, 0);
+    const first = (await verify(operator, input)).data;
+    assert.equal(first?.error, undefined);
+    assert.equal(first.after.version, 1);
+    assert.equal(first.probeCostMinor, 1);
+    assert.equal((await verify(operator, input)).data.after.channelId, first.after.channelId);
+    assert.equal(calls, 1);
+    assert.equal((await verify(operator, { ...input, operationId: randomUUID() })).data.error, "VERSION_CONFLICT");
+    assert.equal(calls, 1);
+    fail = true;
+    assert.equal((await verify(operator, { ...input, operationId: randomUUID(), channelId: first.after.channelId, expectedVersion: 1 }))
+      .data.error, "OFFICIAL_PROBE_UNKNOWN");
+    assert.equal((await new CapabilityDao(db).snapshot(first.after.channelId)).version, 1);
+  });
+
   test(`${kind}: dual-track ledger, formal-run gate, network evidence and disable history`, async (t) => {
     const fixture = await testDatabase(kind, { migrateNow: false });
     t.after(() => fixture.cleanup());

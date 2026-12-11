@@ -74,7 +74,7 @@ export const samplingDueRun = sqliteTable("sampling_due_run", {
   index("sampling_due_run_owner_idx").on(table.ownerId, table.planId, table.windowId, table.id),
   check("sampling_due_run_state_check", sql`${table.planVersion} > 0
     and ${table.kind} in ('official', 'manual')
-    and ${table.status} in ('reserved', 'accepted', 'sheet')
+    and ${table.status} in ('reserved', 'registered', 'accepted', 'sheet')
     and ${table.chargedMinor} >= 0
     and length(${table.windowId}) = 10
     and length(${table.timezone}) between 1 and 64
@@ -92,8 +92,9 @@ export const samplingDueRun = sqliteTable("sampling_due_run", {
       or (${table.kind} = 'official' and ${table.status} = 'reserved'
         and ${table.monitoringRunId} is null and ${table.chargedMinor} = 0
         and ${table.promptIdsJson} is null and ${table.promptSetId} is null and ${table.promptSetVersion} is null)
-      or (${table.kind} = 'official' and ${table.status} = 'accepted'
+      or (${table.kind} = 'official' and ${table.status} in ('registered', 'accepted')
         and ${table.monitoringRunId} is not null
+        and (${table.status} = 'accepted' or ${table.chargedMinor} = 0)
         and ${table.promptIdsJson} is null and ${table.promptSetId} is null and ${table.promptSetVersion} is null)
     )`),
 ]);

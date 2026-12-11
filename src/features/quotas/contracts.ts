@@ -40,6 +40,12 @@ export const grantSnapshotSchema = grantValues.extend({
 });
 export type GrantSnapshot = z.infer<typeof grantSnapshotSchema>;
 
+export function grantState(grant: GrantSnapshot | null, time: string) {
+  if (!grant) return "ungranted";
+  if (grant.action === "revoke") return "revoked";
+  return grant.expiresAt <= time ? "expired" : "active";
+}
+
 export const quotaErrors = {
   SESSION_REQUIRED: 401, SESSION_CHANGED: 409, FORBIDDEN: 403, NOT_FOUND: 404,
   INVALID_INPUT: 400, VERSION_CONFLICT: 409, OPERATION_CONFLICT: 409,

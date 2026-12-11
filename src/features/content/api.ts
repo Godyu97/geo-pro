@@ -22,6 +22,7 @@ import {
   readChannelVariants,
   readContentVersion,
   readDeliveryPackage,
+  signDeliveryPackageFile,
   readPublication,
   readPublicationEvidence,
   registerAsset,
@@ -182,12 +183,20 @@ export async function contentPackageResponse(request: Request, packageId: string
   if (!allowsOptionalApiOrigin(request)) return errorResponse("FORBIDDEN");
   const session = await requireSession().catch(() => null);
   if (!session) return errorResponse("SESSION_REQUIRED");
-  const result = await readDeliveryPackage(getConnection(), session.user.id, packageId);
+  const params = new URL(request.url).searchParams;
+  const file = params.get("file");
+  if (file && !packageFiles.has(file)) return errorResponse("NOT_FOUND");
+  const connection = getConnection();
+  if (file && params.get("download") === "signed") {
+    const signed = await signDeliveryPackageFile(connection, session.user.id, packageId, file);
+    if (signed && "error" in signed) return errorResponse(signed.error);
+    if (signed) return new Response(null, { status: 302, headers: { ...headers, Location: signed.url, "Referrer-Policy": "no-referrer" } });
+  }
+  const result = await readDeliveryPackage(connection, session.user.id, packageId);
   if ("error" in result) return errorResponse(result.error);
 
-  const file = new URL(request.url).searchParams.get("file");
   if (!file) return Response.json(result, { headers });
-  if (!packageFiles.has(file) || !(file in result.files)) return errorResponse("NOT_FOUND");
+  if (!(file in result.files)) return errorResponse("NOT_FOUND");
   // Plain text + attachment: package HTML is never rendered inside this origin.
   return new Response(result.files[file], {
     headers: {

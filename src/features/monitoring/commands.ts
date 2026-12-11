@@ -9,6 +9,9 @@ import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { QuotaDao } from "../quotas/dao.ts";
 import { grantState } from "../quotas/ledger.ts";
+import { SamplingPlanDao } from "../sampling-plans/dao.ts";
+import { SamplingDueDao } from "../sampling-plans/due-dao.ts";
+import { readOfficialPlanWindow } from "../sampling-plans/official-registration.ts";
 import {
   acceptRequestSchema,
   previewRequestSchema,
@@ -29,6 +32,7 @@ type Prepared = {
   questions: Array<{ id: string; natural: 0 | 1 }>;
   upperMinor: number | null;
   estimateHighMinor: number | null;
+  planWindow: { timezone: string; replace: { id: string; runId: string } | null } | null;
 };
 
 export type StoredRun = MonitoringRunRow & {
@@ -109,8 +113,32 @@ async function loadScope(
   if (ordered.some((channel) => channel.kind !== input.track || formalRunEligibility(channel, now) !== "eligible")) {
     return denied("CHANNEL_UNVERIFIED", "verify-channel");
   }
+  const expectedChannels = input.expectedChannelVersions;
+  if (expectedChannels && (expectedChannels.length !== ordered.length || ordered.some((channel) =>
+    !expectedChannels.some((expected) => expected.channelId === channel.channelId && expected.version === channel.version)))) {
+    return denied("VERSION_CONFLICT", "refresh-preview");
+  }
 
   const slotCount = confirmed.length * ordered.length * input.repeats;
+  let planWindow: Prepared["planWindow"] = null;
+  if (input.planWindow) {
+    const windowRef = input.planWindow;
+    const plan = await new SamplingPlanDao(connection).latest(ownerId, windowRef.planId);
+    if (!plan || plan.brandId !== input.brandId) return denied("NOT_FOUND");
+    if (plan.version !== windowRef.version) return denied("VERSION_CONFLICT", "refresh-preview");
+    const window = await readOfficialPlanWindow(connection, plan, windowRef.windowId, now);
+    if ("error" in window && window.error === "PLAN_BUDGET_INSUFFICIENT") {
+      return denied("QUOTA_INSUFFICIENT", "adjust-scope");
+    }
+    if (!("slot" in window) || window.slot.id !== windowRef.slotId || input.promptSetId !== window.promptSetId
+      || input.repeats !== plan.repeatCount || input.track !== "model_api" || ordered.length !== 1
+      || ordered[0]?.channelId !== window.slot.channelId || !input.ceiling || input.ceiling.currency !== plan.currency) {
+      return denied("VERSION_CONFLICT", "refresh-preview");
+    }
+    const upper = scaleMinor(input.ceiling.upperMinor, slotCount);
+    if (upper === null || upper > window.slot.costMinor) return denied("QUOTA_INSUFFICIENT", "adjust-scope");
+    planWindow = { timezone: window.timezone, replace: window.replace };
+  }
   let grantVersion: number | null = null;
   let upperMinor: number | null = null;
   let estimateHighMinor: number | null = null;
@@ -119,7 +147,7 @@ async function loadScope(
     if (total === null) return denied("INVALID_INPUT");
     const quota = new QuotaDao(connection);
     const grant = await quota.grant(input.brandId, "sampling");
-    if (requireQuota) {
+    if (requireQuota || input.planWindow) {
       if (!grant || grantState(grant, now) !== "active") return denied("NOT_ENTITLED", "request-quota");
       if (grant.currency !== input.ceiling.currency) return denied("NOT_ENTITLED", "confirm-ceiling");
       const ledger = await quota.ledger(input.brandId, "sampling");
@@ -141,6 +169,7 @@ async function loadScope(
       promptSetId: prompt.id,
       promptSetVersion: prompt.version,
       ...(input.samplingProtocol && { samplingProtocol: input.samplingProtocol }),
+      ...(input.planWindow && { planWindow: input.planWindow }),
       repeats: input.repeats,
       requestedNetworkMode: input.requestedNetworkMode,
       channels: ordered.map((channel) => ({ channelId: channel.channelId, version: channel.version })),
@@ -156,6 +185,7 @@ async function loadScope(
     questions: confirmed.map((question) => ({ id: question.id, natural: question.primary ? 1 as const : 0 as const })),
     upperMinor,
     estimateHighMinor,
+    planWindow,
   };
 }
 
@@ -227,6 +257,7 @@ export async function acceptMonitoringRun(
         track: parsed.track,
         promptSetId: parsed.promptSetId,
         samplingProtocol: parsed.samplingProtocol,
+        planWindow: parsed.planWindow,
         repeats: parsed.repeats,
         requestedNetworkMode: parsed.requestedNetworkMode,
         channelIds: parsed.channels.map((channel) => channel.channelId),
@@ -277,6 +308,22 @@ export async function acceptMonitoringRun(
         });
       }
       await monitoring.insertSlots(slots);
+      if (parsed.planWindow && current.planWindow) {
+        const { planId, version, windowId, slotId } = parsed.planWindow;
+        const due = new SamplingDueDao(transaction);
+        const { timezone, replace } = current.planWindow;
+        if (replace) {
+          const changed = await due.replaceRegisteredRun(run.ownerId, replace.id, replace.runId, runId, version);
+          if (!changed) throw new Error("PLAN_WINDOW_CONFLICT");
+        } else {
+          await due.insertRun({
+            id: randomUUID(), planId, planVersion: version, brandId: run.brandId, ownerId: run.ownerId,
+            channelId: current.snapshot.channels[0].channelId, windowId, slotId, timezone,
+            kind: "official", status: "registered", monitoringRunId: runId, chargedMinor: 0,
+            promptSetId: null, promptSetVersion: null, promptIdsJson: null, createdAt: time,
+          });
+        }
+      }
       await new PromptDao(transaction, parsed.brandId).reference(
         parsed.promptSetId, current.questions.map((question) => question.id), runId,
       );

@@ -41,6 +41,7 @@ export default async function ExternalConnectionsPage() {
     <div className="min-w-0 space-y-6">
       <header className="space-y-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t("title")}</h1>
+        <p className="max-w-2xl text-sm leading-6">{t("manualMode")}</p>
         {workspace ? (
           <p className="max-w-2xl text-sm leading-6 text-muted-foreground">{t(canRegister || firstConnection ? "fixtureNote" : "noBrands")}</p>
         ) : (

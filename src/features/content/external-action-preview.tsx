@@ -39,6 +39,7 @@ export async function ExternalActionPreview({ db, actorId, version }: {
       <h2 id="external-action-preview" tabIndex={-1} className="scroll-mt-5 rounded-sm text-lg font-semibold focus-visible:ring-2 focus-visible:ring-ring">
         {t("previewTitle")}
       </h2>
+      <p className="text-sm leading-6">{t("manualMode")}</p>
       {unavailable && <p role="alert" className="text-sm text-destructive">{t("SERVICE_UNAVAILABLE")}</p>}
       {preview && (
         <>

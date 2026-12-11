@@ -1,21 +1,25 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
-import type { DatabaseConnection } from "../../lib/db/connection.ts";
+import { parseOfficialSamplingConfig } from "../../lib/ai/official-sampling.ts";
+import { queryWithParameters, type DatabaseConnection } from "../../lib/db/connection.ts";
 import { runMaintenanceAction } from "../maintenance/core.ts";
 import {
   answerNetworkInputSchema,
   capabilityChangeSchema,
   capabilityValues,
   formalRunSchema,
+  officialVerificationSchema,
   type AnswerNetworkInput,
   type AnswerNetworkRecord,
   type CapabilityChange,
   type CapabilityError,
   type CapabilitySnapshot,
   type FormalRunRequest,
+  type OfficialVerification,
 } from "./contracts.ts";
 import { CapabilityDao } from "./dao.ts";
+import { officialProbeQuote, probeOfficialResponses } from "./official-probe.ts";
 import { defaultExpiresAt, deriveNetworkEvidence, formalRunEligibility } from "./rules.ts";
 
 type ChangeResult =
@@ -84,6 +88,73 @@ export async function recordCapability(
     if (!after) return { error: "INVALID_INPUT" };
     await dao.appendVersion(parsed, after, fingerprint);
     return { before, after };
+  });
+}
+
+function environmentChannelId(productEntry: string, model: string) {
+  const hex = createHash("sha256").update(JSON.stringify(["official-responses", productEntry, model])).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+type OfficialVerificationResult =
+  | { after: CapabilitySnapshot; probeCostMinor: number | null }
+  | { error: CapabilityError; current?: CapabilitySnapshot | null };
+
+export function verifyOfficialCapability(
+  connection: DatabaseConnection, actorId: string, input: OfficialVerification,
+  { env = process.env, fetchImpl }: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch } = {},
+) {
+  const parsed = officialVerificationSchema.parse(input);
+  const fingerprint = createHash("sha256").update(JSON.stringify(parsed)).digest("hex");
+  return runMaintenanceAction<OfficialVerificationResult>(connection, actorId, "capability.write", async (transaction) => {
+    if (parsed.actorId !== actorId) return { error: "SESSION_CHANGED" as const };
+    const dao = new CapabilityDao(transaction);
+    const previous = await dao.previousChange(parsed.operationId);
+    if (previous) {
+      return previous.fingerprint === fingerprint
+        ? { after: previous.after, probeCostMinor: null }
+        : { error: "OPERATION_CONFLICT" as const };
+    }
+    const config = parseOfficialSamplingConfig(env);
+    if (!config.success) return { error: "OFFICIAL_PROBE_UNAVAILABLE" as const };
+    const quote = officialProbeQuote(config.data, parsed.model);
+    if (!quote || quote.currency !== parsed.currency || quote.upperMinor !== parsed.upperMinor) {
+      return { error: "OFFICIAL_PROBE_UNAVAILABLE" as const };
+    }
+    const channelId = parsed.channelId ?? environmentChannelId(config.data.productEntry, parsed.model);
+    if (parsed.channelId !== null) {
+      if (!(await dao.lockChannel(channelId))) return { error: "NOT_FOUND" as const };
+    } else if (transaction.kind === "postgresql") {
+      const [lock] = await queryWithParameters(transaction, 'SELECT pg_try_advisory_xact_lock(hashtext(?)) AS locked', [channelId]);
+      if (lock?.locked !== true) return { error: "VERSION_CONFLICT" as const };
+    }
+    const before = await dao.snapshot(channelId);
+    if ((before?.version ?? null) !== parsed.expectedVersion) return { error: "VERSION_CONFLICT" as const, current: before };
+    if (before && (before.kind !== "model_api" || before.productEntry !== config.data.productEntry
+      || before.modelVersion !== parsed.model || before.searchRequired !== 0 || before.status === "disabled")) {
+      return { error: "OFFICIAL_PROBE_UNAVAILABLE" as const };
+    }
+    const receipt = await probeOfficialResponses(config.data, parsed.model, quote, fetchImpl);
+    if (receipt.disposition !== "adopted" || receipt.networkTrigger !== "not_triggered") {
+      return { error: receipt.disposition === "safe_failure" ? "OFFICIAL_PROBE_REJECTED" as const : "OFFICIAL_PROBE_UNKNOWN" as const };
+    }
+    const values = before ? capabilityValues.parse(before) : {
+      displayName: parsed.model, productEntry: config.data.productEntry, mode: "responses_no_search",
+      modelVersion: parsed.model, availability: "configured", searchRequired: 0 as const, citationCapability: "unsupported" as const,
+      regionTarget: "unknown", regionActual: "unknown", limitsSummary: "Non-search Responses API",
+      sopSummary: "Server-configured Responses probe without search or customer material.", publicVisible: 0 as const,
+    };
+    const changedAt = new Date().toISOString();
+    const command: CapabilityChange = {
+      ...values, action: "record", actorId, operationId: parsed.operationId, channelId: parsed.channelId,
+      expectedVersion: parsed.expectedVersion, vendorId: before?.vendorId ?? "official-responses", kind: "model_api",
+      status: "verified", reason: "verification", verifiedAt: changedAt, expiresAt: null,
+    };
+    const after = snapshotFrom(command, channelId, (before?.version ?? 0) + 1, changedAt);
+    if (!after) return { error: "INVALID_INPUT" as const };
+    if (!before) await dao.insertChannel(channelId, command.vendorId, "model_api", changedAt);
+    await dao.appendVersion(command, after, fingerprint);
+    return { after, probeCostMinor: receipt.actualMinor };
   });
 }
 

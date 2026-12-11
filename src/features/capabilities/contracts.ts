@@ -55,6 +55,18 @@ export const capabilityChangeSchema = z.strictObject({
 });
 export type CapabilityChange = z.infer<typeof capabilityChangeSchema>;
 
+export const officialVerificationSchema = z.strictObject({
+  action: z.literal("verifyOfficial"),
+  actorId: opaqueIdSchema,
+  operationId: z.uuid(),
+  channelId: z.uuid().nullable(),
+  expectedVersion: z.int().positive().nullable(),
+  model: label,
+  upperMinor: z.int().positive(),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+}).refine((value) => (value.channelId === null) === (value.expectedVersion === null));
+export type OfficialVerification = z.infer<typeof officialVerificationSchema>;
+
 export const capabilitySnapshotSchema = capabilityValues.extend({
   channelId: z.uuid(),
   vendorId: z.string().min(1).max(80),
@@ -117,5 +129,6 @@ export const capabilityErrors = {
   SESSION_REQUIRED: 401, SESSION_CHANGED: 409, FORBIDDEN: 403, NOT_FOUND: 404,
   INVALID_INPUT: 400, VERSION_CONFLICT: 409, OPERATION_CONFLICT: 409,
   CHANNEL_UNVERIFIED: 409, RUN_NOT_OPEN: 409, SERVICE_UNAVAILABLE: 503,
+  OFFICIAL_PROBE_UNAVAILABLE: 409, OFFICIAL_PROBE_REJECTED: 409, OFFICIAL_PROBE_UNKNOWN: 502,
 } as const;
 export type CapabilityError = keyof typeof capabilityErrors;

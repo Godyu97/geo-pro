@@ -12,7 +12,10 @@ import { QuotaDao } from "../quotas/dao";
 import { grantState } from "../quotas/ledger";
 import { SamplingPlanDao } from "../sampling-plans/dao";
 import { SamplingDueDao } from "../sampling-plans/due-dao";
+import { windowIdSchema } from "../sampling-plans/contracts";
+import { readOfficialPlanWindow } from "../sampling-plans/official-registration";
 import { MonitoringDao } from "./dao";
+import type { PlanRegistrationError, PreviewRequest } from "./contracts";
 import { authorizeBrandViewer, workspaceBrandViewer } from "../team-access/brand-scope";
 import { SamplingProtocolDao } from "./protocol-dao";
 import {
@@ -32,11 +35,10 @@ export type PlanRegistrationPreset = {
   repeats: 1 | 2 | 3;
   currency: string;
   boundPromptSetId: string | null;
+  window?: NonNullable<PreviewRequest["planWindow"]> & { costMinor: number };
 };
 
-export type PlanRegistrationError = "PLAN_MISMATCH" | "PLAN_NOT_ACTIVE";
-
-export async function readRegistration(actorId: string, brandId?: string, promptSetId?: string, planId?: string) {
+export async function readRegistration(actorId: string, brandId?: string, promptSetId?: string, planId?: string, windowId?: string) {
   try {
     const connection = getConnection();
     const brands = new BrandDao(connection);
@@ -77,12 +79,36 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
         planError = "PLAN_MISMATCH";
       } else if (latestPlan.phase !== "active") {
         planError = "PLAN_NOT_ACTIVE";
+      } else if (windowId !== undefined) {
+        if (!windowIdSchema.safeParse(windowId).success) return { kind: "not-found" as const };
+        const window = await readOfficialPlanWindow(connection, latestPlan, windowId, time);
+        if ("runId" in window) return { kind: "existing-run" as const, runId: window.runId };
+        if ("error" in window) {
+          planError = window.error;
+        } else {
+          planPromptSetId = window.promptSetId;
+          const channel = capabilities.items.find((item) => item.channelId === window.slot.channelId && item.kind === "model_api");
+          planPreset = {
+            planId: latestPlan.id,
+            version: latestPlan.version,
+            track: "model_api",
+            channelIds: channel ? [channel.channelId] : [],
+            missingChannelIds: channel ? [] : [window.slot.channelId],
+            repeats: latestPlan.repeatCount,
+            currency: latestPlan.currency,
+            boundPromptSetId: window.promptSetId,
+            window: { planId: latestPlan.id, version: latestPlan.version, windowId, slotId: window.slot.id, costMinor: window.slot.costMinor },
+          };
+        }
       } else {
-        const planSlots = await planDao.slotsForPlans(scope.ownerId, [latestPlan.id]);
+        const dueDao = new SamplingDueDao(connection);
+        const [planSlots, dueRuns] = await Promise.all([
+          planDao.slotsForPlans(scope.ownerId, [latestPlan.id]),
+          dueDao.runsForPlan(scope.ownerId, latestPlan.id),
+        ]);
         if (latestPlan.promptSetId) {
           planPromptSetId = latestPlan.promptSetId;
         } else {
-          const dueRuns = await new SamplingDueDao(connection).runsForPlan(scope.ownerId, latestPlan.id);
           const latestDueWithSet = [...dueRuns].reverse().find((row) => row.promptSetId !== null);
           if (latestDueWithSet?.promptSetId) {
             planPromptSetId = latestDueWithSet.promptSetId;

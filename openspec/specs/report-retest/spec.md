@@ -6,6 +6,14 @@
 
 ## Requirements
 
+### Requirement: 可回读的历史快照与冻结分母
+
+系统 MUST 使用历史快照保存的分母、观察 ID 和分析版本下钻原回答，逐项重验品牌和原文权限。来源撤除或历史版本未知时显示缺项且保留快照计算和字节。旧链接 SHOULD 持续打开指定快照。
+
+#### Scenario: 新分析与源内容撤除
+- **WHEN** 快照生成后修订某回答的标签或撤除来源
+- **THEN** 原快照回读原版本或缺项，原分母和 HTML、JSON 保持稳定，新版本另有可访问定位
+
 ### Requirement: Common-question exploratory comparison
 
 When comparing before/after windows, the system MUST recompute rates only on common judgable non-brand questions that share query version, track, channel, protocol, analysis semantics, region and entity version. Modified questions MUST be listed as excluded. Exploratory percentage-point deltas MUST require at least three common judgable questions; otherwise the comparison is incomparable.
