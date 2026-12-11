@@ -282,19 +282,35 @@ export function scopedObservationQuery(input: ScopedObservationInput) {
     sql: `SELECT ${scopedColumns}
          , CASE WHEN r.id IS NOT NULL THEN s.question_id END AS "questionId"
          , r.prompt_set_id AS "promptSetId"
+         , r.prompt_set_version AS "promptSetVersion"
          , CASE WHEN r.id IS NOT NULL THEN s.natural_question END AS "naturalQuestion"
+         , CASE WHEN pin.created_at <= adopted.created_at AND p.created_at <= adopted.created_at
+             THEN s.id END AS "adoptedProtocolSlotId"
+         , p.protocol_id AS "protocolId"
+         , p.version AS "protocolVersion"
+         , p.target_region AS "protocolRegion"
+         , p.timezone AS "protocolTimezone"
          , p.search_required AS "searchRequired"
          , p.new_session_required AS "newSessionRequired"
          , a.mentioned AS "mentioned"
          , a.recommended AS "recommended"
          , a.official_site_cited AS "officialSiteCited"
          , a.version AS "analysisVersion"
+         , a.rule_version AS "analysisRuleVersion"
+         , a.entity_version AS "analysisEntityVersion"
+         , a.status AS "analysisStatus"
        ${sql}
-       LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id
+       LEFT JOIN monitoring_attempt adopted ON adopted.id = s.adopted_attempt_id AND adopted.id = o.attempt_id
+         AND adopted.slot_id = s.id AND adopted.run_id = r.id AND adopted.brand_id = o.brand_id
+         AND s.status = 'succeeded' AND adopted.kind = 'sampling' AND adopted.disposition = 'adopted'
+         AND adopted.transport = 'official_api' AND adopted.synthetic = 0
+       LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id AND pin.brand_id = o.brand_id AND pin.owner_id = o.owner_id
        LEFT JOIN sampling_protocol p ON p.protocol_id = pin.protocol_id AND p.version = pin.version
-       LEFT JOIN answer_analysis_version a ON a.observation_id = o.id
+         AND p.brand_id = o.brand_id AND p.owner_id = o.owner_id AND p.status = 'frozen'
+       LEFT JOIN answer_analysis_version a ON a.observation_id = o.id AND a.brand_id = o.brand_id
          AND a.version = (
-           SELECT MAX(a2.version) FROM answer_analysis_version a2 WHERE a2.observation_id = o.id
+           SELECT MAX(a2.version) FROM answer_analysis_version a2
+           WHERE a2.observation_id = o.id AND a2.brand_id = o.brand_id
          )
        WHERE ${filters.join(" AND ")}
        ORDER BY o.captured_at DESC, o.id DESC`,
@@ -907,11 +923,22 @@ export class EvidenceDao {
       observation: observationRow.parse(row),
       questionId: row.questionId == null ? null : brandIdSchema.parse(row.questionId),
       promptSetId: row.promptSetId == null ? null : brandIdSchema.parse(row.promptSetId),
+      promptSetVersion: row.promptSetVersion == null ? null : z.int().positive().parse(row.promptSetVersion),
       naturalQuestion: row.naturalQuestion == null ? null : z.coerce.number().int().min(0).max(1).parse(row.naturalQuestion),
+      adoptedProtocolSlotId: row.adoptedProtocolSlotId == null ? null : brandIdSchema.parse(row.adoptedProtocolSlotId),
+      protocol: row.protocolId == null ? null : {
+        id: brandIdSchema.parse(row.protocolId),
+        version: z.int().positive().parse(row.protocolVersion),
+        targetRegion: z.string().parse(row.protocolRegion),
+        timezone: z.string().parse(row.protocolTimezone),
+      },
       mentioned: row.mentioned == null ? null : triStateSchema.parse(row.mentioned),
       recommended: row.recommended == null ? null : triStateSchema.parse(row.recommended),
       officialSiteCited: row.officialSiteCited == null ? null : triStateSchema.parse(row.officialSiteCited),
       analysisVersion: row.analysisVersion == null ? null : z.coerce.number().int().positive().parse(row.analysisVersion),
+      analysisRuleVersion: row.analysisRuleVersion == null ? null : z.string().parse(row.analysisRuleVersion),
+      analysisEntityVersion: row.analysisEntityVersion == null ? null : z.int().positive().parse(row.analysisEntityVersion),
+      analysisStatus: row.analysisStatus,
       runId: row.runId == null ? null : brandIdSchema.parse(row.runId),
       searchRequired: Number(row.searchRequired) === 1,
       newSessionRequired: Number(row.newSessionRequired) === 1,

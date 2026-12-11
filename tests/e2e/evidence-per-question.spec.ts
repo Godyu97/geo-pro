@@ -87,6 +87,17 @@ async function expectNoOverflow(page: Page) {
   expect(overflow).toBeNull();
 }
 
+async function attemptTotals(brandId: string) {
+  const sql = postgres(localDatabaseURL(), { max: 1 });
+  try {
+    const [row] = await sql`select count(*) as attempts, sum(actual_minor) as cost
+      from monitoring_attempt where brand_id = ${brandId}`;
+    return { attempts: Number(row.attempts), cost: Number(row.cost) };
+  } finally {
+    await sql.end();
+  }
+}
+
 function questionRow(page: Page, question: string) {
   return page.locator("#overview-question-table").getByRole("row").filter({
     has: page.getByRole("rowheader", { name: question, exact: true }),
@@ -252,7 +263,7 @@ test("overview lists four per-question fractions without following answer filter
         return await seedFrozenQuestions((query, values) => {
           let index = 0;
           return fixtureSql.unsafe(query.replaceAll("?", () => `$${++index}`), values);
-        }, { brandId: brandId!, ownerId: userId, entityVersion: brand.entity_version });
+        }, { brandId: brandId!, ownerId: userId, entityVersion: brand.entity_version, repeatSamples: true });
       } finally {
         await fixtureSql.end();
       }
@@ -260,6 +271,9 @@ test("overview lists four per-question fractions without following answer filter
     channelIds.push(seeded.channel.split("@")[0]);
     scope.set("channel", seeded.channel);
     const overviewPath = `/dashboard/monitoring/overview?${scope}`;
+    const beforeRepeatView = await attemptTotals(brandId!);
+    expect(beforeRepeatView.attempts).toBeGreaterThan(0);
+    expect(beforeRepeatView.cost).toBeGreaterThan(0);
     const answers = page.locator("li[id^='answer-']");
     const expectAnswers = async (ids: string[], text = frozenQuestionText) => {
       await expect(answers).toHaveCount(ids.length);
@@ -272,10 +286,18 @@ test("overview lists four per-question fractions without following answer filter
     const cases = [
       { locale: "en", width: 375, first: "View version 1 answers", second: "View version 2 answers",
         version: "Frozen question set version: 1", evidence: "View evidence", back: "Back to answers",
-        missing: "The frozen question cannot be verified", apply: "Apply filters" },
+        missing: "The frozen question cannot be verified", apply: "Apply filters",
+        repeat: "Same-channel repeat samples", disagreement: "Disagreement observed",
+        counts: "4 slots · Recommended 2 · Not recommended 1 · Unknown 1 · Judged 3",
+        insufficientCounts: "2 slots · Recommended 1 · Not recommended 0 · Unknown 1 · Judged 1",
+        insufficient: "Insufficient samples: fewer than two judgments", repeatUnavailable: "No eligible adopted slots" },
       { locale: "zh-CN", width: 768, first: "查看版本 1 的回答", second: "查看版本 2 的回答",
         version: "冻结题集版本：1", evidence: "查看证据", back: "返回回答列表",
-        missing: "缺少可核对的冻结题身份", apply: "应用筛选" },
+        missing: "缺少可核对的冻结题身份", apply: "应用筛选",
+        repeat: "同通道重复采样详情", disagreement: "观察到分歧",
+        counts: "4 个槽位 · 推荐 2 · 不推荐 1 · 未知 1 · 可判断 3",
+        insufficientCounts: "2 个槽位 · 推荐 1 · 不推荐 0 · 未知 1 · 可判断 1",
+        insufficient: "样本不足，可判断样本少于两条", repeatUnavailable: "没有可核对冻结题与协议的合格已采纳槽位" },
     ];
     for (const labels of cases) {
       if (labels.locale === "zh-CN") await page.getByLabel("Interface language", { exact: true }).selectOption("zh-CN");
@@ -285,11 +307,42 @@ test("overview lists four per-question fractions without following answer filter
       const legacyRow = questionRow(page, "旧记录缺少冻结题编号");
       await expect(legacyRow).toContainText(labels.missing);
       await expect(legacyRow.getByRole("link")).toHaveCount(0);
+      const details = row.locator("details");
+      const summary = details.locator("summary");
+      await expect(summary).toContainText(labels.repeat);
+      await expect(summary).toContainText(labels.disagreement);
+      await summary.press("Enter");
+      await expect(details.getByText(labels.counts, { exact: true })).toBeVisible();
+      const group = details.locator(":scope > ul > li").filter({ hasText: labels.counts });
+      const evidenceLinks = group.getByRole("link");
+      await expect(evidenceLinks).toHaveCount(4);
+      const samplePaths = await evidenceLinks.evaluateAll((links) => links.map((link) => (link as HTMLAnchorElement).href));
+      expect(samplePaths.map((href) => new URL(href).pathname.split("/").at(-1)).sort()).toEqual([...seeded.first].sort());
+      for (const href of samplePaths) {
+        const params = new URL(href).searchParams;
+        for (const key of ["brandId", "channel", "from", "to", "region", "requestedNetworkMode"]) {
+          expect(params.get(key)).toBe(scope.get(key));
+        }
+        expect(params.get("promptSetId")).toBe(seeded.firstSet);
+      }
+      const sparseDetails = questionRow(page, otherQuestionText).locator("details");
+      await sparseDetails.locator("summary").press("Enter");
+      await expect(sparseDetails.getByText(labels.insufficient, { exact: true })).toBeVisible();
+      await expect(sparseDetails.getByText(labels.insufficientCounts, { exact: true })).toBeVisible();
+      await expect(sparseDetails.getByRole("link")).toHaveCount(2);
+      await legacyRow.locator("summary").press("Enter");
+      await expect(legacyRow.locator("details")).toContainText(labels.repeatUnavailable);
       for (const width of [375, 768, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         await expectNoOverflow(page);
       }
       await page.setViewportSize({ width: labels.width, height: 900 });
+      await evidenceLinks.first().press("Enter");
+      await expect(page.getByText("隔离验收专用原文", { exact: true })).toBeVisible();
+      await expect(page).toHaveURL(samplePaths[0]);
+      await page.goto(overviewPath);
+      await summary.press("Enter");
+      await expect(details.getByText(labels.counts, { exact: true })).toBeVisible();
 
       await row.getByRole("link", { name: labels.first, exact: true }).press("Enter");
       await expect(page).toHaveURL(/\/monitoring\/answers\?/);
@@ -301,27 +354,28 @@ test("overview lists four per-question fractions without following answer filter
       expect(listUrl.searchParams.get("promptSetId")).toBe(seeded.firstSet);
       expect(listUrl.searchParams.get("questionId")).toBe(seeded.questionId);
       await expect(page.getByText(labels.version, { exact: true })).toBeVisible();
-      await expectAnswers(seeded.first);
+      const firstVersionAnswers = [...seeded.first, seeded.otherProtocol!];
+      await expectAnswers(firstVersionAnswers);
       await expectNoOverflow(page);
 
       await answers.first().getByRole("link", { name: labels.evidence, exact: true }).click();
       await expect(page.getByText("隔离验收专用原文", { exact: true })).toBeVisible();
       await page.getByRole("link", { name: labels.back, exact: true }).click();
       await expect(page).toHaveURL((returned) =>
-        returned.search === listUrl.search && seeded.first.some((id) => returned.hash === `#answer-${id}`));
-      await expectAnswers(seeded.first);
+        returned.search === listUrl.search && firstVersionAnswers.some((id) => returned.hash === `#answer-${id}`));
+      await expectAnswers(firstVersionAnswers);
       await page.reload();
-      await expectAnswers(seeded.first);
+      await expectAnswers(firstVersionAnswers);
       await page.getByRole("button", { name: labels.apply, exact: true }).click();
       await expect(page).toHaveURL(/promptSetId=/);
-      await expectAnswers(seeded.first);
+      await expectAnswers(firstVersionAnswers);
 
       await page.goto(overviewPath);
       await row.getByRole("link", { name: labels.second, exact: true }).click();
       await expectAnswers([seeded.second]);
       await page.goto(overviewPath);
       await questionRow(page, otherQuestionText).getByRole("link", { name: labels.first, exact: true }).click();
-      await expectAnswers([seeded.other], otherQuestionText);
+      await expectAnswers([seeded.other, seeded.otherUnknown!, seeded.unadopted!, seeded.latePin!], otherQuestionText);
       const incompleteSelection = new URL(listUrl);
       incompleteSelection.searchParams.delete("questionId");
       await page.goto(incompleteSelection.href);
@@ -334,6 +388,7 @@ test("overview lists four per-question fractions without following answer filter
       await expect(answers).toHaveCount(0);
       await page.goto(overviewPath);
     }
+    expect(await attemptTotals(brandId!)).toEqual(beforeRepeatView);
   } finally {
     if (userId) cleanupAccount(userId, email, channelIds);
   }

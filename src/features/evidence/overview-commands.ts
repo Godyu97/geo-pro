@@ -18,10 +18,12 @@ import {
   ownedPageJudgement,
   summarizeCoverage,
   summarizeQuestionClusters,
+  summarizeRecommendationRepeats,
   type CoverageAnswer,
   type CoveragePlanSlot,
   type OverviewSample,
   type QuestionType,
+  type RecommendationSlot,
 } from "./metrics.ts";
 import {
   overviewCacheIdentity,
@@ -31,6 +33,7 @@ import {
   type OverviewPayload,
 } from "./overview-cache.ts";
 import { officialChannelKey, overviewScopePath, unknownOfficialChannel, type OverviewScope } from "./overview-contracts.ts";
+import { analysisRuleVersion } from "./rules.ts";
 import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 
 type Failure = { error: EvidenceError };
@@ -301,18 +304,50 @@ async function readOverviewForOwner(
   const primaryIds = new Set(metrics.sampleIds);
   const clusters = new Map<string, AnswerCluster | null>();
   const frozenQuestions = new Map<string, OverviewPayload["answers"][number]["frozenQuestion"]>();
+  const recommendationSlots: RecommendationSlot[] = [];
   for (const row of rows) {
     const { promptSetId, questionId } = row;
+    const { observation, protocol } = row;
     const source = promptSetId ? sources.linked.get(promptSetId) : undefined;
-    if (promptSetId && questionId && source?.questions.some((question) => question.id === questionId)) {
-      frozenQuestions.set(row.observation.id, { promptSetId, questionId, version: source.version });
+    const question = source?.questions.find((item) => item.id === questionId);
+    if (promptSetId && questionId && source && question) {
+      frozenQuestions.set(observation.id, { promptSetId, questionId, version: source.version });
     }
-    if (!primaryIds.has(row.observation.id)) continue;
-    clusters.set(row.observation.id, clusterForAnswer({
-      questionText: row.observation.questionText,
+    if (!primaryIds.has(observation.id)) continue;
+    clusters.set(observation.id, clusterForAnswer({
+      questionText: observation.questionText,
       questionId: row.promptSetId ? row.questionId : null,
       promptSetId: row.promptSetId,
     }, sources.linked, sources.latest));
+    if (scope.sourceMode !== "model_api" || !row.adoptedProtocolSlotId || !row.channelId || !row.channelVersion
+      || !protocol || !promptSetId || !row.promptSetVersion || !questionId
+      || source?.version !== row.promptSetVersion || question?.text !== observation.questionText
+      || protocol.targetRegion !== observation.targetRegion) continue;
+
+    const currentJudgment = row.analysisEntityVersion === observation.entityVersion && row.analysisStatus !== "pending";
+    recommendationSlots.push({
+      slotId: row.adoptedProtocolSlotId,
+      observationId: observation.id,
+      questionKey: questionId,
+      conditions: {
+        promptSetId,
+        promptSetVersion: row.promptSetVersion,
+        channel: officialChannelKey(row.channelId, row.channelVersion),
+        protocolId: protocol.id,
+        protocolVersion: protocol.version,
+        timezone: protocol.timezone,
+        targetRegion: observation.targetRegion,
+        observedRegion: observation.observedRegion,
+        language: observation.language,
+        requestedNetworkMode: observation.requestedNetworkMode,
+        networkTrigger: observation.networkTrigger,
+        newSession: observation.newSession,
+        productMode: observation.productMode,
+        entityVersion: observation.entityVersion,
+        analysisRuleVersion: (currentJudgment ? row.analysisRuleVersion : null) ?? analysisRuleVersion,
+      },
+      recommended: (currentJudgment ? row.recommended : null) ?? "unknown",
+    });
   }
   const answers = samples
     .filter((item) => item.evidenceState === "complete" || item.evidenceState === "contested")
@@ -379,6 +414,7 @@ async function readOverviewForOwner(
       displayName: capabilities.get(value)?.displayName ?? null,
     })),
     questionClusters: summarizeQuestionClusters(metrics.metrics, clusters),
+    recommendationRepeats: summarizeRecommendationRepeats(recommendationSlots),
     coverage,
     collection,
     answers,

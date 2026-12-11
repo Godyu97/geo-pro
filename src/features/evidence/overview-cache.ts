@@ -5,12 +5,12 @@ import { z } from "zod";
 import type { CacheStore } from "../../lib/cache/store.ts";
 import { networkModes } from "../capabilities/contracts.ts";
 import { priorityBuckets, taskStatuses } from "../optimization/contracts.ts";
-import { sourceModes, triStateSchema } from "./contracts.ts";
+import { networkTriggers, sourceModes, triStateSchema } from "./contracts.ts";
 import { analysisRuleVersion } from "./rules.ts";
 import { frozenQuestionSchema } from "./answer-list.ts";
 import { officialChannelScopeSchema, overviewScopeSchema, type OverviewScope } from "./overview-contracts.ts";
 
-export const overviewRuleVersion = "s-m0-07-v6";
+export const overviewRuleVersion = "s-m0-07-v7";
 export const overviewCacheTtlSeconds = 60;
 const chunkChars = 3500;
 const indexLimit = 30;
@@ -79,6 +79,30 @@ export const overviewPayloadSchema = z.object({
       recommended: clusterRateSchema,
       officialSiteCited: clusterRateSchema,
     }),
+  })),
+  recommendationRepeats: z.array(z.object({
+    questionKey: z.string(),
+    conditions: z.object({
+      promptSetId: z.string(),
+      promptSetVersion: z.int().positive(),
+      channel: officialChannelScopeSchema,
+      protocolId: z.string(),
+      protocolVersion: z.int().positive(),
+      timezone: z.string(),
+      targetRegion: z.string(),
+      observedRegion: z.string(),
+      language: z.string(),
+      requestedNetworkMode: z.enum(networkModes),
+      networkTrigger: z.enum(networkTriggers),
+      newSession: triStateSchema,
+      productMode: triStateSchema,
+      entityVersion: z.int().positive(),
+      analysisRuleVersion: z.string(),
+    }),
+    counts: z.object({ true: z.int().nonnegative(), false: z.int().nonnegative(), unknown: z.int().nonnegative() }),
+    judged: z.int().nonnegative(),
+    status: z.enum(["disagreement", "insufficient", "noDisagreement"]),
+    samples: z.array(z.object({ observationId: z.string(), recommended: triStateSchema })),
   })),
   coverage: z.object({
     status: z.enum(["ready", "na"]),

@@ -11,10 +11,12 @@ import { Button } from "@/components/ui/button";
 import { TaskSummaryList } from "../optimization/task-summary.tsx";
 import { answerListPath, clusterLabel } from "./answer-list.ts";
 import { ClusterMetricsTable } from "./cluster-metrics-table";
+import { canReadOriginalAnswer } from "./commands";
 import { CollectionLine, CoverageCard, MetricCard } from "./metric-card.tsx";
 import { questionMetricRows, type QuestionMetricCell, type RateBreakdown } from "./metrics.ts";
 import { readEvidenceOverview } from "./overview-commands";
 import { overviewScopeFromSearch, overviewScopePath } from "./overview-contracts";
+import { QuestionRecommendationRepeats } from "./question-recommendation-repeats";
 import { channelVersionLabel, OverviewScopeForm } from "./scope-form";
 
 function formatRate(locale: Locale, value: number | null) {
@@ -189,6 +191,15 @@ export default async function EvidenceOverviewPage({
     ? { ...parsed.data, channel: overview.channelOptions[0].value }
     : parsed.data;
   const primaryIds = new Set(overview.sampleIds);
+  const answersById = new Map(overview.answers.map((answer) => [answer.observationId, answer]));
+  const channelNames = new Map(overview.channelOptions.map(({ value, displayName }) => [value, displayName]));
+  const repeatsByQuestion = new Map<string, typeof overview.recommendationRepeats>();
+  for (const group of overview.recommendationRepeats) {
+    const groups = repeatsByQuestion.get(group.questionKey) ?? [];
+    groups.push(group);
+    repeatsByQuestion.set(group.questionKey, groups);
+  }
+  const canReadOriginal = canReadOriginalAnswer(scope.role, scope.isPlatformAdmin);
   const questionVersions = new Map<string, Map<string, (typeof overview.answers)[number]["frozenQuestion"]>>();
   for (const answer of overview.answers) {
     if (!primaryIds.has(answer.observationId)) continue;
@@ -406,6 +417,18 @@ export default async function EvidenceOverviewPage({
                               <li key="legacy" className="text-xs text-muted-foreground">{t("frozenQuestionUnavailable")}</li>
                             ))}
                         </ul>
+                        {parsed.data.sourceMode === "model_api" ? (
+                          <QuestionRecommendationRepeats
+                            groups={repeatsByQuestion.get(row.questionKey) ?? []}
+                            overviewScope={questionScope}
+                            answersById={answersById}
+                            channels={channelNames}
+                            canReadOriginal={canReadOriginal}
+                            locale={locale}
+                            t={t}
+                            te={te}
+                          />
+                        ) : null}
                       </td>
                     </tr>
                   ))}

@@ -85,6 +85,64 @@ export type QuestionMetricRow = {
   cells: Record<MetricKind, QuestionMetricCell>;
 };
 
+type RecommendationConditions = {
+  promptSetId: string;
+  promptSetVersion: number;
+  channel: string;
+  protocolId: string;
+  protocolVersion: number;
+  timezone: string;
+  targetRegion: string;
+  observedRegion: string;
+  language: string;
+  requestedNetworkMode: NetworkMode;
+  networkTrigger: NetworkTrigger;
+  newSession: TriState;
+  productMode: TriState;
+  entityVersion: number;
+  analysisRuleVersion: string;
+};
+
+export type RecommendationSlot = {
+  slotId: string;
+  observationId: string;
+  questionKey: string;
+  conditions: RecommendationConditions;
+  recommended: TriState;
+};
+
+type RecommendationRepeat = {
+  questionKey: string;
+  conditions: RecommendationConditions;
+  counts: Record<TriState, number>;
+  samples: Pick<RecommendationSlot, "observationId" | "recommended">[];
+};
+
+/** The caller supplies eligible adopted official slots for a single brand and observation window. */
+export function summarizeRecommendationRepeats(slots: readonly RecommendationSlot[]) {
+  const seen = new Set<string>();
+  const groups = new Map<string, RecommendationRepeat>();
+  for (const { slotId, observationId, questionKey, conditions, recommended } of slots) {
+    if (seen.has(slotId)) continue;
+    seen.add(slotId);
+    const key = JSON.stringify([questionKey, conditions]);
+    let group = groups.get(key);
+    if (!group) {
+      group = { questionKey, conditions, counts: { true: 0, false: 0, unknown: 0 }, samples: [] };
+      groups.set(key, group);
+    }
+    group.counts[recommended] += 1;
+    group.samples.push({ observationId, recommended });
+  }
+  return Array.from(groups.values(), (group) => {
+    const judged = group.counts.true + group.counts.false;
+    const status = group.counts.true && group.counts.false
+      ? "disagreement"
+      : judged < 2 ? "insufficient" : "noDisagreement";
+    return { ...group, judged, status } as const;
+  });
+}
+
 const PRIMARY = primaryTypes;
 const OWNED = new Set(["owned_domain", "owned_account"]);
 

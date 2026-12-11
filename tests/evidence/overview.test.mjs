@@ -120,6 +120,63 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(consumer.answers[0].frozenQuestion, null);
     assert.deepEqual(ids(consumer.answers, selection), []);
   });
+
+  test(`${kind}: same-channel recommendation counts use only eligible adopted slots`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const ownerId = await account(db);
+    const brandId = randomUUID();
+    const brands = new BrandDao(db);
+    await brands.insertBrand(ownerId, brandId, time);
+    await brands.insertVersion(brandId, 1, fields, time);
+    const query = (sql, values) => queryWithParameters(db, sql, values);
+    const seeded = await seedFrozenQuestions(query, { ownerId, brandId, entityVersion: 1, repeatSamples: true });
+    const scope = {
+      brandId, sourceMode: "model_api", channel: seeded.channel, region: "CN", requestedNetworkMode: "off",
+      from: "2026-11-20T00:00:00.000Z", to: "2026-11-20T23:59:59.999Z",
+    };
+    const attemptTotals = async () => {
+      const [row] = await query(`SELECT COUNT(*) AS attempts, SUM(actual_minor) AS cost
+        FROM monitoring_attempt WHERE brand_id = ?`, [brandId]);
+      return [Number(row.attempts), Number(row.cost)];
+    };
+    const before = await attemptTotals();
+    const [retriedSlot] = await query(`SELECT COUNT(*) AS attempts FROM monitoring_attempt WHERE slot_id = (
+      SELECT slot_id FROM answer_observation WHERE id = ?
+    )`, [seeded.first[0]]);
+    assert.equal(Number(retriedSlot.attempts), 3);
+    const cache = memoryCache();
+    const overview = await readEvidenceOverview(db, ownerId, scope, cache, clock);
+    const groups = overview.recommendationRepeats;
+    const disagreement = groups.find((group) => group.status === "disagreement");
+    assert.equal(disagreement.judged, 3);
+    assert.deepEqual(disagreement.counts, { true: 2, false: 1, unknown: 1 });
+    assert.deepEqual(disagreement.samples.map((item) => item.observationId).sort(), [...seeded.first].sort());
+    assert.equal(groups.filter((group) => group.status === "disagreement").length, 1);
+    for (const [where, sampleId] of [
+      [(group) => group.conditions.promptSetId === seeded.secondSet, seeded.second],
+      [(group) => group.conditions.protocolVersion === 2, seeded.otherProtocol],
+    ]) {
+      const group = groups.find(where);
+      assert.equal(group.status, "insufficient");
+      assert.deepEqual(group.samples.map((item) => item.observationId), [sampleId]);
+    }
+    const insufficient = groups.find((group) => group.questionKey === seeded.otherQuestionId);
+    assert.equal(insufficient.status, "insufficient");
+    assert.equal(insufficient.judged, 1);
+    assert.deepEqual(insufficient.counts, { true: 1, false: 0, unknown: 1 });
+    assert.deepEqual(insufficient.samples.map((item) => item.observationId).sort(), [seeded.other, seeded.otherUnknown].sort());
+    assert.deepEqual((await readEvidenceOverview(db, ownerId, scope, cache, clock)).recommendationRepeats, groups);
+    const differentChannel = await readEvidenceOverview(db, ownerId, { ...scope, channel: seeded.channelV2 }, cache, clock);
+    assert.deepEqual(differentChannel.recommendationRepeats.flatMap((group) => group.samples.map((item) => item.observationId)),
+      [seeded.otherChannel]);
+    const widerWindow = await readEvidenceOverview(db, ownerId, { ...scope, to: "2026-11-21T23:59:59.999Z" }, cache, clock);
+    assert.equal(widerWindow.recommendationRepeats.find((group) => group.status === "disagreement").counts.false, 2);
+    const outsider = await account(db);
+    assert.deepEqual(await readEvidenceOverview(db, outsider, scope, cache, clock), { error: "NOT_FOUND" });
+    assert.deepEqual(await attemptTotals(), before);
+  });
 }
 
 function answer(partial) {

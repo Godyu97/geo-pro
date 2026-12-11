@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { readObservation, submitManualEvidence } from "../../src/features/evidence/commands.ts";
 import { resolveSamplingConditions } from "../../src/features/evidence/contracts.ts";
+import { summarizeRecommendationRepeats } from "../../src/features/evidence/metrics.ts";
 import { readEvidenceAnswerList } from "../../src/features/evidence/overview-commands.ts";
 import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
@@ -24,6 +25,31 @@ const beforeSamplingConditions = {
   sqlite: "0064_narrow_zodiak",
   postgresql: "0065_goofy_lorna_dane",
 };
+
+test("recommendation repeats keep observed sampling and analysis conditions distinct", () => {
+  const conditions = {
+    promptSetId: "set", promptSetVersion: 1, channel: "channel@1", protocolId: "protocol",
+    protocolVersion: 1, timezone: "Asia/Shanghai", targetRegion: "CN", observedRegion: "CN",
+    language: "zh-CN", requestedNetworkMode: "on", networkTrigger: "triggered",
+    newSession: "true", productMode: "true", entityVersion: 1, analysisRuleVersion: "v2",
+  };
+  const slot = { questionKey: "q1", conditions, recommended: "true" };
+  const matching = [{ ...slot, slotId: "one", observationId: "first" }, { ...slot, slotId: "two", observationId: "second" }];
+  for (const [condition, value] of Object.entries({
+    observedRegion: "unknown", language: "en", requestedNetworkMode: "off", networkTrigger: "unknown",
+    newSession: "unknown", productMode: "false", protocolId: "another", entityVersion: 2, analysisRuleVersion: "v1",
+  })) {
+    const groups = summarizeRecommendationRepeats([
+      ...matching,
+      { ...matching[0], observationId: "retry" },
+      { ...slot, slotId: "three", observationId: "third", recommended: "false", conditions: { ...conditions, [condition]: value } },
+    ]);
+    assert.deepEqual(groups.map(({ status, counts }) => ({ status, counts })), [
+      { status: "noDisagreement", counts: { true: 2, false: 0, unknown: 0 } },
+      { status: "insufficient", counts: { true: 0, false: 1, unknown: 0 } },
+    ], condition);
+  }
+});
 
 function fingerprint(value) {
   return createHash("sha256").update(value).digest("hex");
