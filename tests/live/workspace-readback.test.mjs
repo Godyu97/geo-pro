@@ -119,6 +119,31 @@ test("persistent development workspace", async (t) => {
     t.diagnostic(`Saved answers returned: ${result.answers.length}`);
   });
 
+  await t.test("platform administrator can read frozen cross-group sampling protocols and associated run tracks", async (check) => {
+    assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
+      "The persisted administrator and the selected brand must be in different groups.");
+    const path = "/api/monitoring/protocols";
+    const owner = await readJson(await request(base, path, { cookie: ownerCookie, query }), 200, "owner sampling protocols");
+    const admin = await readJson(await request(base, path, { cookie: adminCookie, query }), 200, "administrator sampling protocols");
+    assert.ok(isDeepStrictEqual(admin.brands, [{ id: brand.id, canWrite: false, canPin: false }]));
+    assert.ok(admin.protocols.length > 0 && admin.protocols.every((protocol) =>
+      protocol.brandId === brand.id && protocol.status === "frozen"));
+    const frozen = owner.protocols.filter((protocol) => protocol.status === "frozen");
+    assert.ok(frozen.length > 0 && frozen.every((protocol) =>
+      admin.protocols.some((entry) => isDeepStrictEqual(entry, protocol))), "The administrator must see the same frozen scope.");
+    const pin = owner.pins[0];
+    assert.ok(pin && ["model_api", "consumer_ui"].includes(pin.track)
+      && admin.pins.some((entry) => isDeepStrictEqual(entry, pin)), "The administrator must see a stored run and its track.");
+    // The existing pin is idempotent if an authorized owner resubmits it.
+    const denied = await readJson(await request(base, `/api/monitoring/runs/${pin.runId}/protocol`, {
+      cookie: adminCookie, method: "POST", body: { protocolId: pin.protocolId, version: pin.version },
+    }), 404, "administrator pin");
+    assert.equal(denied.error?.code, "NOT_FOUND");
+    const unscoped = await readJson(await request(base, path, { cookie: adminCookie }), 200, "unscoped administrator protocols");
+    assert.ok(unscoped.brands.every((entry) => entry.id !== brand.id), "Cross-group reading requires an explicit brand.");
+    check.diagnostic(`Frozen protocols returned: ${admin.protocols.length}; associated runs: ${admin.pins.length}`);
+  });
+
   await t.test("platform administrator can list cross-group sampling plans with read-only access", async (check) => {
     assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
       "The persisted administrator and the selected brand must be in different groups.");
@@ -207,6 +232,9 @@ test("persistent development workspace", async (t) => {
     const plans = await readJson(await request(base, "/api/monitoring/plans", { cookie, query }), 404, "outsider plan request");
     assert.equal(plans.error?.code, "NOT_FOUND");
     assert.ok(!("plans" in plans), "Outsider responses must not include plan rows.");
+    const protocols = await readJson(await request(base, "/api/monitoring/protocols", { cookie, query }), 404, "outsider protocol request");
+    assert.equal(protocols.error?.code, "NOT_FOUND");
+    assert.ok(!("protocols" in protocols), "Outsider responses must not include protocol rows.");
     const observations = await readJson(await request(base, "/api/reports/observations", { cookie, query }), 404, "outsider observation request");
     assert.equal(observations.error?.code, "NOT_FOUND");
     assert.ok(!("observations" in observations), "Outsider responses must not include observation rows.");

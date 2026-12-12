@@ -80,7 +80,7 @@ export type SamplingProtocolPinView = {
 export type SamplingProtocolList = {
   brands: { id: string; canWrite: boolean; canPin: boolean }[];
   protocols: SamplingProtocolView[];
-  pins: SamplingProtocolPinView[];
+  pins: (SamplingProtocolPinView & { track: (typeof monitoringTracks)[number] })[];
 };
 
 export type SamplingProtocolRunOption = {

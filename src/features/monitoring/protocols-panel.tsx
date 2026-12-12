@@ -20,7 +20,6 @@ import {
   samplingProtocolErrors,
   type SamplingProtocolError,
   type SamplingProtocolList,
-  type SamplingProtocolPinView,
   type SamplingProtocolRunOption,
   type SamplingProtocolStatus,
   type SamplingProtocolView,
@@ -85,7 +84,7 @@ function familiesOf(protocols: readonly SamplingProtocolView[]) {
 export function ProtocolsPanel({ brands, protocols, pins, runs, labels, messages, runLabels, returnPath }: {
   brands: SamplingProtocolList["brands"];
   protocols: SamplingProtocolView[];
-  pins: SamplingProtocolPinView[];
+  pins: SamplingProtocolList["pins"];
   runs: SamplingProtocolRunOption[];
   labels: { brandId: string; name: string }[];
   messages: Copy;
@@ -397,7 +396,7 @@ function FreezeForm({ protocol, t, returnPath }: { protocol: SamplingProtocolVie
 
 function RunPins({ protocol, pins, runs, runLabels, formatTime, canPin, t, returnPath }: {
   protocol: SamplingProtocolView;
-  pins: SamplingProtocolPinView[];
+  pins: SamplingProtocolList["pins"];
   runs: SamplingProtocolRunOption[];
   runLabels: RunLabels;
   formatTime: (iso: string) => string;
@@ -458,8 +457,9 @@ function RunPins({ protocol, pins, runs, runLabels, formatTime, canPin, t, retur
       ) : (
         <ul className="space-y-1.5">
           {matched.map((pin) => (
-            <li key={pin.runId} className="rounded-lg border bg-background px-3 py-2 text-sm leading-6 [overflow-wrap:anywhere]">
-              {t("pinLine", { runId: pin.runId, version: pin.version })}
+            <li key={pin.runId} className="flex flex-wrap gap-x-2 rounded-lg border bg-background px-3 py-2 text-sm leading-6 [overflow-wrap:anywhere]">
+              <span className="min-w-0">{t("pinLine", { runId: pin.runId, version: pin.version })}</span>
+              <span className="text-muted-foreground">{runLabels.tracks[pin.track]}</span>
             </li>
           ))}
         </ul>

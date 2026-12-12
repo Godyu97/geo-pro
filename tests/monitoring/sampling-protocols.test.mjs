@@ -370,7 +370,13 @@ for (const kind of ["sqlite", "postgresql"]) {
 
         const listed = await listSamplingProtocols(db, owner);
         assert.equal(listed.protocols.filter((protocol) => protocol.protocolId === created.protocol.protocolId).length, 2);
-        assert.equal(listed.pins.some((pin) => pin.runId === pinnedRun && pin.version === 1 && pin.searchRequired === true), true);
+        assert.deepEqual(listed.pins.find((pin) => pin.runId === pinnedRun), {
+          runId: pinnedRun,
+          protocolId: frozen.protocol.protocolId,
+          version: 1,
+          searchRequired: true,
+          track: "consumer_ui",
+        });
         const listWatch = watch(db);
         await listSamplingProtocols(listWatch.connection, owner);
         assert.equal(listWatch.captured.filter((item) => isSelect(item.sql, "sampling_protocol")).length, 1);

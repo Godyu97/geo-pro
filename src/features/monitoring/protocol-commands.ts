@@ -3,7 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { samplingProtocolFingerprint } from "./protocol.ts";
@@ -79,20 +79,25 @@ export async function listSamplingProtocols(
 ): Promise<SamplingProtocolList | null> {
   return db.transaction(async (tx) => {
     const now = systemClock();
-    const scopes = brandId
-      ? [await authorizeBrandActor(tx, actorId, brandId, "read", now)].filter((scope) => scope !== null)
+    const selectedScope = brandId ? await authorizeBrandViewer(tx, actorId, brandId, now) : null;
+    if (brandId && !selectedScope) return null;
+    const scopes = selectedScope
+      ? [selectedScope]
       : await new TeamAccessDao(tx).accessibleBrands(actorId, now);
-    if (brandId && scopes.length === 0) return null;
-    const selectedWriteScope = brandId && brandDutyAllows(scopes[0].role, "write")
-      ? await authorizeBrandActor(tx, actorId, brandId, "write", now)
+    const selectedWriteScope = selectedScope?.role && brandDutyAllows(selectedScope.role, "write")
+      ? await authorizeBrandActor(tx, actorId, selectedScope.brandId, "write", now)
       : null;
     const brands = scopes.map((scope) => {
-      const canWrite = brandId ? selectedWriteScope !== null : brandDutyAllows(scope.role, "write");
+      const canWrite = selectedScope
+        ? selectedWriteScope !== null
+        : scope.role !== null && brandDutyAllows(scope.role, "write");
       return { id: scope.brandId, canWrite, canPin: canWrite && scope.ownerId === actorId };
     });
     if (scopes.length === 0) return { brands, protocols: [], pins: [] };
     const dao = new SamplingProtocolDao(tx);
-    const protocols = await dao.protocolsForBrands(scopes);
+    const protocols = selectedScope?.isPlatformAdmin
+      ? await dao.frozenForBrand(selectedScope.ownerId, selectedScope.brandId)
+      : await dao.protocolsForBrands(scopes);
     const pins = await dao.pinsForBrands(scopes);
     const byVersion = new Map(protocols.map((row) => [`${row.protocolId}:${row.version}`, row]));
     return {
@@ -100,7 +105,7 @@ export async function listSamplingProtocols(
       protocols: protocols.map(toView),
       pins: pins.flatMap((pin) => {
         const protocol = byVersion.get(`${pin.protocolId}:${pin.version}`);
-        return protocol ? [toPin(pin, protocol)] : [];
+        return protocol ? [{ ...toPin(pin, protocol), track: pin.track }] : [];
       }),
     };
   });

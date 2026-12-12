@@ -44,6 +44,8 @@ const pinRow = z.object({
   createdAt: timestampSchema,
 });
 
+const listedPinRow = pinRow.extend({ track: z.enum(monitoringTracks) });
+
 const runRow = z.object({
   id: brandIdSchema,
   brandId: brandIdSchema,
@@ -89,7 +91,7 @@ const pinColumns = `run_id AS "runId", brand_id AS "brandId", owner_id AS "owner
 
 type ProtocolScope = Pick<BrandScope, "ownerId" | "brandId">;
 
-function scopeFilter(scopes: readonly ProtocolScope[]) {
+function scopeFilter(scopes: readonly ProtocolScope[], prefix: "" | "pin." = "") {
   const brandsByOwner = new Map<string, string[]>();
   for (const { ownerId, brandId } of scopes) {
     const brands = brandsByOwner.get(ownerId) ?? [];
@@ -99,7 +101,7 @@ function scopeFilter(scopes: readonly ProtocolScope[]) {
   const values: QueryValue[] = [];
   const clauses = Array.from(brandsByOwner, ([ownerId, brands]) => {
     values.push(ownerId, ...brands);
-    return `(owner_id = ? AND brand_id IN (${brands.map(() => "?").join(", ")}))`;
+    return `(${prefix}owner_id = ? AND ${prefix}brand_id IN (${brands.map(() => "?").join(", ")}))`;
   });
   return { predicate: clauses.join(" OR ") || "1 = 0", values };
 }
@@ -126,11 +128,15 @@ export function samplingProtocolFamilyQuery(ownerId: string, protocolId: string)
 }
 
 export function samplingProtocolPinsQuery(scopes: readonly ProtocolScope[]) {
-  const { predicate, values } = scopeFilter(scopes);
+  const { predicate, values } = scopeFilter(scopes, "pin.");
   return {
-    sql: `SELECT ${pinColumns} FROM run_protocol_pin
+    sql: `SELECT pin.run_id AS "runId", pin.brand_id AS "brandId", pin.owner_id AS "ownerId",
+        pin.protocol_id AS "protocolId", pin.version, pin.created_at AS "createdAt", run.track
+      FROM run_protocol_pin AS pin
+      JOIN monitoring_run AS run ON run.id = pin.run_id
+        AND run.brand_id = pin.brand_id AND run.owner_id = pin.owner_id
       WHERE ${predicate}
-      ORDER BY created_at ASC, run_id ASC
+      ORDER BY pin.created_at ASC, pin.run_id ASC
       LIMIT ?`,
     values: [...values, samplingProtocolPinListLimit],
   };
@@ -263,7 +269,7 @@ export class SamplingProtocolDao {
 
   async pinsForBrands(scopes: readonly ProtocolScope[]) {
     const query = samplingProtocolPinsQuery(scopes);
-    return z.array(pinRow).parse(await queryWithParameters(this.db, query.sql, query.values));
+    return z.array(listedPinRow).parse(await queryWithParameters(this.db, query.sql, query.values));
   }
 
   async pinForRun(ownerId: string, runId: string) {
