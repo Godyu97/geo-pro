@@ -3398,6 +3398,7 @@
     "excludedHeading": "排除题与原因",
     "noExcluded": "没有排除题。",
     "history": "检查点记录",
+    "noCheckpoints": "尚未保存检查点。",
     "controlsHeading": "观察对照",
     "controlsHint": "在写出任何检查点之前登记对照页。标签固定为观察。这不是因果试验，前后变化仍称观察。",
     "pageKey": "页面标识",

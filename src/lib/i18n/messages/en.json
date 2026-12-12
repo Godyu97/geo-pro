@@ -3398,6 +3398,7 @@
     "excludedHeading": "Excluded questions and reasons",
     "noExcluded": "No questions were excluded.",
     "history": "Checkpoint history",
+    "noCheckpoints": "No checkpoints have been saved yet.",
     "controlsHeading": "Observation control",
     "controlsHint": "Register a control page before any checkpoint is recorded. The label stays observation. This is not a causal experiment, and before-and-after change remains an observation.",
     "pageKey": "Page identifier",

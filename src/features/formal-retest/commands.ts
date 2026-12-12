@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { statisticsTimeZone } from "../../lib/i18n/format.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { authorizeRetestWrite, type RetestResourceRef } from "./brand-access.ts";
 import { SamplingProtocolDao } from "../monitoring/protocol-dao.ts";
 import { draftContent, primaryTypes } from "../prompts/contracts.ts";
@@ -341,7 +341,7 @@ async function resolveObservation(
 }
 
 export async function listFormalObservations(db: DatabaseConnection, actorId: string, brandId: string) {
-  const access = await authorizeBrandActor(db, actorId, brandId, "read");
+  const access = await authorizeBrandViewer(db, actorId, brandId);
   if (!access) return { error: "NOT_FOUND" as const };
   const { ownerId } = access;
   const dao = new FormalObservationDao(db);

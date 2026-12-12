@@ -57,7 +57,7 @@ function toFrozenSetOption(set: Awaited<ReturnType<PromptDao["versions"]>>[numbe
 
 async function readWorkspace(actorId: string, brandParam: string | string[] | undefined) {
   try {
-    const workspace = await readRetestWorkspace(actorId, brandParam);
+    const workspace = await readRetestWorkspace(actorId, brandParam, observationsPath);
     if (workspace.kind !== "ready") return workspace;
     const db = getConnection();
     const promptDao = new PromptDao(db, workspace.brand.id);
@@ -504,7 +504,11 @@ export default async function FormalObservationsPage({
             )}
 
             <div id={`history-${observation.id}`} className="min-w-0 scroll-mt-28 space-y-3">
-              {observation.checkpoints.length === 0 ? null : (
+              {observation.checkpoints.length === 0 ? (
+                observation.status !== "stopped" ? (
+                  <p className="text-sm text-muted-foreground">{t("noCheckpoints")}</p>
+                ) : null
+              ) : (
                 <>
                   <h3 className="text-base font-semibold">{t("history")}</h3>
                   {observation.checkpoints.map((checkpoint) => {

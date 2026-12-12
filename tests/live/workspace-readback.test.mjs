@@ -94,6 +94,7 @@ test("persistent development workspace", async (t) => {
   assert.equal(health.status, "ok");
   const query = { brandId: brand.id };
   const ownerCookie = await signIn(t, base, accounts?.owner, "owner");
+  const adminCookie = await signIn(t, base, accounts?.admin, "platform administrator");
 
   await t.test("owner session and saved brand", async () => {
     const session = await readJson(await request(base, "/api/auth/get-session", { cookie: ownerCookie }), 200, "session lookup");
@@ -121,10 +122,9 @@ test("persistent development workspace", async (t) => {
   await t.test("platform administrator can list cross-group sampling plans with read-only access", async (check) => {
     assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
       "The persisted administrator and the selected brand must be in different groups.");
-    const cookie = await signIn(check, base, accounts.admin, "platform administrator");
     const path = "/api/monitoring/plans";
     const owner = await readJson(await request(base, path, { cookie: ownerCookie, query }), 200, "owner sampling plans");
-    const admin = await readJson(await request(base, path, { cookie, query }), 200, "administrator sampling plans");
+    const admin = await readJson(await request(base, path, { cookie: adminCookie, query }), 200, "administrator sampling plans");
     assert.ok(Array.isArray(owner.plans) && owner.plans.every((plan) => plan.brandId === brand.id),
       "The plan list must belong to the requested brand.");
     assert.ok(isDeepStrictEqual(admin.plans, owner.plans), "Administrator and owner should see the same stored plans.");
@@ -137,7 +137,7 @@ test("persistent development workspace", async (t) => {
     }
     // No plan phase supports a transition to draft, even when the actor can write.
     const denied = await readJson(await request(base, path, {
-      cookie, method: "POST", body: { action: "transition", planId: plan.id, phase: "draft" },
+      cookie: adminCookie, method: "POST", body: { action: "transition", planId: plan.id, phase: "draft" },
     }), 404, "administrator plan transition");
     assert.equal(denied.error?.code, "NOT_FOUND");
   });
@@ -146,7 +146,6 @@ test("persistent development workspace", async (t) => {
     ["optimization tasks", "/api/optimization/tasks", "tasks"],
     ["content briefs", "/api/content", "briefs"],
     ["retest snapshots", "/api/reports", "snapshots"],
-    ["formal observations", "/api/reports/observations", "observations"],
   ]) {
     await t.test(name, async (check) => {
       const result = await readJson(await request(base, path, { cookie: ownerCookie, query }), 200, name);
@@ -154,6 +153,27 @@ test("persistent development workspace", async (t) => {
       check.diagnostic(`Records returned by the selected scope: ${result[collection].length}`);
     });
   }
+
+  await t.test("platform administrator can read cross-group observation plans and saved checkpoints", async (check) => {
+    assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
+      "The persisted administrator and the selected brand must be in different groups.");
+    const path = "/api/reports/observations";
+    const owner = await readJson(await request(base, path, { cookie: ownerCookie, query }), 200, "owner observations");
+    const admin = await readJson(await request(base, path, { cookie: adminCookie, query }), 200, "administrator observations");
+    assert.ok(Array.isArray(owner.observations) && owner.observations.length > 0
+      && owner.observations.every((item) => item.brandId === brand.id),
+    "The selected brand must have a saved observation plan.");
+    assert.ok(isDeepStrictEqual(admin.observations, owner.observations),
+      "Administrator and owner should see the same observation plans, frozen scope, and saved checkpoints.");
+    check.diagnostic(`Saved observation plans returned: ${admin.observations.length}`);
+
+    // A future business date cannot be saved even by an authorized writer.
+    const checkpointPath = `${path}/${admin.observations[0].id}/checkpoints`;
+    const denied = await readJson(await request(base, checkpointPath, {
+      cookie: adminCookie, method: "POST", body: { checkpoint: "d7", today: "9999-12-31", requestedMode: "formal" },
+    }), 404, "administrator checkpoint write");
+    assert.equal(denied.error?.code, "NOT_FOUND");
+  });
 
   await t.test("content briefs and versions support filtered readback", async (check) => {
     const unfiltered = await readJson(await request(base, "/api/content", { cookie: ownerCookie, query }), 200, "unfiltered content");
@@ -187,5 +207,8 @@ test("persistent development workspace", async (t) => {
     const plans = await readJson(await request(base, "/api/monitoring/plans", { cookie, query }), 404, "outsider plan request");
     assert.equal(plans.error?.code, "NOT_FOUND");
     assert.ok(!("plans" in plans), "Outsider responses must not include plan rows.");
+    const observations = await readJson(await request(base, "/api/reports/observations", { cookie, query }), 404, "outsider observation request");
+    assert.equal(observations.error?.code, "NOT_FOUND");
+    assert.ok(!("observations" in observations), "Outsider responses must not include observation rows.");
   });
 });

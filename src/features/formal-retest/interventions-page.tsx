@@ -28,7 +28,7 @@ function isKnownError(value: string | undefined): value is (typeof knownErrors)[
 async function readWorkspace(actorId: string, brandParam: string | string[] | undefined) {
   try {
     const connection = getConnection();
-    const workspace = await readRetestWorkspace(actorId, brandParam);
+    const workspace = await readRetestWorkspace(actorId, brandParam, interventionsPath);
     if (workspace.kind !== "ready") return workspace;
     const listed = await listInterventionBatches(connection, actorId, workspace.brand.id);
     if ("error" in listed) return { kind: "notFound" } as const;
