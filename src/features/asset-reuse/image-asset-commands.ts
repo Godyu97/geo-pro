@@ -2,8 +2,10 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
+import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { authorizeAssetRead, withLockedAssetWrite } from "./brand-access.ts";
+import { brandOwnedBy } from "./dao.ts";
 import type {
   ImageAssetContentVersionList,
   ImageAssetDetail,
@@ -91,15 +93,23 @@ function groupLinks(links: readonly DaoLink[]) {
   return grouped;
 }
 
+async function authorizeImageAssetViewer(db: QueryConnection, actorId: string, brandId: string, now: string) {
+  const scope = await authorizeBrandViewer(db, actorId, brandId, now);
+  if (!scope) return null;
+  const brand = await brandOwnedBy(db, scope.ownerId, brandId);
+  if (!brand || brand.status !== "active" || brand.frozenAt !== null) return null;
+  return scope;
+}
+
 export async function listImageAssets(db: QueryConnection, actorId: string, brandId: string): Promise<ImageAssetList> {
-  const scope = await authorizeAssetRead(db, actorId, brandId, clock());
+  const scope = await authorizeImageAssetViewer(db, actorId, brandId, clock());
   if (!scope) return { error: "NOT_FOUND" };
   const assets = await listOwnedImageAssets(db, scope.ownerId, brandId);
   const links = await listImageAssetLinks(db, assets.map((asset) => asset.id));
   const grouped = groupLinks(links);
   return {
     assets: assets.map((asset) => detail(asset, grouped.get(asset.id) ?? [])),
-    canManage: brandDutyAllows(scope.role, "write"),
+    canManage: scope.role !== null && brandDutyAllows(scope.role, "write"),
   };
 }
 
@@ -121,7 +131,7 @@ export async function readImageAsset(
   input: ReadImageAssetInput,
   now = clock(),
 ): Promise<ImageAssetRead> {
-  const scope = await authorizeAssetRead(db, actorId, input.brandId, now);
+  const scope = await authorizeImageAssetViewer(db, actorId, input.brandId, now);
   if (!scope) return { error: "NOT_FOUND" };
   const asset = await loadOwnedImageAsset(db, scope.ownerId, input.brandId, input.id);
   if (!asset) return { error: "NOT_FOUND" };

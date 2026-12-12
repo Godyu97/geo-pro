@@ -103,6 +103,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       const member = randomUUID();
       const readOnly = randomUUID();
       const outsider = randomUUID();
+      const admin = randomUUID();
       const brandId = randomUUID();
       const otherBrandId = randomUUID();
       const groupId = randomUUID();
@@ -112,6 +113,8 @@ for (const kind of ["sqlite", "postgresql"]) {
       await addUser(db, member, "Member");
       await addUser(db, readOnly, "ReadOnly");
       await addUser(db, outsider, "Outsider");
+      await addUser(db, admin, "Platform admin");
+      await queryWithParameters(db, "INSERT INTO platform_account_role (user_id, role, updated_at) VALUES (?, 'admin', ?)", [admin, now]);
       await addBrandWithGroup(db, owner, brandId, groupId);
       await addBrandWithGroup(db, outsider, otherBrandId, otherGroupId);
       await addMember(db, groupId, brandId, member, "member");
@@ -197,6 +200,18 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.deepEqual(await registerImageAssetUse(db, readOnly, { brandId, id: ownerAsset.asset.id, contentVersionId: versionId }, now), { error: "FORBIDDEN" });
       assert.deepEqual(await revokeImageAsset(db, readOnly, { brandId, id: ownerAsset.asset.id }, now), { error: "FORBIDDEN" });
       assert.deepEqual(await expireImageAsset(db, readOnly, { brandId, id: ownerAsset.asset.id }, now), { error: "FORBIDDEN" });
+
+      // Cross-group admin access is limited to reading the requested brand's asset ledger.
+      const assetInput = { brandId, id: memberAsset.asset.id };
+      const notFound = { error: "NOT_FOUND" };
+      assert.deepEqual(await listImageAssets(db, admin, brandId), roAssetList);
+      assert.deepEqual(await readImageAsset(db, admin, assetInput, now), roRead);
+      assert.deepEqual(await readImageAsset(db, admin, { ...assetInput, brandId: otherBrandId }, now), notFound);
+      assert.deepEqual(await listImageAssetContentVersions(db, admin, brandId, now), notFound);
+      assert.deepEqual(await registerImageAsset(db, admin, { brandId, fileName: "admin.png" }, now), notFound);
+      assert.deepEqual(await registerImageAssetUse(db, admin, { ...assetInput, contentVersionId: versionId }, now), notFound);
+      assert.deepEqual(await revokeImageAsset(db, admin, assetInput, now), notFound);
+      assert.deepEqual(await expireImageAsset(db, admin, assetInput, now), notFound);
 
       // Outsider receives NOT_FOUND with zero leakage
       const outAssetList = await listImageAssets(db, outsider, brandId);
@@ -324,6 +339,13 @@ for (const kind of ["sqlite", "postgresql"]) {
         }, now),
         { error: "NOT_FOUND" },
       );
+
+      await queryWithParameters(db, "UPDATE brand SET status = 'archived' WHERE id = ?", [brandId]);
+      assert.deepEqual(await listImageAssets(db, admin, brandId), notFound);
+      await queryWithParameters(db, "UPDATE brand SET status = 'active', frozen_at = ?, restore_until = ? WHERE id = ?", [
+        now, "2026-12-07T10:00:00.000Z", brandId,
+      ]);
+      assert.deepEqual(await readImageAsset(db, admin, assetInput, now), notFound);
     } finally {
       await fixture.cleanup();
     }
