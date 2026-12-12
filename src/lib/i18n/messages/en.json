@@ -1180,6 +1180,7 @@
     "networkTriggerUnknown": "Network use unknown",
     "citationLink": "Citation {position}: {url}",
     "noAttempts": "No attempts yet.",
+    "attemptSummary": "Cost and evidence status",
     "rawLabel": "Original text",
     "REAL_CHANNEL_CLOSED": "The live sampling channel is not connected, so no result was created.",
     "PAUSED_FOR_BUDGET": "The quota covers only the units already started. The others are paused.",

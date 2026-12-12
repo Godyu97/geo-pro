@@ -10,7 +10,6 @@ import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { BrandDao } from "../brands/dao";
 import { IngestEvidenceButton } from "../evidence/ingest-button";
-import { canReadOriginalAnswer } from "../evidence/commands";
 import { EvidenceDao } from "../evidence/dao";
 import { brandIntakeOrigin } from "@/features/brands/intake";
 import { ApplyMockEvidenceButton, ExecuteMockRunButton } from "@/features/functional-mock/run-buttons";
@@ -80,7 +79,6 @@ export default async function MonitoringRunPage({ params, searchParams }: {
   const mockRun = brandIntakeOrigin(await headers())?.mode === "mock";
   const official = result.track === "model_api" && !mockRun;
   const canWrite = result.role !== null && result.role !== "read_only";
-  const canOpenEvidence = canReadOriginalAnswer(result.role, result.isPlatformAdmin);
   let brand = null;
   const evidenceBySlot = new Map<string, string>();
   try {
@@ -262,7 +260,7 @@ export default async function MonitoringRunPage({ params, searchParams }: {
                 <th scope="col" className="w-[13%] wrap-anywhere py-2 pr-3 font-medium">{t("channels")}</th>
                 <th scope="col" className="w-[11%] wrap-anywhere py-2 pr-3 font-medium">{t("repeats")}</th>
                 <th scope="col" className="w-1/5 wrap-anywhere py-2 pr-3 font-medium">{t("reservation")}</th>
-                <th scope="col" className="py-2 font-medium">{t("rawLabel")}</th>
+                <th scope="col" className="py-2 font-medium">{t(result.canReadOriginal ? "rawLabel" : "attemptSummary")}</th>
               </tr>
             </thead>
             <tbody>
@@ -309,13 +307,13 @@ export default async function MonitoringRunPage({ params, searchParams }: {
                             {receipt?.citations.map((citation) => (
                               <p key={`${attempt.id}-${citation.position}`} className="break-all">{t("citationLink", { position: formatNumber(locale, citation.position), url: citation.url })}</p>
                             ))}
-                            {attempt.rawText && <p className="whitespace-pre-wrap">{t("rawLabel")}: {attempt.rawText}</p>}
+                            {result.canReadOriginal && attempt.rawText && <p className="whitespace-pre-wrap">{t("rawLabel")}: {attempt.rawText}</p>}
                           </div>
                         );
                       })}
                       {slot.status === "succeeded" && (
                         evidenceBySlot.get(slot.id)
-                          ? canOpenEvidence
+                          ? result.canReadOriginal
                             ? <Link className="text-sm underline underline-offset-4" href={`/dashboard/monitoring/evidence/${evidenceBySlot.get(slot.id)}`} prefetch={false}>{te("openEvidence")}</Link>
                             : <Badge variant="secondary">{t("evidenceIngested")}</Badge>
                           : canWrite && brand && (

@@ -1180,6 +1180,7 @@
     "networkTriggerUnknown": "联网是否触发未知",
     "citationLink": "引用 {position}：{url}",
     "noAttempts": "还没有尝试。",
+    "attemptSummary": "费用与入证状态",
     "rawLabel": "原文",
     "REAL_CHANNEL_CLOSED": "真实采样通道尚未接通，没有创建结果。",
     "PAUSED_FOR_BUDGET": "额度只够已开始的单元，其余单元已暂停。",

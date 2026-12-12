@@ -14,6 +14,7 @@ import { SamplingPlanDao } from "../sampling-plans/dao";
 import { SamplingDueDao } from "../sampling-plans/due-dao";
 import { windowIdSchema } from "../sampling-plans/contracts";
 import { readOfficialPlanWindow } from "../sampling-plans/official-registration";
+import { readRunForViewer } from "./commands";
 import { MonitoringDao } from "./dao";
 import type { PlanRegistrationError, PreviewRequest } from "./contracts";
 import { authorizeBrandViewer, workspaceBrandViewer } from "../team-access/brand-scope";
@@ -284,20 +285,14 @@ export async function readBrandMonitoringReadiness(ownerId: string, brand: {
   }
 }
 
-export async function readOwnedRun(ownerId: string, runId: string) {
+export async function readOwnedRun(actorId: string, runId: string) {
   try {
     const connection = getConnection();
-    const dao = new MonitoringDao(connection);
-    const identity = await dao.runIdentity(runId);
-    if (!identity) return null;
-    const adopted = await authorizeBrandViewer(connection, ownerId, identity.brandId);
-    if (!adopted || adopted.ownerId !== identity.ownerId) return null;
-    ownerId = adopted.ownerId;
-    const run = await dao.runForOwner(ownerId, runId);
-    if (!run) return null;
-    const [slots, attempts, prompt, protocol, planLinks] = await Promise.all([
-      dao.slots([run.id]),
-      dao.attempts([run.id]),
+    const view = await readRunForViewer(connection, actorId, runId);
+    if (!view) return null;
+    const { run } = view;
+    const { ownerId, slots } = run;
+    const [prompt, protocol, planLinks] = await Promise.all([
       new PromptDao(connection, run.brandId).version(run.promptSetId),
       new SamplingProtocolDao(connection).pinForRun(ownerId, run.id),
       new SamplingDueDao(connection).dueRunsForMonitoringRun(ownerId, run.brandId, run.id),
@@ -313,12 +308,11 @@ export async function readOwnedRun(ownerId: string, runId: string) {
       : new Map<string, string>();
     return {
       ...run,
-      role: adopted.role,
-      isPlatformAdmin: adopted.isPlatformAdmin,
+      role: view.role,
+      canReadOriginal: view.canReadOriginal,
       entityVersion: prompt?.entityVersion ?? null,
       protocol,
       planWindow: planLink && !secondLink ? { planId: planLink.planId, windowId: planLink.windowId } : null,
-      attempts,
       slots: slots.map((slot) => ({
         ...slot,
         questionText: text.get(slot.questionId) ?? slot.questionId,

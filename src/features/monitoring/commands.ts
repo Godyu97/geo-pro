@@ -5,7 +5,8 @@ import type { DatabaseConnection, QueryConnection } from "../../lib/db/connectio
 import { CapabilityDao } from "../capabilities/dao.ts";
 import { formalRunEligibility } from "../capabilities/rules.ts";
 import { PromptDao } from "../prompts/dao.ts";
-import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { canReadOriginalAnswer } from "../evidence/commands.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { QuotaDao } from "../quotas/dao.ts";
 import { grantState } from "../quotas/ledger.ts";
@@ -334,17 +335,28 @@ export async function acceptMonitoringRun(
   }
 }
 
-export async function readMonitoringRun(connection: DatabaseConnection, ownerId: string, runId: string) {
+export async function readRunForViewer(connection: DatabaseConnection, actorId: string, runId: string) {
+  const dao = new MonitoringDao(connection);
+  const identity = await dao.runIdentity(runId);
+  if (!identity) return null;
+  const scope = await authorizeBrandViewer(connection, actorId, identity.brandId);
+  if (!scope || scope.ownerId !== identity.ownerId) return null;
+  const run = await dao.runForOwner(scope.ownerId, runId);
+  if (!run || run.brandId !== scope.brandId) return null;
+
+  const canReadOriginal = canReadOriginalAnswer(scope.role, scope.isPlatformAdmin);
+  const result = await withSlots(dao, run);
+  if (!canReadOriginal) {
+    // Covers every attempt, including retries and reanalysis of the original answer.
+    result.attempts = result.attempts.map((attempt) => ({ ...attempt, rawText: null, receipt: null }));
+  }
+  return { run: result, role: scope.role, canReadOriginal };
+}
+
+export async function readMonitoringRun(connection: DatabaseConnection, actorId: string, runId: string) {
   try {
-    const dao = new MonitoringDao(connection);
-    const identity = await dao.runIdentity(runId);
-    if (!identity) return denied("NOT_FOUND");
-    const adopted = await authorizeBrandActor(connection, ownerId, identity.brandId, "read");
-    if (!adopted || adopted.ownerId !== identity.ownerId) return denied("NOT_FOUND");
-    ownerId = adopted.ownerId;
-    const run = await dao.runForOwner(ownerId, runId);
-    if (!run) return denied("NOT_FOUND");
-    return withSlots(dao, run);
+    const view = await readRunForViewer(connection, actorId, runId);
+    return view?.run ?? denied("NOT_FOUND");
   } catch {
     return denied("SERVICE_UNAVAILABLE");
   }

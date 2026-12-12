@@ -339,8 +339,55 @@ test("persistent development workspace", async (t) => {
     check.diagnostic(`Filtered briefs=${filtered.briefs.length}, published primary_page versions=${filtered.versions.length}`);
   });
 
-  await t.test("persisted read-only grant can read but cannot export", async (check) => {
-    const cookie = await signIn(check, base, accounts?.readonly, "read-only");
+  const readOnlyCookie = await signIn(t, base, accounts?.readonly, "read-only");
+  const outsiderCookie = await signIn(t, base, accounts?.outsider, "outsider");
+
+  await t.test("monitoring run pages and reads enforce original answer access", async (check) => {
+    const ledger = await request(base, "/dashboard/monitoring/runs", {
+      cookie: readOnlyCookie, query: { ...query, track: "model_api", status: "succeeded" },
+    });
+    assert.equal(ledger.status, 200);
+    const links = (await ledger.text()).matchAll(/href="\/dashboard\/monitoring\/runs\/([a-f0-9-]{36})\?/gi);
+    for (const [, id] of links) {
+      const path = `/api/monitoring/runs/${id}`;
+      const page = `/dashboard/monitoring/runs/${id}`;
+      const { run } = await readJson(await request(base, path, { cookie: ownerCookie }), 200, "owner run");
+      const originals = run.attempts.filter((a) => a.transport === "official_api" && a.kind === "sampling"
+        && a.disposition === "adopted" && a.rawText && a.costState === "known");
+      if (run.slots.length !== 3 || originals.length !== 3) continue;
+      const ownerPage = await request(base, page, { cookie: ownerCookie, query });
+      assert.equal(ownerPage.status, 200);
+      const html = await ownerPage.text();
+      const evidenceLink = 'href="/dashboard/monitoring/evidence/';
+      if (html.split(evidenceLink).length !== 4) continue;
+
+      const admin = await readJson(await request(base, path, { cookie: adminCookie }), 200, "administrator run");
+      assert.ok(isDeepStrictEqual(admin.run, run), "Administrator must retain the same originals.");
+      const summary = await readJson(await request(base, path, { cookie: readOnlyCookie }), 200, "read-only run");
+      assert.ok(isDeepStrictEqual(summary.run, {
+        ...run, attempts: run.attempts.map((attempt) => ({ ...attempt, rawText: null, receipt: null })),
+      }), "All attempts must retain slot and cost data without answer text or receipts.");
+
+      const readOnlyPage = await request(base, page, { cookie: readOnlyCookie, query });
+      assert.equal(readOnlyPage.status, 200);
+      const restricted = await readOnlyPage.text();
+      assert.ok(run.slots.every((slot) => restricted.includes(`id="slot-${slot.id}"`)));
+      assert.ok(!restricted.includes(evidenceLink));
+      for (const { rawText } of originals) {
+        const escaped = rawText.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;").replaceAll("'", "&#x27;");
+        assert.ok(html.includes(escaped) && !restricted.includes(escaped), "Only authorized pages may render originals.");
+      }
+      const denied = await readJson(await request(base, path, { cookie: outsiderCookie }), 404, "outsider run");
+      assert.ok(denied.error?.code === "NOT_FOUND" && !("run" in denied));
+      check.diagnostic("Verified three ingested official results and their cost summaries.");
+      return;
+    }
+    assert.fail("Expected a completed three-slot official run with known costs and saved evidence.");
+  });
+
+  await t.test("persisted read-only grant can read but cannot export", async () => {
+    const cookie = readOnlyCookie;
     const grant = await readJson(await request(base, "/api/settings/team/grants", { cookie, query }), 200, "read-only grant");
     assert.ok(grant.visible && grant.brandId === brand.id, "The existing read-only grant must see the selected brand.");
     const content = await readJson(await request(base, "/api/content", { cookie, query }), 200, "read-only content");
@@ -351,8 +398,8 @@ test("persistent development workspace", async (t) => {
     assert.ok(exported.allowed === false && exported.rows?.length === 0, "Export refusal must contain no data rows.");
   });
 
-  await t.test("persisted outsider cannot read the selected brand", async (check) => {
-    const cookie = await signIn(check, base, accounts?.outsider, "outsider");
+  await t.test("persisted outsider cannot read the selected brand", async () => {
+    const cookie = outsiderCookie;
     const result = await readJson(await request(base, "/api/content", { cookie, query }), 404, "outsider content request");
     assert.equal(result.error?.code, "NOT_FOUND");
     assert.ok(!("briefs" in result), "Outsider responses must not include brief rows.");
