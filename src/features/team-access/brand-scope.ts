@@ -204,11 +204,11 @@ export async function workspaceBrandViewer(
 }
 
 const brandScopedWorkspacePaths = new Set([
-  "/dashboard/commercial/entitlements",
   "/dashboard/settings/approval-policy",
 ]);
 const brandViewerWorkspacePaths = new Set([
   "/dashboard/commercial/deliveries",
+  "/dashboard/commercial/entitlements",
   "/dashboard/commercial/orders",
   "/dashboard/monitoring/alerts",
   "/dashboard/monitoring/answers",

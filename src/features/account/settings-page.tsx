@@ -158,7 +158,7 @@ export default async function AccountSettingsPage({
           </section>
           <section id="service-entitlements" aria-labelledby="service-entitlements-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="service-entitlements-heading" className="font-medium">{t("entitlements")}</h2>
-            <Link href={withBrandQuery("/dashboard/commercial/entitlements", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openEntitlements")}</Link>
+            <Link href={withBrandQuery("/dashboard/commercial/entitlements", viewerBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openEntitlements")}</Link>
           </section>
           <section id="whitelabel-shares" aria-labelledby="whitelabel-shares-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="whitelabel-shares-heading" className="font-medium">{t("whitelabelShares")}</h2>

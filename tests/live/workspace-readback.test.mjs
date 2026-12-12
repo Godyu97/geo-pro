@@ -204,6 +204,30 @@ test("persistent development workspace", async (t) => {
     check.diagnostic(`Saved quote orders returned: ${admin.orders.length}`);
   });
 
+  await t.test("administrator can view a selected brand's entitlement versions and usage without write access", async (check) => {
+    const path = "/dashboard/commercial/entitlements";
+    const api = "/api/commercial/entitlements";
+    const settings = await request(base, "/dashboard/settings", { cookie: adminCookie, query });
+    assert.equal(settings.status, 200);
+    assert.ok((await settings.text()).includes(`href="${path}?brandId=${brand.id}"`), "Entitlements link must keep the brand.");
+    const page = await request(base, path, { cookie: adminCookie, query });
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.ok(html.includes(`href="/dashboard/settings?brandId=${brand.id}"`));
+    assert.ok(!/id="service-entitlement-(?:brand|usage-|revise-)/.test(html), "Cross-group viewing must hide all write controls.");
+
+    const owner = await readJson(await request(base, api, { cookie: ownerCookie, query }), 200, "owner entitlements");
+    const admin = await readJson(await request(base, api, { cookie: adminCookie, query }), 200, "administrator entitlements");
+    assert.ok(isDeepStrictEqual(admin.entitlements, owner.entitlements), "Versions and their usage must match the owner's.");
+    assert.ok(admin.entitlements.some((row) => row.version === 1 && row.usages.length > 0), "Expected historical usage on v1.");
+    for (const row of admin.entitlements) {
+      assert.ok(row.brandId === brand.id && html.includes(`id="service-entitlement-${row.id}"`), "Expected the selected brand's version.");
+    }
+    const unscoped = await readJson(await request(base, api, { cookie: adminCookie }), 200, "unscoped entitlements");
+    assert.ok(unscoped.entitlements.every((row) => row.brandId !== brand.id), "Cross-group entitlements require a selected brand.");
+    check.diagnostic(`Saved entitlement versions returned: ${admin.entitlements.length}`);
+  });
+
   await t.test("platform administrator can list cross-group sampling plans with read-only access", async (check) => {
     assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
       "The persisted administrator and the selected brand must be in different groups.");
@@ -346,6 +370,11 @@ test("persistent development workspace", async (t) => {
     assert.ok(!("orders" in orders), "Outsider responses must not include orders.");
     const orderPage = await request(base, "/dashboard/commercial/orders", { cookie, query });
     assert.equal(orderPage.status, 404, "outsider order page");
+    const entitlements = await readJson(await request(base, "/api/commercial/entitlements", { cookie, query }), 404, "outsider entitlements");
+    assert.equal(entitlements.error?.code, "NOT_FOUND");
+    assert.ok(!("entitlements" in entitlements), "Outsider responses must not include entitlement versions.");
+    const entitlementPage = await request(base, "/dashboard/commercial/entitlements", { cookie, query });
+    assert.equal(entitlementPage.status, 404, "outsider entitlements page");
     const observations = await readJson(await request(base, "/api/reports/observations", { cookie, query }), 404, "outsider observation request");
     assert.equal(observations.error?.code, "NOT_FOUND");
     assert.ok(!("observations" in observations), "Outsider responses must not include observation rows.");
