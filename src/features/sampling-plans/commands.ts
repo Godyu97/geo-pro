@@ -6,7 +6,7 @@ import { BrandDao } from "../brands/dao.ts";
 import { CapabilityDao } from "../capabilities/dao.ts";
 import { formalRunEligibility } from "../capabilities/rules.ts";
 import { PromptDao } from "../prompts/dao.ts";
-import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import type {
   ArriveSamplingPlanInput,
   CreateSamplingPlan,
@@ -200,7 +200,7 @@ export async function authorizeSamplingPlanWrite(
 }
 
 export async function listSamplingPlans(db: DatabaseConnection, actorId: string, brandId: string) {
-  const access = await authorizeBrandActor(db, actorId, brandId, "read");
+  const access = await authorizeBrandViewer(db, actorId, brandId);
   if (!access) return { error: "NOT_FOUND" as const };
   const ownerId = access.ownerId;
   const dao = new SamplingPlanDao(db);

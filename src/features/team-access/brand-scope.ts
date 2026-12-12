@@ -207,7 +207,6 @@ const brandScopedWorkspacePaths = new Set([
   "/dashboard/commercial/deliveries",
   "/dashboard/commercial/orders",
   "/dashboard/commercial/entitlements",
-  "/dashboard/monitoring/plans",
   "/dashboard/settings/approval-policy",
   "/dashboard/reports/shares",
 ]);
@@ -215,6 +214,7 @@ const brandViewerWorkspacePaths = new Set([
   "/dashboard/monitoring/alerts",
   "/dashboard/monitoring/answers",
   "/dashboard/monitoring/competitors",
+  "/dashboard/monitoring/plans",
 ]);
 
 export async function scopedWorkspaceBrandUnavailable(
@@ -226,9 +226,7 @@ export async function scopedWorkspaceBrandUnavailable(
   if (!requestPath) return false;
   const url = new URL(requestPath, "http://localhost");
   const requiresExplicitBrand = url.pathname === "/dashboard/monitoring/runs";
-  const samplingWindow = url.pathname === "/dashboard/monitoring/plans"
-    && url.searchParams.has("planId") && url.searchParams.has("windowId");
-  const viewerPath = requiresExplicitBrand || samplingWindow || brandViewerWorkspacePaths.has(url.pathname);
+  const viewerPath = requiresExplicitBrand || brandViewerWorkspacePaths.has(url.pathname);
   if (!viewerPath && !brandScopedWorkspacePaths.has(url.pathname)) return false;
   const brandIds = url.searchParams.getAll("brandId");
   if (requiresExplicitBrand && !brandIdSchema.safeParse(brandIds[0]).success) return true;

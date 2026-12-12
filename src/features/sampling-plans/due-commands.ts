@@ -7,7 +7,7 @@ import { BrandDao } from "../brands/dao.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import { recordQualityAlert } from "../quality-alerts/commands.ts";
 import { QualityAlertDao, type QualityAlertRecord } from "../quality-alerts/dao.ts";
-import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
+import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { authorizeSamplingPlanWrite } from "./commands.ts";
 import type { SamplingPlanError, DriveDueWindowInput } from "./contracts.ts";
 import { driveDueWindowSchema, windowIdSchema } from "./contracts.ts";
@@ -371,13 +371,13 @@ export async function listSamplingDueWindows(db: DatabaseConnection, actorId: st
   if (identities.length === 0) return { runs: [], readings: [] };
   const brandIds = [...new Set(identities.map((item) => item.brandId))];
   const scopes = await Promise.all(
-    brandIds.map(async (brandId) => [brandId, await authorizeBrandActor(db, actorId, brandId, "read")] as const),
+    brandIds.map(async (brandId) => [brandId, await authorizeBrandViewer(db, actorId, brandId)] as const),
   );
   const scopeByBrand = new Map(scopes);
   const plansByOwner = new Map<string, string[]>();
   for (const identity of identities) {
     const scope = scopeByBrand.get(identity.brandId);
-    if (!scope) continue;
+    if (!scope || scope.ownerId !== identity.ownerId) continue;
     const list = plansByOwner.get(scope.ownerId) ?? [];
     list.push(identity.id);
     plansByOwner.set(scope.ownerId, list);
@@ -652,9 +652,9 @@ export async function driveDueSamplingWindow(
   }
 }
 
-/** Runs the authorized member can register onto a due official slot without calling the provider again. */
+/** Completed runs available for attaching to a due official slot. Attaching requires write authorization. */
 export async function listAttachableOfficialRuns(db: DatabaseConnection, actorId: string, brandId: string) {
-  const access = await authorizeBrandActor(db, actorId, brandId, "read");
+  const access = await authorizeBrandViewer(db, actorId, brandId);
   if (!access) return [];
   return new SamplingDueDao(db).attachableOfficialRuns(access.ownerId, brandId);
 }

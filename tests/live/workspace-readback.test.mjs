@@ -3,6 +3,8 @@ import { lookup } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import nextEnv from "@next/env";
 
 async function loadDevelopmentHandoff() {
@@ -65,10 +67,16 @@ async function readJson(response, status, label) {
 
 async function signIn(t, base, account, role) {
   assert.ok(account?.id && account.email && account.password, `Missing persistent ${role} account.`);
-  const response = await request(base, "/api/auth/sign-in/email", {
+  const credentials = {
     method: "POST",
     body: { email: account.email, password: account.password },
-  });
+  };
+  let response = await request(base, "/api/auth/sign-in/email", credentials);
+  const retryAfter = Number(response.headers.get("x-retry-after"));
+  if (response.status === 429 && retryAfter > 0 && retryAfter <= 20) {
+    await delay(retryAfter * 1_000);
+    response = await request(base, "/api/auth/sign-in/email", credentials);
+  }
   const signedIn = await readJson(response, 200, `${role} sign-in`);
   const cookie = response.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
   assert.ok(cookie, `${role} sign-in must return a session cookie.`);
@@ -108,6 +116,30 @@ test("persistent development workspace", async (t) => {
     assert.ok(result.scope?.brandId === brand.id, "The response must retain the selected evidence scope.");
     assert.ok(Array.isArray(result.answers), "Expected the persisted answer list.");
     t.diagnostic(`Saved answers returned: ${result.answers.length}`);
+  });
+
+  await t.test("platform administrator can list cross-group sampling plans with read-only access", async (check) => {
+    assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
+      "The persisted administrator and the selected brand must be in different groups.");
+    const cookie = await signIn(check, base, accounts.admin, "platform administrator");
+    const path = "/api/monitoring/plans";
+    const owner = await readJson(await request(base, path, { cookie: ownerCookie, query }), 200, "owner sampling plans");
+    const admin = await readJson(await request(base, path, { cookie, query }), 200, "administrator sampling plans");
+    assert.ok(Array.isArray(owner.plans) && owner.plans.every((plan) => plan.brandId === brand.id),
+      "The plan list must belong to the requested brand.");
+    assert.ok(isDeepStrictEqual(admin.plans, owner.plans), "Administrator and owner should see the same stored plans.");
+    check.diagnostic(`Saved sampling plans returned: ${admin.plans.length}`);
+
+    const plan = admin.plans[0];
+    if (!plan) {
+      check.diagnostic("The selected brand has no plans for checking write authorization.");
+      return;
+    }
+    // No plan phase supports a transition to draft, even when the actor can write.
+    const denied = await readJson(await request(base, path, {
+      cookie, method: "POST", body: { action: "transition", planId: plan.id, phase: "draft" },
+    }), 404, "administrator plan transition");
+    assert.equal(denied.error?.code, "NOT_FOUND");
   });
 
   for (const [name, path, collection] of [
@@ -152,5 +184,8 @@ test("persistent development workspace", async (t) => {
     const result = await readJson(await request(base, "/api/content", { cookie, query }), 404, "outsider content request");
     assert.equal(result.error?.code, "NOT_FOUND");
     assert.ok(!("briefs" in result), "Outsider responses must not include brief rows.");
+    const plans = await readJson(await request(base, "/api/monitoring/plans", { cookie, query }), 404, "outsider plan request");
+    assert.equal(plans.error?.code, "NOT_FOUND");
+    assert.ok(!("plans" in plans), "Outsider responses must not include plan rows.");
   });
 });

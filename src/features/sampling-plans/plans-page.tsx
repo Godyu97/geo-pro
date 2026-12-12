@@ -14,7 +14,7 @@ import { monitoringTracks } from "../monitoring/contracts";
 import { SamplingProtocolDao } from "../monitoring/protocol-dao";
 import { runLedgerHref } from "../monitoring/run-ledger";
 import { PromptDao } from "../prompts/dao";
-import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope";
+import { authorizeBrandActor, workspaceBrandViewer } from "../team-access/brand-scope";
 import { windowIdSchema } from "./contracts";
 import {
   arriveSamplingPlanAction,
@@ -99,9 +99,11 @@ export default async function SamplingPlansPage({
     const { detail } = focused;
     const { reading } = detail;
     if (requestedBrandId && detail.brandId !== requestedBrandId) notFound();
-    const detailBrandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(detail.brandId)}` : "";
+    const detailBrandQuery = requestedBrandId || detail.isPlatformAdmin
+      ? `?brandId=${encodeURIComponent(detail.brandId)}`
+      : "";
     const now = new Date().toISOString();
-    const canStartWindow = detail.plan.phase === "active"
+    const canStartWindow = !detail.isPlatformAdmin && detail.plan.phase === "active"
       && detail.slots.some((slot) => !slot.manual && slot.status === "scheduled" && slot.at <= now)
       && Boolean(await authorizeBrandActor(connection, session.user.id, detail.brandId, "write"));
     const [alertsT, capabilities] = await Promise.all([
@@ -146,17 +148,17 @@ export default async function SamplingPlansPage({
                 <Link href={runLedgerHref(detail.brandId)} prefetch={false}>{monitoring("ledgerBack")}</Link>
               </Button>
             ) : (
-              <>
-                <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
-                  <Link href={`/dashboard/monitoring/alerts${detailBrandQuery}`} prefetch={false}>{t("backAlerts")}</Link>
-                </Button>
-                <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
-                  <Link href={`/dashboard/monitoring/plans${detailBrandQuery}`} prefetch={false}>{t("allPlans")}</Link>
-                </Button>
-                <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
-                  <Link href={`/dashboard/monitoring/overview${detailBrandQuery}`} prefetch={false}>{t("backOverview")}</Link>
-                </Button>
-              </>
+              <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
+                <Link href={`/dashboard/monitoring/alerts${detailBrandQuery}`} prefetch={false}>{t("backAlerts")}</Link>
+              </Button>
+            )}
+            <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
+              <Link href={`/dashboard/monitoring/plans${detailBrandQuery}`} prefetch={false}>{t("allPlans")}</Link>
+            </Button>
+            {!detail.isPlatformAdmin && (
+              <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
+                <Link href={`/dashboard/monitoring/overview${detailBrandQuery}`} prefetch={false}>{t("backOverview")}</Link>
+              </Button>
             )}
           </div>
         </header>
@@ -332,7 +334,7 @@ export default async function SamplingPlansPage({
     );
   }
 
-  const scope = await workspaceBrand(connection, session.user.id, requestedBrandId, "read");
+  const scope = await workspaceBrandViewer(connection, session.user.id, requestedBrandId);
   if (requestedBrandId && !scope) notFound();
 
   if (!scope) {
@@ -347,7 +349,7 @@ export default async function SamplingPlansPage({
 
   const [brand, writeScope, listed, attachable, capabilities, rawPromptVersions, frozenProtocol] = await Promise.all([
     new BrandDao(connection).version(scope.ownerId, scope.brandId),
-    authorizeBrandActor(connection, session.user.id, scope.brandId, "write"),
+    scope.isPlatformAdmin ? null : authorizeBrandActor(connection, session.user.id, scope.brandId, "write"),
     listSamplingPlans(connection, session.user.id, scope.brandId),
     listAttachableOfficialRuns(connection, session.user.id, scope.brandId),
     readUserCapabilities(),
