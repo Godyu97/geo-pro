@@ -3,7 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
-import { authorizeAssetRead, authorizeAssetWrite, withLockedAssetWrite } from "./brand-access.ts";
+import { authorizeAssetViewer, authorizeAssetWrite, withLockedAssetWrite } from "./brand-access.ts";
 import { cloneTemplate, templateAllowsInvention } from "./rules.ts";
 import type {
   CloneContentTemplateInput,
@@ -52,7 +52,7 @@ function visible(row: LoadedContentTemplate, ownerId: string, brandId: string) {
 }
 
 export async function listContentTemplates(db: QueryConnection, actorId: string, brandId: string): Promise<TemplateList> {
-  const scope = await authorizeAssetRead(db, actorId, brandId, clock());
+  const scope = await authorizeAssetViewer(db, actorId, brandId, clock());
   if (!scope) return { error: "NOT_FOUND" };
   const [systemRows, ownRows] = await Promise.all([
     listSystemTemplates(db),
@@ -60,7 +60,7 @@ export async function listContentTemplates(db: QueryConnection, actorId: string,
   ]);
   return {
     templates: [...systemRows, ...ownRows].map(toView),
-    canManage: brandDutyAllows(scope.role, "write"),
+    canManage: scope.role !== null && brandDutyAllows(scope.role, "write"),
   };
 }
 

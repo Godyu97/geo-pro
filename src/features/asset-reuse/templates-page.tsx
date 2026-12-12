@@ -45,9 +45,8 @@ async function loadTemplates(userId: string, requestedBrandId: string | string[]
   let brandId = requested.data;
   try {
     const connection = getConnection();
-    const scope = await workspaceBrand(connection, userId, requested.data, "read");
-    if (!scope) return { state: requested.data ? "notFound" : "noBrand" } as const;
-    brandId = scope.brandId;
+    brandId ??= (await workspaceBrand(connection, userId, undefined, "read"))?.brandId;
+    if (!brandId) return { state: "noBrand" } as const;
     const listed = await listContentTemplates(connection, userId, brandId);
     if ("error" in listed) return { state: "notFound" } as const;
     return { state: "ready", brandId, canManage: listed.canManage, templates: listed.templates } as const;

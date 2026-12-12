@@ -2,8 +2,16 @@ import "server-only";
 
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import { brandOwnedBy } from "./dao.ts";
+
+export async function authorizeAssetViewer(db: QueryConnection, actorId: string, brandId: string, now: string) {
+  const scope = await authorizeBrandViewer(db, actorId, brandId, now);
+  if (!scope) return null;
+  const brand = await brandOwnedBy(db, scope.ownerId, brandId);
+  if (!brand || brand.status !== "active" || brand.frozenAt !== null) return null;
+  return scope;
+}
 
 export async function authorizeAssetRead(
   db: QueryConnection,

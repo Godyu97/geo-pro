@@ -309,6 +309,22 @@ for (const kind of ["sqlite", "postgresql"]) {
         { error: "FORBIDDEN" },
       );
 
+      assert.deepEqual(await listContentTemplates(db, admin, brandId), roTemplates);
+      assert.deepEqual(await listContentTemplates(db, admin, otherBrandId), {
+        templates: roTemplates.templates.filter((template) => template.system),
+        canManage: false,
+      });
+      const templateInput = { brandId, id: cloned.template.id };
+      const gates = { fact: true, publicLicense: true, review: true };
+      assert.deepEqual(await cloneContentTemplate(db, admin, { ...templateInput, gates }, now), notFound);
+      assert.deepEqual(await exportContentTemplate(db, admin, templateInput, now), notFound);
+      assert.deepEqual(await updateContentTemplate(db, admin, {
+        ...templateInput,
+        name: "管理员改名",
+        status: "retired",
+        gates,
+      }, now), notFound);
+
       // Outsider receives NOT_FOUND on templates
       assert.deepEqual(await listContentTemplates(db, outsider, brandId), { error: "NOT_FOUND" });
       assert.deepEqual(
@@ -342,10 +358,12 @@ for (const kind of ["sqlite", "postgresql"]) {
 
       await queryWithParameters(db, "UPDATE brand SET status = 'archived' WHERE id = ?", [brandId]);
       assert.deepEqual(await listImageAssets(db, admin, brandId), notFound);
+      assert.deepEqual(await listContentTemplates(db, admin, brandId), notFound);
       await queryWithParameters(db, "UPDATE brand SET status = 'active', frozen_at = ?, restore_until = ? WHERE id = ?", [
         now, "2026-12-07T10:00:00.000Z", brandId,
       ]);
       assert.deepEqual(await readImageAsset(db, admin, assetInput, now), notFound);
+      assert.deepEqual(await listContentTemplates(db, admin, brandId), notFound);
     } finally {
       await fixture.cleanup();
     }
