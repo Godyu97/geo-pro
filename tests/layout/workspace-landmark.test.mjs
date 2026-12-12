@@ -717,13 +717,14 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(readiness, /\/dashboard\/settings\?brandId=\$\{encodeURIComponent\(brand\.id\)\}#monitoring-capabilities/);
   assert.match(readiness, /\/dashboard\/settings\?brandId=\$\{encodeURIComponent\(brand\.id\)\}#pilot-quotas/);
 
-  assert.match(settings, /authorizeBrandActor\(getConnection\(\), user\.id, parsedBrandId\.data, "read"\)/);
+  assert.match(settings, /authorizeBrandViewer\(getConnection\(\), user\.id, parsedBrandId\.data\)/);
+  assert.match(settings, /if \(scope && !scope\.isPlatformAdmin\) scopedBrandId = scope\.brandId/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/approval-policy", scopedBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/data-connections", scopedBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/sync-authorizations", scopedBrandId\)/);
   assert.match(settings, /notificationSettingsHref\(scopedBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/orders", scopedBrandId\)/);
-  assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/deliveries", scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/deliveries", deliveryBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/entitlements", scopedBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/reports\/shares", scopedBrandId\)/);
   assert.match(settings, /href="\/dashboard\/settings\/connections"/);

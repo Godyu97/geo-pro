@@ -11,7 +11,7 @@ import { DataExportPanel } from "@/features/data-exports/settings-panel";
 import { MonitoringCapabilityPanel } from "@/features/capabilities/settings-panel";
 import { notificationSettingsHref } from "@/features/notification-endpoints/contracts";
 import { PilotQuotaPanel } from "@/features/quotas/settings-panel";
-import { authorizeBrandActor } from "@/features/team-access/brand-scope";
+import { authorizeBrandViewer } from "@/features/team-access/brand-scope";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
@@ -47,10 +47,12 @@ export default async function AccountSettingsPage({
     ? brandIdSchema.safeParse(rawBrandId.trim())
     : null;
   let scopedBrandId: string | undefined;
+  let deliveryBrandId: string | undefined;
   if (parsedBrandId?.success) {
     try {
-      const scope = await authorizeBrandActor(getConnection(), user.id, parsedBrandId.data, "read");
-      if (scope) scopedBrandId = scope.brandId;
+      const scope = await authorizeBrandViewer(getConnection(), user.id, parsedBrandId.data);
+      deliveryBrandId = scope?.brandId;
+      if (scope && !scope.isPlatformAdmin) scopedBrandId = scope.brandId;
     } catch {
       scopedBrandId = undefined;
     }
@@ -152,7 +154,7 @@ export default async function AccountSettingsPage({
           </section>
           <section id="brand-deliveries" aria-labelledby="brand-deliveries-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="brand-deliveries-heading" className="font-medium">{t("deliveries")}</h2>
-            <Link href={withBrandQuery("/dashboard/commercial/deliveries", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openDeliveries")}</Link>
+            <Link href={withBrandQuery("/dashboard/commercial/deliveries", deliveryBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openDeliveries")}</Link>
           </section>
           <section id="service-entitlements" aria-labelledby="service-entitlements-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="service-entitlements-heading" className="font-medium">{t("entitlements")}</h2>

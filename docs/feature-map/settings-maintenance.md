@@ -2,7 +2,7 @@
 
 | 产品叫法 | 路径 | 核心功能与关键弹窗/抽屉 | 对应业务模块/Service |
 | --- | --- | --- | --- |
-| 个人账号与导出 | `/dashboard/settings` · `src/app/(dashboard)/dashboard/settings/page.tsx` | 个人资料、注销规则与本人数据导出；`src/features/account/profile-form.tsx` | `src/features/account/`（`settings-page.tsx`）· `src/features/data-exports/` · `src/app/api/data-exports/` |
+| 个人账号与导出 | `/dashboard/settings` · `src/app/(dashboard)/dashboard/settings/page.tsx` | 个人资料、注销规则与本人数据导出；从同品牌详情进入时，交付签收链接保留获准查看的品牌，含管理员跨组查看；`src/features/account/profile-form.tsx` | `src/features/account/`（`settings-page.tsx`）· `src/features/data-exports/` · `src/app/api/data-exports/` |
 | 团队与品牌授权 | `/dashboard/settings/team` · `src/app/(dashboard)/dashboard/settings/team/page.tsx` | 成员邀请、授权升降级与离队；`src/features/team-access/team-panel.tsx` | `src/features/team-access/`（`team-page.tsx`、`commands.ts`、`api.ts`）· `src/app/api/settings/team/` · `src/app/api/team/` |
 | 双人审核策略 | `/dashboard/settings/approval-policy` · `src/app/(dashboard)/dashboard/settings/approval-policy/page.tsx` | 关键操作双人审批策略配置；`src/features/approval-policy/approval-policy-panel.tsx` | `src/features/approval-policy/`（`approval-policy-page.tsx`、`commands.ts`）· `src/app/api/settings/approval-policy/` |
 | 外部连接 | `/dashboard/settings/connections` · `src/app/(dashboard)/dashboard/settings/connections/page.tsx` | 人工 CMS 登记、草稿交接、历史对账与重试确认弹窗；`src/features/external-connections/connections-panel.tsx`（含 `Dialog`） | `src/features/external-connections/`（`connections-page.tsx`、`commands.ts`、`api.ts`）· `src/app/api/settings/connections/` |

@@ -436,6 +436,26 @@ for (const kind of ["sqlite", "postgresql"]) {
         assert.equal(await scopedWorkspaceBrandUnavailable(db, ownerA, `${route}?brandId=${frozen}`, later), true);
       }
 
+      const admin = randomUUID();
+      await addUser(db, admin);
+      await queryWithParameters(db, `INSERT INTO platform_account_role (user_id, role, updated_at) VALUES (?, 'admin', ?)`, [admin, time]);
+      const adminWorkspace = await loadDeliveryWorkspaceForBrand(db, admin, brandA, later);
+      assert.deepEqual(adminWorkspace, {
+        deliveries: scopedA.deliveries,
+        brands: [],
+        writableBrandIds: [],
+        brandNames: { [brandA]: nameA },
+        snapshots: [],
+        exportJobs: [],
+      });
+      assert.deepEqual((await loadDeliveryWorkspace(db, admin, later)).deliveries, []);
+      assert.equal(await loadDeliveryWorkspaceForBrand(db, admin, frozen, later), null);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, admin, `/dashboard/commercial/deliveries?brandId=${brandA}`, later), false);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, admin, `/dashboard/commercial/orders?brandId=${brandA}`, later), true);
+      assert.deepEqual(await registerBrandDelivery(db, admin, { brandId: brandA, title: titleA }, later), { error: "NOT_FOUND" });
+      assert.deepEqual(await acceptBrandDelivery(db, admin, pending.delivery.id, later), { error: "NOT_FOUND" });
+      assert.deepEqual(await disputeBrandDelivery(db, admin, pending.delivery.id, reasonA, later), { error: "NOT_FOUND" });
+
       // foreign / frozen brands are isolated
       const foreignBrand = await registerBrandDelivery(db, ownerA, { brandId: brandB, title: secretTitle }, time);
       assert.equal(foreignBrand.error, "NOT_FOUND");
