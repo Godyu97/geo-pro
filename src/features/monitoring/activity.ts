@@ -6,7 +6,7 @@ import { queryWithParameters, type DatabaseConnection, type QueryValue } from ".
 import { brandIdSchema } from "../brands/contracts.ts";
 import { minorAmountSchema, quotaCurrencySchema, quotaKindSchema } from "../quotas/contracts.ts";
 import { QuotaDao } from "../quotas/dao.ts";
-import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope.ts";
+import { workspaceBrandViewer } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { slotStatuses } from "./contracts.ts";
 
@@ -52,14 +52,22 @@ export const usageFilterSchema = z.strictObject({
 
 export type UsageFilter = z.infer<typeof usageFilterSchema>;
 
-export async function readOwnerUsage(connection: DatabaseConnection, ownerId: string, filter: UsageFilter) {
+export async function readOwnerUsage(connection: DatabaseConnection, actorId: string, filter: UsageFilter) {
   try {
-    const actorId = ownerId;
     const parsed = usageFilterSchema.parse(filter);
     const now = new Date().toISOString();
+    const scope = await workspaceBrandViewer(connection, actorId, parsed.brandId, now);
+    if (!scope) {
+      if (parsed.brandId) return { notFound: true as const };
+      return {
+        items: [], attempts: [], summaries: [], grants: [], next: null,
+        customerPayableMinor: 0 as const, brandId: null, role: null, brands: [],
+      };
+    }
+
     const accessDao = new TeamAccessDao(connection);
-    const accessible = await accessDao.accessibleBrands(actorId, now);
-    const labels = accessible.length ? await accessDao.brandLabels(accessible.map((row) => row.brandId)) : [];
+    const accessible = scope.isPlatformAdmin ? [scope] : await accessDao.accessibleBrands(actorId, now);
+    const labels = await accessDao.brandLabels(accessible.map((row) => row.brandId));
     const nameByBrand = new Map(labels.map((row) => [row.brandId, row.name]));
     const brands = accessible.map((row) => ({
       id: row.brandId,
@@ -67,41 +75,10 @@ export async function readOwnerUsage(connection: DatabaseConnection, ownerId: st
       role: row.role,
     }));
 
-    let brandIds: string[];
-    let grants: Awaited<ReturnType<QuotaDao["brandSummary"]>>;
-    let activeBrandId: string | null = null;
-    let role: "owner" | "member" | "read_only" | null = null;
-    const quotas = new QuotaDao(connection);
-
-    if (parsed.brandId) {
-      const scope = await authorizeBrandActor(connection, actorId, parsed.brandId, "read", now);
-      if (!scope) return { notFound: true as const };
-      brandIds = [scope.brandId];
-      grants = await quotas.brandSummary(scope.brandId);
-      activeBrandId = scope.brandId;
-      role = scope.role;
-    } else {
-      const scope = await workspaceBrand(connection, actorId, undefined, "read", now);
-      if (scope) {
-        brandIds = [scope.brandId];
-        grants = await quotas.brandSummary(scope.brandId);
-        activeBrandId = scope.brandId;
-        role = scope.role;
-      } else {
-        const owned = await queryWithParameters(connection, "SELECT id FROM brand WHERE owner_id = ? AND frozen_at IS NULL", [actorId]);
-        brandIds = owned.map((row) => brandIdSchema.parse(row.id));
-        grants = [];
-      }
-    }
-
-    if (!brandIds.length) {
-      return {
-        items: [], attempts: [], summaries: [], grants, next: null,
-        customerPayableMinor: 0 as const, brandId: activeBrandId, role, brands,
-      };
-    }
-    const values: QueryValue[] = [...brandIds];
-    let where = `WHERE r.brand_id IN (${brandIds.map(() => "?").join(", ")})`;
+    const { brandId, role } = scope;
+    const grants = await new QuotaDao(connection).brandSummary(brandId);
+    const values: QueryValue[] = [brandId];
+    let where = "WHERE r.brand_id = ?";
     if (parsed.kind) {
       where += " AND r.kind = ?";
       values.push(parsed.kind);
@@ -131,9 +108,9 @@ export async function readOwnerUsage(connection: DatabaseConnection, ownerId: st
     const reservationIds = items.map((item) => item.id);
     const attempts = reservationIds.length ? z.array(attemptSchema).parse(await queryWithParameters(connection, `SELECT brand_id AS "brandId",
       reservation_id AS "reservationId", id, state, upper_minor AS "upperMinor", actual_minor AS "actualMinor", started_at AS "startedAt"
-      FROM quota_attempt WHERE brand_id IN (${brandIds.map(() => "?").join(", ")})
+      FROM quota_attempt WHERE brand_id = ?
         AND reservation_id IN (${reservationIds.map(() => "?").join(", ")})
-      ORDER BY started_at, id`, [...brandIds, ...reservationIds])) : [];
+      ORDER BY started_at, id`, [brandId, ...reservationIds])) : [];
     const summaries = z.array(summarySchema).parse(await queryWithParameters(connection, `SELECT g.currency,
       COALESCE(SUM(CASE WHEN r.state = 'reserved' THEN r.upper_minor ELSE 0 END), 0) AS "reservedMinor",
       COALESCE(SUM(CASE WHEN a.state = 'known' THEN a.actual_minor ELSE 0 END), 0) AS "actualMinor",
@@ -142,11 +119,11 @@ export async function readOwnerUsage(connection: DatabaseConnection, ownerId: st
       FROM quota_reservation r
       JOIN quota_grant g ON g.brand_id = r.brand_id AND g.kind = r.kind AND g.version = r.grant_version
       LEFT JOIN quota_attempt a ON a.brand_id = r.brand_id AND a.kind = r.kind AND a.reservation_id = r.id
-      WHERE r.brand_id IN (${brandIds.map(() => "?").join(", ")})
-      GROUP BY g.currency ORDER BY g.currency`, brandIds));
+      WHERE r.brand_id = ?
+      GROUP BY g.currency ORDER BY g.currency`, [brandId]));
     return {
       items, attempts, summaries, grants, customerPayableMinor: 0 as const,
-      brandId: activeBrandId, role, brands,
+      brandId, role, brands,
       next: last ? { beforeCreatedAt: last.createdAt, beforeId: last.id } : null,
     };
   } catch (error) {

@@ -7,7 +7,7 @@ import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/locale";
 import { getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts";
-import { workspaceBrand } from "../team-access/brand-scope";
+import { workspaceBrandViewer } from "../team-access/brand-scope";
 import { TeamAccessDao } from "../team-access/dao";
 import { quotaKinds } from "./contracts";
 import { emptyLedger, QuotaDao } from "./dao";
@@ -26,7 +26,7 @@ async function readQuotas(actorId: string, requested: string | string[] | undefi
 
   try {
     const db = getConnection();
-    const scope = await workspaceBrand(db, actorId, brandId.data, "read");
+    const scope = await workspaceBrandViewer(db, actorId, brandId.data);
     if (!scope) {
       return brandId.data ? { unavailable: true as const } : { items: [], brand: null };
     }

@@ -32,7 +32,7 @@ async function loadDevelopmentHandoff() {
   const brand = handoff.brands?.primary;
   assert.ok(typeof brand?.id === "string" && brand.id && typeof brand.name === "string",
     "The handoff must identify a persistent primary brand.");
-  return { base, brand, accounts: handoff.accounts };
+  return { base, brand, accounts: handoff.accounts, channel: handoff.sharedResources?.verifiedChannel };
 }
 
 async function request(base, path, { cookie, method = "GET", body, query } = {}) {
@@ -89,7 +89,7 @@ async function signIn(t, base, account, role) {
 }
 
 test("persistent development workspace", async (t) => {
-  const { base, brand, accounts } = await loadDevelopmentHandoff();
+  const { base, brand, accounts, channel } = await loadDevelopmentHandoff();
   const health = await readJson(await request(base, "/api/health"), 200, "application health");
   assert.equal(health.status, "ok");
   const query = { brandId: brand.id };
@@ -142,6 +142,44 @@ test("persistent development workspace", async (t) => {
     const unscoped = await readJson(await request(base, path, { cookie: adminCookie }), 200, "unscoped administrator protocols");
     assert.ok(unscoped.brands.every((entry) => entry.id !== brand.id), "Cross-group reading requires an explicit brand.");
     check.diagnostic(`Frozen protocols returned: ${admin.protocols.length}; associated runs: ${admin.pins.length}`);
+  });
+
+  await t.test("administrator can follow a brand quota link and read the same settled sampling costs", async (check) => {
+    const path = "/dashboard/settings/usage";
+    const settings = await request(base, "/dashboard/settings", { cookie: adminCookie, query });
+    assert.equal(settings.status, 200);
+    assert.ok((await settings.text()).includes(`href="${path}?brandId=${brand.id}"`), "Quota link must keep the selected brand.");
+
+    async function settledRows(cookie) {
+      const response = await request(base, path, { cookie, query: { ...query, kind: "sampling", state: "settled" } });
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      const body = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "";
+      return Array.from(body.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g), ([, row]) =>
+        Array.from(row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g), ([, cell]) => cell.replace(/<[^>]+>/g, "").trim()));
+    }
+
+    const ownerRows = await settledRows(ownerCookie);
+    const slots = ownerRows.filter(([, , , actual, slot]) => /[A-Z]{3}/.test(actual) && /^[a-f0-9-]{36}$/i.test(slot))
+      .map((row) => row[4]);
+    assert.ok(slots.length > 0,
+      "Expected a settled sampling slot with a known cost in its original currency.");
+    assert.ok(isDeepStrictEqual(await settledRows(adminCookie), ownerRows), "Settled sampling rows must match the owner's.");
+    const unscoped = await request(base, path, { cookie: adminCookie });
+    assert.equal(unscoped.status, 200);
+    const html = await unscoped.text();
+    assert.ok(slots.every((slot) => !html.includes(slot)), "Cross-group usage requires an explicit brand.");
+    check.diagnostic(`Settled sampling rows returned: ${ownerRows.length}`);
+
+    // Preview checks monitoring write access without reserving quota or contacting a supplier.
+    assert.ok(channel?.id && channel.kind && brand.promptSet?.id, "Expected the registered channel and prompt set.");
+    const denied = await readJson(await request(base, "/api/monitoring/runs", {
+      cookie: adminCookie, method: "POST", body: {
+        action: "preview", brandId: brand.id, promptSetId: brand.promptSet.id, track: channel.kind,
+        repeats: 1, requestedNetworkMode: "off", channelIds: [channel.id], ceiling: null,
+      },
+    }), 404, "cross-group monitoring preview");
+    assert.equal(denied.error?.code, "NOT_FOUND");
   });
 
   await t.test("platform administrator can list cross-group sampling plans with read-only access", async (check) => {
@@ -278,6 +316,9 @@ test("persistent development workspace", async (t) => {
     const protocols = await readJson(await request(base, "/api/monitoring/protocols", { cookie, query }), 404, "outsider protocol request");
     assert.equal(protocols.error?.code, "NOT_FOUND");
     assert.ok(!("protocols" in protocols), "Outsider responses must not include protocol rows.");
+    const usage = await request(base, "/dashboard/settings/usage", { cookie, query });
+    assert.equal(usage.status, 404, "outsider quota ledger");
+    assert.ok(!(await usage.text()).includes('id="usage-ledger"'), "Outsider page must not render a ledger.");
     const observations = await readJson(await request(base, "/api/reports/observations", { cookie, query }), 404, "outsider observation request");
     assert.equal(observations.error?.code, "NOT_FOUND");
     assert.ok(!("observations" in observations), "Outsider responses must not include observation rows.");

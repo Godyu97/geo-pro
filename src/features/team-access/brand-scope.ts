@@ -216,6 +216,7 @@ const brandViewerWorkspacePaths = new Set([
   "/dashboard/monitoring/plans",
   "/dashboard/monitoring/protocols",
   "/dashboard/reports/shares",
+  "/dashboard/settings/usage",
 ]);
 
 export async function scopedWorkspaceBrandUnavailable(
@@ -235,7 +236,8 @@ export async function scopedWorkspaceBrandUnavailable(
   if (brandIds.length > 1) return true;
   const raw = brandIds[0]?.trim() ?? "";
   if (!raw) return url.pathname === "/dashboard/settings/approval-policy"
-    || url.pathname === "/dashboard/monitoring/protocols";
+    || url.pathname === "/dashboard/monitoring/protocols"
+    || url.pathname === "/dashboard/settings/usage";
   if (!brandIdSchema.safeParse(raw).success) return true;
   try {
     const scope = viewerPath

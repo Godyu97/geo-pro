@@ -12,6 +12,7 @@ import { brandIdSchema } from "../brands/contracts";
 import { quotaKinds } from "../quotas/contracts";
 import { emptyLedger } from "../quotas/dao";
 import { grantState } from "../quotas/ledger";
+import { brandDutyAllows } from "../team-access/rules";
 import { readOwnerUsage, usageFilterSchema } from "./activity";
 import { formatMinorUnits } from "./format";
 
@@ -64,10 +65,11 @@ export default async function MonitoringUsagePage({
   const kind = one("kind");
   const state = one("state");
   const currency = one("currency");
-  const brandId = one("brandId")?.trim() || undefined;
+  const requested = brandIdSchema.optional().safeParse(typeof raw.brandId === "string" ? raw.brandId.trim() : raw.brandId);
+  if (!requested.success) notFound();
+  const brandId = requested.data;
   const beforeCreatedAt = one("beforeCreatedAt");
   const beforeId = one("beforeId");
-  if (brandId !== undefined && !brandIdSchema.safeParse(brandId).success) notFound();
   const parsed = usageFilterSchema.safeParse({
     ...(brandId ? { brandId } : {}),
     ...(kind ? { kind } : {}), ...(state ? { state } : {}), ...(currency ? { currency } : {}),
@@ -85,7 +87,7 @@ export default async function MonitoringUsagePage({
         beforeCreatedAt: parsed.data.beforeCreatedAt,
         beforeId: parsed.data.beforeId,
       })
-      : usagePath;
+      : query({ brandId });
     return (
       <div className="min-w-0 space-y-6">
         <header className="min-w-0 space-y-3">
@@ -110,7 +112,7 @@ export default async function MonitoringUsagePage({
   const current = { brandId: filter.brandId, kind: filter.kind, state: filter.state, currency: filter.currency };
   const clearHref = query({ brandId: filter.brandId });
   const hasFilters = Boolean(filter.kind || filter.state || filter.currency);
-  const canWrite = result.role !== "read_only";
+  const canWrite = result.role !== null && brandDutyAllows(result.role, "write");
   const activeBrand = result.brands.find((item) => item.id === result.brandId) ?? null;
   const adjustHref = result.brandId
     ? `/dashboard/monitoring/new?brandId=${encodeURIComponent(result.brandId)}`
