@@ -4,7 +4,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
-import { getTranslator } from "@/lib/i18n/server";
+import { formatNumber } from "@/lib/i18n/format";
+import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -254,6 +255,10 @@ export default async function ContentVersionPage({
   const backHref = safeContentReturnTo(rawReturnTo, version.brandId)
     ?? `/dashboard/content?brandId=${encodeURIComponent(version.brandId)}`;
   const links = [
+    ...(detail.briefRevision ? [{
+      href: `/dashboard/content/briefs/${version.briefId}?fromVersion=${version.id}`,
+      label: t("sourceBrief", { revision: formatNumber(await getLocale(), detail.briefRevision) }),
+    }] : []),
     { href: backHref, label: t("backToList") },
     { href: `/dashboard/content/versions/${version.id}/variants`, label: t("openChannelVariants") },
     { href: `/dashboard/brands/${version.brandId}/facts`, label: t("brandFactsLink") },

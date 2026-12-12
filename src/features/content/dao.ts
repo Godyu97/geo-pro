@@ -896,6 +896,18 @@ export class ContentDao {
     return row ? briefVersionRow.parse(row) : null;
   }
 
+  async getPinnedBriefVersion(ownerId: string, brandId: string, briefId: string, versionId: string) {
+    const [row] = await this.query(
+      `SELECT ${prefixColumns(briefVersionColumns, "bv")}
+       FROM content_version v
+       JOIN content_brief b ON b.id = v.brief_id AND b.brand_id = v.brand_id AND b.owner_id = v.owner_id
+       JOIN content_brief_version bv ON bv.id = v.brief_version_id AND bv.brief_id = b.id AND bv.brand_id = b.brand_id
+       WHERE v.owner_id = ? AND v.brand_id = ? AND v.brief_id = ? AND v.id = ?`,
+      [ownerId, brandId, briefId, versionId],
+    );
+    return row ? briefVersionRow.parse(row) : null;
+  }
+
   async markBriefVersionConfirmed(id: string, confirmedAt: string) {
     await this.query(
       `UPDATE content_brief_version SET confirmed_at = ? WHERE id = ?`,

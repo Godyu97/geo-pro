@@ -342,6 +342,38 @@ test("persistent development workspace", async (t) => {
   const readOnlyCookie = await signIn(t, base, accounts?.readonly, "read-only");
   const outsiderCookie = await signIn(t, base, accounts?.outsider, "outsider");
 
+  await t.test("a draft in review opens its pinned brief revision and source task", async (check) => {
+    const cookie = ownerCookie;
+    const list = await readJson(await request(base, "/api/content", { cookie, query }), 200, "content list");
+    const linked = list.briefs.filter(({ brief }) => brief.optimizationTaskId);
+    const draft = list.versions.find((item) => item.status === "in_review"
+      && linked.some(({ brief }) => brief.id === item.briefId));
+    assert.ok(draft, "Expected a saved draft in review with a task-linked brief.");
+    const draftPath = `/dashboard/content/versions/${draft.id}`;
+    const briefPath = `/content/briefs/${draft.briefId}?fromVersion=${draft.id}`;
+    const page = await request(base, draftPath, { cookie });
+    assert.ok((await page.text()).includes(`href="/dashboard${briefPath}"`));
+    const source = await readJson(await request(base, `/api${briefPath}`, { cookie }), 200, "source brief");
+    assert.ok(source.readOnly && source.brief.brandId === brand.id && source.brief.id === draft.briefId
+      && source.version.id === draft.briefVersionId && source.version.briefId === draft.briefId
+      && source.version.brandId === brand.id && source.sourceTask?.id === source.brief.optimizationTaskId);
+    const taskId = source.sourceTask.id;
+    const detail = await request(base, `/dashboard${briefPath}`, { cookie });
+    const html = await detail.text();
+    assert.ok(html.includes(`href="/dashboard/optimization/${taskId}"`) && !html.includes('id="brief-audience"'));
+    const task = await request(base, `/dashboard/optimization/${taskId}`, { cookie });
+    assert.ok((await task.text()).includes(`href="/dashboard/content/briefs/${draft.briefId}?brandId=${brand.id}"`));
+    const viewer = await readJson(await request(base, `/api${briefPath}`, { cookie: readOnlyCookie }), 200, "read-only source");
+    assert.ok(viewer.readOnly && viewer.version.id === draft.briefVersionId && viewer.sourceTask.id === taskId);
+    assert.equal((await request(base, `/api${briefPath}`, { cookie: outsiderCookie })).status, 404);
+    const other = list.briefs.find(({ brief }) => brief.id !== draft.briefId);
+    assert.ok(other, "Expected another saved brief for the mismatch check.");
+    const mismatch = `/api/content/briefs/${other.brief.id}?fromVersion=${draft.id}`;
+    assert.equal((await request(base, mismatch, { cookie })).status, 404);
+    assert.equal((await request(base, `/api${briefPath}&fromVersion=${draft.id}`, { cookie })).status, 404);
+    check.diagnostic(`Pinned brief revision: ${source.version.revision}, source task and reverse link verified.`);
+  });
+
   await t.test("content history reopens saved batch units within the selected brand", async (check) => {
     const cookie = await signIn(check, base, accounts?.member, "member");
     const list = await request(base, "/dashboard/content", { cookie, query });

@@ -17,6 +17,7 @@ import {
 } from "../approval-policy/enforce.ts";
 import { ApprovalPolicyDao } from "../approval-policy/dao.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandReadScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import type { BrandAccessAction } from "../team-access/rules.ts";
@@ -1332,7 +1333,8 @@ export async function readContentVersion(
       : null;
   const attachedContentIds = parseIds(version.imageAssetIdsJson);
   const loadEditableImages = !restricted && !scope?.isPlatformAdmin && brand.status === "active";
-  const [approvals, packageRows, assets, publications, publicationPredecessors, imageUses, brandAssets, brandImageAssets] = await Promise.all([
+  const [sourceBrief, approvals, packageRows, assets, publications, publicationPredecessors, imageUses, brandAssets, brandImageAssets] = await Promise.all([
+    scope ? dao.getPinnedBriefVersion(ownerId, version.brandId, version.briefId, version.id) : null,
     dao.listApprovals(ownerId, version.id),
     restricted ? [] : dao.listPackagesForVersion(ownerId, version.id),
     restricted ? [] : dao.getAssetsByIds(ownerId, version.brandId, attachedContentIds),
@@ -1375,6 +1377,7 @@ export async function readContentVersion(
   ]);
   return {
     version: restricted ? { ...version, imageAssetIdsJson: "[]", mediaReviewLinksJson: "[]" } : version,
+    briefRevision: sourceBrief?.revision ?? null,
     approvals,
     actors,
     packages: packageRows.map(summarizePackage),
@@ -1464,7 +1467,10 @@ export async function readBriefDetail(
   db: DatabaseConnection,
   ownerId: string,
   briefId: string,
+  fromVersion?: string | string[],
 ) {
+  const source = brandIdSchema.optional().safeParse(fromVersion);
+  if (!source.success) return denied("NOT_FOUND");
   const dao = new ContentDao(db);
   const identity = await dao.briefIdentity(briefId);
   if (!identity) return denied("NOT_FOUND");
@@ -1473,13 +1479,21 @@ export async function readBriefDetail(
   ownerId = scope.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, identity.brandId);
   if (!brand) return denied("NOT_FOUND");
-  const brief = await dao.getBriefByIdForOwner(ownerId, briefId);
+  const brief = await dao.getBrief(ownerId, identity.brandId, briefId);
   if (!brief) return denied("NOT_FOUND");
-  const version = await dao.latestBriefVersion(brief.id);
+  const version = source.data
+    ? await dao.getPinnedBriefVersion(ownerId, brief.brandId, brief.id, source.data)
+    : await dao.latestBriefVersion(brief.id);
+  if ((source.data && !version) || (version && version.brandId !== brief.brandId)) return denied("NOT_FOUND");
+  const sourceTask = brief.optimizationTaskId
+    ? await new OptimizationDao(db).getTask(ownerId, brief.brandId, brief.optimizationTaskId)
+    : null;
   const fields = version ? parseFields(version) : null;
-  const readOnlyReason = resolveReadOnlyReason(scope.role, brand.status);
+  const readOnlyReason = source.data ? "source" as const : resolveReadOnlyReason(scope.role, brand.status);
   return {
     brief,
+    fromVersion: source.data,
+    sourceTask: sourceTask ? { id: sourceTask.id, title: sourceTask.title } : null,
     version,
     gaps: fields ? contentBriefGaps(fields) : [],
     fields,

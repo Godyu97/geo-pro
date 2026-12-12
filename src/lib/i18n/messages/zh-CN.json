@@ -1813,6 +1813,10 @@
   "content": {
     "title": "内容计划与草稿",
     "briefDetail": "Brief 详情",
+    "sourceBrief": "查看来源 Brief 第 {revision} 版",
+    "pinnedBrief": "生成这篇稿件时使用的是 Brief 第 {revision} 版，此处仅供核对。",
+    "latestBrief": "查看最新版 Brief",
+    "sourceTask": "来源优化任务「{title}」",
     "linkedVersions": "已保存稿件",
     "linkedVersionsEmpty": "暂无可显示的已保存稿件。",
     "linkedVersionsUnavailable": "无法读取已保存稿件，请重新载入。",

@@ -1813,6 +1813,10 @@
   "content": {
     "title": "Content plans and drafts",
     "briefDetail": "Brief detail",
+    "sourceBrief": "View source brief (revision {revision})",
+    "pinnedBrief": "This draft was generated from brief revision {revision}. This view is read-only.",
+    "latestBrief": "View latest brief",
+    "sourceTask": "Source optimization task “{title}”",
     "briefTaskGaps": "Fill the missing items first. Nothing is generated before you confirm.",
     "briefTaskReady": "The evidence gaps are filled. Confirm the brief before a draft is generated from the recorded facts.",
     "briefTaskConfirmed": "This brief is confirmed. You can generate a draft that still needs review from facts that remain approved.",

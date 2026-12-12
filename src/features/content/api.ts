@@ -109,7 +109,8 @@ export async function contentBriefResponse(request: Request, briefId: string) {
   if (!allowsOptionalApiOrigin(request)) return errorResponse("FORBIDDEN");
   const session = await requireSession().catch(() => null);
   if (!session) return errorResponse("SESSION_REQUIRED");
-  const result = await readBriefDetail(getConnection(), session.user.id, briefId);
+  const sources = new URL(request.url).searchParams.getAll("fromVersion");
+  const result = await readBriefDetail(getConnection(), session.user.id, briefId, sources.length > 1 ? sources : sources[0]);
   if ("error" in result) return errorResponse(result.error);
   return Response.json(result, { headers });
 }
