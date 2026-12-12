@@ -200,6 +200,29 @@ test("persistent development workspace", async (t) => {
     assert.equal(denied.error?.code, "NOT_FOUND");
   });
 
+  await t.test("platform administrator can read a saved cross-group intervention batch", async (check) => {
+    assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
+      "The persisted administrator and the selected brand must be in different groups.");
+    const path = "/dashboard/reports/interventions";
+    const ownerPage = await request(base, path, { cookie: ownerCookie, query });
+    assert.equal(ownerPage.status, 200, "owner intervention batches page");
+    const batchId = /aria-labelledby="intervention-batch-([a-zA-Z0-9-]+)"/.exec(await ownerPage.text())?.[1];
+    assert.ok(batchId, "The selected brand must have a saved intervention batch.");
+
+    const adminPage = await request(base, path, { cookie: adminCookie, query });
+    assert.equal(adminPage.status, 200, "administrator intervention batches page");
+    assert.ok((await adminPage.text()).includes(`aria-labelledby="intervention-batch-${batchId}"`),
+      "The administrator page must render the same saved batch.");
+
+    const detailPath = `/api/reports/interventions/${batchId}`;
+    const owner = await readJson(await request(base, detailPath, { cookie: ownerCookie }), 200, "owner intervention batch");
+    const admin = await readJson(await request(base, detailPath, { cookie: adminCookie }), 200, "administrator intervention batch");
+    assert.ok(owner.batch?.id === batchId && owner.batch.brandId === brand.id && Array.isArray(owner.batch.pages),
+      "The detail must return the selected brand's saved batch and page records.");
+    assert.ok(isDeepStrictEqual(admin.batch, owner.batch), "Administrator and owner should see the same batch and effective point.");
+    check.diagnostic(`Saved intervention batch: ${admin.batch.status}; pages: ${admin.batch.pages.length}`);
+  });
+
   await t.test("content briefs and versions support filtered readback", async (check) => {
     const unfiltered = await readJson(await request(base, "/api/content", { cookie: ownerCookie, query }), 200, "unfiltered content");
     assert.ok(Array.isArray(unfiltered.briefs) && Array.isArray(unfiltered.versions));

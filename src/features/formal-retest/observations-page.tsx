@@ -57,7 +57,7 @@ function toFrozenSetOption(set: Awaited<ReturnType<PromptDao["versions"]>>[numbe
 
 async function readWorkspace(actorId: string, brandParam: string | string[] | undefined) {
   try {
-    const workspace = await readRetestWorkspace(actorId, brandParam, observationsPath);
+    const workspace = await readRetestWorkspace(actorId, brandParam);
     if (workspace.kind !== "ready") return workspace;
     const db = getConnection();
     const promptDao = new PromptDao(db, workspace.brand.id);

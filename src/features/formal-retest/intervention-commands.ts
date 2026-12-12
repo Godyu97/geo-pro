@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { ContentDao } from "../content/dao.ts";
 import { normalizeUrl } from "../evidence/normalize-url.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { authorizeRetestWrite, type RetestResourceRef } from "./brand-access.ts";
 import {
   pageKeySchema,
@@ -116,7 +116,7 @@ async function syncEffectivePoint(
 
 export async function listInterventionBatches(db: DatabaseConnection, actorId: string, brandId: string): Promise<ListResult> {
   return db.transaction(async (tx) => {
-    const access = await authorizeBrandActor(tx, actorId, brandId, "read");
+    const access = await authorizeBrandViewer(tx, actorId, brandId);
     if (!access) return { error: "NOT_FOUND" as const };
     const { ownerId } = access;
     const dao = new InterventionBatchDao(tx);
@@ -154,7 +154,7 @@ export async function getInterventionBatch(db: DatabaseConnection, actorId: stri
   return db.transaction(async (tx) => {
     const dao = new InterventionBatchDao(tx);
     const brandId = await dao.batchBrandId(batchId);
-    const access = brandId && await authorizeBrandActor(tx, actorId, brandId, "read");
+    const access = brandId && await authorizeBrandViewer(tx, actorId, brandId);
     if (!access) return { error: "NOT_FOUND" as const };
     const { ownerId } = access;
     const batch = await dao.batchForOwner(ownerId, batchId, false);
