@@ -7,7 +7,6 @@ import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope.ts";
 import { loadOwnedLabels } from "../team-access/commands.ts";
-import { brandDutyAllows } from "../team-access/rules.ts";
 import { listDemoObservations } from "./demo-commands.ts";
 import type { DemoObservationView } from "./demo-contracts.ts";
 import { DemoObservationForm } from "./demo-panel";
@@ -38,35 +37,22 @@ export default async function DemoObservationsPage({
   let observations: DemoObservationView[] = [];
   let selectedBrandId = "";
   let canRegister = false;
-  let isReadOnly = false;
   try {
     const connection = getConnection();
     const defaultBrand = await workspaceBrand(connection, user.id, undefined, "read");
     currentBrandId = defaultBrand?.brandId ?? "";
-    if (!notice) {
-      const selectedScope = parsedBrand.success
-        ? await authorizeBrandActor(connection, user.id, parsedBrand.data, "read")
-        : defaultBrand;
-      if (parsedBrand.success && !selectedScope) {
-        notice = "NOT_FOUND";
-      } else if (selectedScope) {
-        selectedBrandId = selectedScope.brandId;
-        const listed = await listDemoObservations(connection, user.id, selectedBrandId);
-        if ("error" in listed) {
-          notice = listed.error === "NOT_FOUND" ? "NOT_FOUND" : "SERVICE_UNAVAILABLE";
-        } else {
-          observations = listed.observations;
-          const writeScope = brandDutyAllows(selectedScope.role, "write")
-            ? await authorizeBrandActor(connection, user.id, selectedBrandId, "write")
-            : null;
-          canRegister = writeScope !== null;
-          isReadOnly = selectedScope.role === "read_only";
-        }
+    const targetBrandId = parsedBrand.success ? parsedBrand.data : currentBrandId;
+    if (!notice && targetBrandId) {
+      const listed = await listDemoObservations(connection, user.id, targetBrandId);
+      if ("error" in listed) {
+        notice = listed.error === "NOT_FOUND" ? "NOT_FOUND" : "SERVICE_UNAVAILABLE";
+      } else {
+        selectedBrandId = targetBrandId;
+        observations = listed.observations;
+        canRegister = Boolean(await authorizeBrandActor(connection, user.id, selectedBrandId, "write"));
+        const [label] = await loadOwnedLabels(connection, [selectedBrandId]);
+        brandName = label?.name ?? selectedBrandId;
       }
-    }
-    if (!notice && selectedBrandId) {
-      const [label] = await loadOwnedLabels(connection, [selectedBrandId]);
-      brandName = label?.name ?? selectedBrandId;
     }
   } catch {
     console.error("demo-observations-page-unavailable");
@@ -128,10 +114,10 @@ export default async function DemoObservationsPage({
       {!unavailable && !hasSelection && !currentBrandId && (
         <p className="rounded-xl border border-dashed bg-card p-4 text-sm text-muted-foreground">{t("noBrands")}</p>
       )}
-      {!unavailable && hasSelection && !canRegister && isReadOnly && (
+      {hasSelection && !canRegister && (
         <p role="status" className="rounded-xl border bg-card px-4 py-3 text-sm leading-6 text-muted-foreground">{t("readOnly")}</p>
       )}
-      {canRegister && (
+      {hasSelection && canRegister && (
         <DemoObservationForm key={selectedBrandId} brandId={selectedBrandId} brandName={brandName} messages={getMessages(locale).demoObservations} />
       )}
       {hasSelection && (

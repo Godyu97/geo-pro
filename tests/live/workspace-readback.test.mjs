@@ -342,6 +342,40 @@ test("persistent development workspace", async (t) => {
   const readOnlyCookie = await signIn(t, base, accounts?.readonly, "read-only");
   const outsiderCookie = await signIn(t, base, accounts?.outsider, "outsider");
 
+  await t.test("administrators can inspect excluded observations for the selected brand only", async (check) => {
+    const overview = "/dashboard/monitoring/overview";
+    const response = await request(base, overview, { cookie: adminCookie, query });
+    assert.equal(response.status, 200);
+    const links = await response.text();
+    for (const [page, endpoint, history, field] of [
+      ["explorations", "explorations", "exploration-observations", "exploration-question"],
+      ["demo", "demo-observations", "demo-observation-history", "demo-observation-question"],
+    ]) {
+      const path = `/dashboard/monitoring/${page}`;
+      const api = `/api/monitoring/${endpoint}`;
+      assert.ok(links.includes(`href="${path}?brandId=${brand.id}"`));
+      const read = async (cookie) => readJson(await request(base, api, { cookie, query }), 200, endpoint);
+      const saved = await read(ownerCookie);
+      assert.ok(saved.observations.length > 0);
+      assert.ok(saved.observations.every((row) => row.brandId === brand.id && (page === "demo"
+        ? saved.is_demo === true && row.is_demo === true
+        : row.exclusionReason === "custom_pipeline" && row.excludedFromNatural === true)));
+      for (const cookie of [adminCookie, readOnlyCookie]) {
+        assert.ok(isDeepStrictEqual(await read(cookie), saved), "Viewers must see the owner's saved observations.");
+        const view = await request(base, path, { cookie, query });
+        assert.equal(view.status, 200);
+        const html = await view.text();
+        assert.ok(html.includes(`id="${history}"`) && !html.includes(`id="${field}"`));
+        assert.ok(html.includes(`href="${overview}?brandId=${brand.id}"`));
+      }
+      const denied = await readJson(await request(base, api, { cookie: outsiderCookie, query }), 404, endpoint);
+      assert.ok(denied.error?.code === "NOT_FOUND" && !("observations" in denied));
+      const outside = await request(base, path, { cookie: outsiderCookie, query });
+      assert.ok(!(await outside.text()).includes(`id="${history}"`));
+      check.diagnostic(`${page}: ${saved.observations.length} excluded observations`);
+    }
+  });
+
   await t.test("administrator can inspect one cross-group approval policy without managing duties", async (check) => {
     const path = "/dashboard/settings/approval-policy";
     const api = "/api/settings/approval-policy";

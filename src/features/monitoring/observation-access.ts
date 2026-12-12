@@ -2,7 +2,7 @@ import "server-only";
 
 import type { QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandReadScope } from "../team-access/brand-scope.ts";
 import type { TeamRole } from "../team-access/contracts.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
@@ -37,8 +37,8 @@ export function authorizeObservationRead(
   actorId: string,
   brandId: string,
   now: string,
-): Promise<BrandScope | null> {
-  return authorizeBrandActor(db, actorId, brandId, "read", now);
+): Promise<BrandReadScope | null> {
+  return authorizeBrandViewer(db, actorId, brandId, now);
 }
 
 /**
