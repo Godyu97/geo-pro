@@ -212,6 +212,7 @@ const brandScopedWorkspacePaths = new Set([
   "/dashboard/reports/shares",
 ]);
 const brandViewerWorkspacePaths = new Set([
+  "/dashboard/monitoring/alerts",
   "/dashboard/monitoring/answers",
   "/dashboard/monitoring/competitors",
 ]);

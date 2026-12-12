@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
-import { authorizeBrandActor, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import type { RecordQualityAlertInput } from "./contracts.ts";
 import { QualityAlertDao, type QualityAlertEventRecord, type QualityAlertRecord } from "./dao.ts";
 import {
@@ -82,7 +82,7 @@ async function viewOf(dao: QualityAlertDao, ownerId: string, alert: QualityAlert
 }
 
 export async function listQualityAlerts(db: DatabaseConnection, actorId: string, brandId: string) {
-  const access = await authorizeBrandActor(db, actorId, brandId, "read");
+  const access = await authorizeBrandViewer(db, actorId, brandId);
   if (!access) return { error: "NOT_FOUND" as const };
   const ownerId = access.ownerId;
   const dao = new QualityAlertDao(db);

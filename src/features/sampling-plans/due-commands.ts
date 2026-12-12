@@ -427,7 +427,7 @@ export async function listAlertWindowSources(
   brandId: string,
   alertIds: readonly string[],
 ): Promise<{ sourcesByAlertId: Map<string, AlertWindowSource[]> } | { error: "NOT_FOUND" }> {
-  const access = await authorizeBrandActor(db, actorId, brandId, "read");
+  const access = await authorizeBrandViewer(db, actorId, brandId);
   if (!access) return { error: "NOT_FOUND" };
   const ownerId = access.ownerId;
   const uniqueAlerts = [...new Set(alertIds)];
@@ -441,7 +441,7 @@ export async function listAlertWindowSources(
   const runs = await due.runsForWindows(ownerId, planIds, windowIds);
   const acceptedByWindow = new Map<string, AlertWindowSourceRun[]>();
   for (const run of runs) {
-    if (run.kind !== "official" || run.status !== "accepted" || !run.monitoringRunId) continue;
+    if (run.brandId !== brandId || run.kind !== "official" || run.status !== "accepted" || !run.monitoringRunId) continue;
     const key = `${run.planId}\u0000${run.windowId}`;
     const list = acceptedByWindow.get(key) ?? [];
     list.push({

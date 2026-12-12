@@ -9,7 +9,7 @@ import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { brandIdSchema } from "../brands/contracts";
 import { BrandDao } from "../brands/dao";
 import { listAlertWindowSources, type AlertWindowSource } from "../sampling-plans/due-commands";
-import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope";
+import { authorizeBrandActor, workspaceBrandViewer } from "../team-access/brand-scope";
 import { acknowledgeQualityAlertAction, snoozeQualityAlertAction } from "./actions";
 import { listQualityAlerts } from "./commands";
 import type { QualityAlertView } from "./commands";
@@ -47,7 +47,7 @@ export default async function QualityAlertsPage({
   const requestedBrandId = typeof params.brandId === "string" && params.brandId.trim() ? params.brandId.trim() : undefined;
   if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
   const connection = getConnection();
-  const scope = await workspaceBrand(connection, session.user.id, requestedBrandId, "read");
+  const scope = await workspaceBrandViewer(connection, session.user.id, requestedBrandId);
   if (requestedBrandId && !scope) notFound();
   const brandQuery = requestedBrandId && scope ? `?brandId=${encodeURIComponent(scope.brandId)}` : "";
   const brandParam = requestedBrandId && scope ? `&brandId=${encodeURIComponent(scope.brandId)}` : "";
@@ -66,7 +66,9 @@ export default async function QualityAlertsPage({
   } as const;
   const related = (
     <nav aria-label={t("relatedEntries")} className="flex min-w-0 flex-wrap gap-2">
-      <Link href={`/dashboard/monitoring/plans${brandQuery}`} prefetch={false} className={linkClass}>{t("backPlans")}</Link>
+      {!scope?.isPlatformAdmin && (
+        <Link href={`/dashboard/monitoring/plans${brandQuery}`} prefetch={false} className={linkClass}>{t("backPlans")}</Link>
+      )}
       <Link href={`/dashboard/monitoring/overview${brandQuery}`} prefetch={false} className={linkClass}>{t("backOverview")}</Link>
     </nav>
   );
@@ -88,7 +90,7 @@ export default async function QualityAlertsPage({
 
   const [brand, writeScope, listed] = await Promise.all([
     new BrandDao(connection).version(scope.ownerId, scope.brandId),
-    authorizeBrandActor(connection, session.user.id, scope.brandId, "write"),
+    scope.isPlatformAdmin ? null : authorizeBrandActor(connection, session.user.id, scope.brandId, "write"),
     listQualityAlerts(connection, session.user.id, scope.brandId),
   ]);
   if (!brand) notFound();
