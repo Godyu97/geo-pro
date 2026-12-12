@@ -342,6 +342,40 @@ test("persistent development workspace", async (t) => {
   const readOnlyCookie = await signIn(t, base, accounts?.readonly, "read-only");
   const outsiderCookie = await signIn(t, base, accounts?.outsider, "outsider");
 
+  await t.test("reports retain the verified publication when opening the retest baseline selector", async (check) => {
+    const cookie = await signIn(check, base, accounts?.member, "member");
+    const reports = "/dashboard/reports";
+    const monitoring = "/dashboard/monitoring/new";
+    const list = await request(base, reports, { cookie, query });
+    assert.equal(list.status, 200);
+    const html = await list.text();
+    assert.ok(html.includes(`href="${monitoring}?brandId=${brand.id}"`));
+    const options = /<select[^>]*id="comparison-publication"[^>]*>([\s\S]*?)<\/select>/.exec(html)?.[1];
+    assert.ok(options, "Expected the member's publication selector.");
+    for (const [, publicationId] of options.matchAll(/<option[^>]*value="([a-f0-9-]{36})"/gi)) {
+      const detail = await request(base, `/dashboard/content/publications/${publicationId}`, { cookie });
+      assert.equal(detail.status, 200);
+      const params = { ...query, publicationId };
+      const search = new URLSearchParams(params).toString().replaceAll("&", "&amp;");
+      const link = `href="${monitoring}?${search}"`;
+      const source = await detail.text();
+      if (!source.includes(link)) continue;
+      assert.ok(source.includes(`href="${reports}?${search}#comparison-heading"`));
+      const page = await request(base, reports, { cookie, query: params });
+      assert.equal(page.status, 200);
+      assert.ok((await page.text()).includes(link), "Reports must use the same retest scope as publication details.");
+      const baseline = await request(base, monitoring, { cookie, query: params });
+      assert.equal(baseline.status, 200);
+      assert.ok((await baseline.text()).includes('name="referenceRunId"'), "Expected a saved baseline to choose.");
+      for (const viewer of [readOnlyCookie, outsiderCookie]) {
+        const restricted = await request(base, reports, { cookie: viewer, query: params });
+        assert.ok(!(await restricted.text()).includes(link), "A query parameter alone must not enable publication retesting.");
+      }
+      return;
+    }
+    assert.fail("Expected an effective verified publication with a retest link.");
+  });
+
   await t.test("administrators can inspect excluded observations for the selected brand only", async (check) => {
     const overview = "/dashboard/monitoring/overview";
     const response = await request(base, overview, { cookie: adminCookie, query });

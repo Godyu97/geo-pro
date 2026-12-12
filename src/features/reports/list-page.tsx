@@ -28,6 +28,7 @@ import { reportDecisionActions, type ReportDecisionAction } from "./contracts";
 import { conclusionSentence, executionSentence, visitSentences } from "./reading";
 import { ComparisonSummaryDetail, SnapshotLimitationsBlock, SnapshotScopeMeta } from "./comparison-summary-section";
 import { PrintButton } from "./print-button";
+import { PublicationSelection, RetestMonitoringLink } from "./publication-selection";
 import { ReportEntryPanel, type ReportPublicationOption } from "./report-entry-panel";
 import { readSavedWindows, readTodoProgress } from "./window-observations";
 import { m0StageGate } from "./m0-stage-gate";
@@ -55,7 +56,6 @@ function relatedLinks(
 ) {
   const brandQuery = brandId && includeExplicitBrand ? `?brandId=${encodeURIComponent(brandId)}` : "";
   return [
-    ...(brandId ? [{ href: `/dashboard/monitoring/new?brandId=${encodeURIComponent(brandId)}`, label: t("openMonitoringNew") }] : []),
     { href: retestHref(observationsPath, brandId), label: t("openObservations") },
     { href: retestHref(interventionsPath, brandId), label: t("openInterventions") },
     { href: feedbackHref(leadsPath, brandId), label: t("openLeads") },
@@ -359,6 +359,7 @@ function ReportCanvas({
   summary,
   primary,
   relatedLabel,
+  monitoringLink,
   related,
   children,
 }: {
@@ -366,6 +367,7 @@ function ReportCanvas({
   summary?: ReactNode;
   primary?: ReactNode;
   relatedLabel: string;
+  monitoringLink?: ReactNode;
   related: ReadonlyArray<{ href: string; label: string }>;
   children?: ReactNode;
 }) {
@@ -376,6 +378,7 @@ function ReportCanvas({
         {summary}
         {primary}
         <nav aria-label={relatedLabel} className="flex min-w-0 flex-wrap gap-2 print:hidden">
+          {monitoringLink}
           {related.map((item) => (
             <Link key={item.href} href={item.href} prefetch={false} className={relatedClass}>
               {item.label}
@@ -536,6 +539,7 @@ export default async function ReportsListPage({
           </div>
         )}
         relatedLabel={t("relatedEntries")}
+        monitoringLink={<RetestMonitoringLink brandId={brandId} label={t("openMonitoringNew")} className={relatedClass} />}
         related={relatedLinks(t, brandId, Boolean(requestedBrand))}
       >
         <article className="min-w-0 space-y-4 rounded-2xl border bg-card p-5 text-sm print:border-0 print:p-0">
@@ -713,7 +717,7 @@ export default async function ReportsListPage({
       </Button>
     );
 
-  return (
+  const canvas = (
     <ReportCanvas
       title={t("title")}
       summary={(
@@ -724,12 +728,12 @@ export default async function ReportsListPage({
       )}
       primary={primary}
       relatedLabel={t("relatedEntries")}
+      monitoringLink={<RetestMonitoringLink brandId={brandId} label={t("openMonitoringNew")} className={relatedClass} />}
       related={relatedLinks(t, brandId, Boolean(requestedBrand)).filter((item) => next.snapshot || item.href !== observationsHref)}
     >
       {canWrite ? (
         <div className="print:hidden">
           <ReportEntryPanel
-            key={publicationId ?? brandId}
             brandId={brandId}
             publications={publications}
             publicationId={publicationId}
@@ -902,5 +906,15 @@ export default async function ReportsListPage({
         </section>
       )}
     </ReportCanvas>
+  );
+
+  if (!canWrite) return canvas;
+  const verifiedIds = publications
+    .filter((item) => item.effectiveAt && (item.status === "verified_public" || item.status === "verified_manual"))
+    .map((item) => item.id);
+  return (
+    <PublicationSelection key={publicationId ?? brandId} initialId={publicationId} verifiedIds={verifiedIds}>
+      {canvas}
+    </PublicationSelection>
   );
 }

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/lib/i18n/client";
 import { previewSavedComparisonAction, requestSavedComparisonAction } from "./actions";
+import { usePublicationSelection } from "./publication-selection";
 import type { SavedComparisonPreview, SavedWindowPreview } from "./saved-retest";
 import type { SavedWindows } from "./window-observations";
 
@@ -20,12 +21,11 @@ type DateField = (typeof dateFields)[number]["name"];
 type WindowSuggestion = { publicationId: string; windows: SavedWindows; endLabel: string };
 
 export function ComparisonForm({
-  children, labels, errors, publicationId, publicationOptions, suggestions, timezone, windowLabels,
+  children, labels, errors, publicationOptions, suggestions, timezone, windowLabels,
 }: {
   children: ReactNode;
   labels: Record<"before" | "after" | "empty" | "overLimit" | "preview" | "pending" | "submit", string>;
   errors: Record<PreviewError, string>;
-  publicationId?: string;
   publicationOptions: ReactNode;
   suggestions: readonly WindowSuggestion[];
   timezone: string;
@@ -34,7 +34,7 @@ export function ComparisonForm({
   const { locale } = useLocale();
   const formRef = useRef<HTMLFormElement>(null);
   const editVersion = useRef(0);
-  const [selectedPublication, setSelectedPublication] = useState(publicationId ?? "");
+  const { selectedPublication, setSelectedPublication } = usePublicationSelection();
   const [dates, setDates] = useState({ beforeStart: "", beforeEnd: "", afterStart: "", afterEnd: "" });
   const [inputTimezone, setInputTimezone] = useState(timezone);
   const [result, setResult] = useState<SavedComparisonPreview | null>(null);

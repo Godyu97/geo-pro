@@ -72,7 +72,6 @@ export function ReportEntryPanel({
         <h2 id="comparison-heading" tabIndex={-1} className="text-lg font-semibold">{t("requestTitle")}</h2>
         <p className="break-words text-sm leading-6 text-muted-foreground">{t("requestHint")}</p>
         <ComparisonForm
-          publicationId={publicationId}
           publicationOptions={options}
           suggestions={suggestions}
           timezone={timezone}
