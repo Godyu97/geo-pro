@@ -63,7 +63,7 @@ export type ApprovalPolicyView = {
   brandId: string;
   version: number;
   dualControl: boolean;
-  role: TeamRole;
+  role: TeamRole | null;
   canManage: boolean;
   duties: ApprovalDutyView[];
   members: ApprovalMemberOption[];

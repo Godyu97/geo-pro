@@ -203,9 +203,6 @@ export async function workspaceBrandViewer(
   return scope ? { ...scope, isPlatformAdmin: false } : null;
 }
 
-const brandScopedWorkspacePaths = new Set([
-  "/dashboard/settings/approval-policy",
-]);
 const brandViewerWorkspacePaths = new Set([
   "/dashboard/commercial/deliveries",
   "/dashboard/commercial/entitlements",
@@ -216,6 +213,7 @@ const brandViewerWorkspacePaths = new Set([
   "/dashboard/monitoring/plans",
   "/dashboard/monitoring/protocols",
   "/dashboard/reports/shares",
+  "/dashboard/settings/approval-policy",
   "/dashboard/settings/usage",
 ]);
 
@@ -228,8 +226,7 @@ export async function scopedWorkspaceBrandUnavailable(
   if (!requestPath) return false;
   const url = new URL(requestPath, "http://localhost");
   const requiresExplicitBrand = url.pathname === "/dashboard/monitoring/runs";
-  const viewerPath = requiresExplicitBrand || brandViewerWorkspacePaths.has(url.pathname);
-  if (!viewerPath && !brandScopedWorkspacePaths.has(url.pathname)) return false;
+  if (!requiresExplicitBrand && !brandViewerWorkspacePaths.has(url.pathname)) return false;
   const brandIds = url.searchParams.getAll("brandId");
   if (requiresExplicitBrand && !brandIdSchema.safeParse(brandIds[0]).success) return true;
   if (brandIds.length === 0) return false;
@@ -240,9 +237,7 @@ export async function scopedWorkspaceBrandUnavailable(
     || url.pathname === "/dashboard/settings/usage";
   if (!brandIdSchema.safeParse(raw).success) return true;
   try {
-    const scope = viewerPath
-      ? await authorizeBrandViewer(db, actorId, raw, now)
-      : await authorizeBrandActor(db, actorId, raw, "read", now);
+    const scope = await authorizeBrandViewer(db, actorId, raw, now);
     return !scope;
   } catch {
     return false;

@@ -342,6 +342,43 @@ test("persistent development workspace", async (t) => {
   const readOnlyCookie = await signIn(t, base, accounts?.readonly, "read-only");
   const outsiderCookie = await signIn(t, base, accounts?.outsider, "outsider");
 
+  await t.test("administrator can inspect one cross-group approval policy without managing duties", async (check) => {
+    const path = "/dashboard/settings/approval-policy";
+    const api = "/api/settings/approval-policy";
+    const settings = await request(base, "/dashboard/settings", { cookie: adminCookie, query });
+    assert.equal(settings.status, 200);
+    assert.ok((await settings.text()).includes(`href="${path}?brandId=${brand.id}"`));
+    const page = await request(base, path, { cookie: adminCookie, query });
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.ok(html.includes(`href="/dashboard/settings?brandId=${brand.id}"`));
+    const section = html.split('id="approval-policies"')[1]?.split("</section>")[0] ?? "";
+    assert.ok(section.includes("<article") && !section.includes("<form"));
+
+    const read = async (cookie) => readJson(await request(base, api, { cookie, query }), 200, "approval policy");
+    const owner = await read(ownerCookie);
+    assert.ok(owner.brandId === brand.id && owner.canManage && owner.duties.length > 0);
+    for (const [cookie, role] of [[adminCookie, null], [readOnlyCookie, "read_only"]]) {
+      const policy = await read(cookie);
+      assert.ok(isDeepStrictEqual(policy, { ...owner, role, canManage: false, members: [] }),
+        "Viewers should see the same policy and duties without the member directory.");
+      const denied = await request(base, api, {
+        cookie, method: "POST", body: {
+          brandId: brand.id, dualControl: policy.dualControl,
+          duties: policy.duties.map(({ userId, factApprover, contentApprover }) => ({ userId, factApprover, contentApprover })),
+        },
+      });
+      assert.equal(denied.status, cookie === adminCookie ? 404 : 403);
+    }
+    assert.ok(isDeepStrictEqual(await read(ownerCookie), owner), "Denied saves must preserve the version and duties.");
+    const unscoped = await readJson(await request(base, api, { cookie: adminCookie }), 200, "unscoped policies");
+    assert.ok(!unscoped.policies.some((policy) => policy.brandId === brand.id));
+    for (const url of [path, api]) {
+      assert.equal((await request(base, url, { cookie: outsiderCookie, query })).status, 404);
+    }
+    check.diagnostic(`Approval policy version: ${owner.version}; dual control: ${owner.dualControl}; assigned duties: ${owner.duties.length}`);
+  });
+
   await t.test("cross-group entity reviews and correction history are read-only", async (check) => {
     const path = `/dashboard/brands/${brand.id}`;
     const api = `/api/brands/${brand.id}`;

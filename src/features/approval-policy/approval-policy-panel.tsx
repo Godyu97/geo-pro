@@ -8,7 +8,6 @@ import { loginPath } from "@/lib/auth/return-to";
 import { useLocale } from "@/lib/i18n/client";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
-import type { TeamRole } from "../team-access/contracts.ts";
 import { approvalErrors, type ApprovalDutyView, type ApprovalError, type ApprovalPolicyView } from "./contracts.ts";
 
 type Translator = (key: keyof Messages["approvalPolicy"]) => string;
@@ -16,7 +15,8 @@ type Notice = { kind: "status" | "alert"; text: string };
 
 const selectClass = "h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
-function roleText(role: TeamRole, t: Translator) {
+function roleText(role: ApprovalPolicyView["role"], t: Translator) {
+  if (role === null) return t("rolePlatformAdmin");
   if (role === "owner") return t("roleOwner");
   if (role === "read_only") return t("roleReadOnly");
   return t("roleMember");

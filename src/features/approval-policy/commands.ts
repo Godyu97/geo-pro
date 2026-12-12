@@ -9,7 +9,7 @@ import { BrandDao } from "../brands/dao.ts";
 import { approveContent } from "../content/commands.ts";
 import { computeApprovalFingerprint } from "../content/package.ts";
 import { ContentDao } from "../content/dao.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import type { TeamRole } from "../team-access/contracts.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { approveSeparated } from "../team-access/rules.ts";
@@ -69,7 +69,7 @@ function toMemberOptions(members: readonly EligibleBrandMemberRecord[]): Approva
 
 function toPolicy(
   brandId: string,
-  role: TeamRole,
+  role: ApprovalPolicyView["role"],
   policy: ApprovalPolicyRecord | undefined,
   duties: readonly ApprovalDutyRecord[],
   eligibleMembers: readonly EligibleBrandMemberRecord[],
@@ -147,7 +147,7 @@ export async function listApprovalPolicies(
 ): Promise<ApprovalPolicyList | null> {
   const scopes = requestedBrandId !== undefined
     ? await (async () => {
-      const scope = await authorizeBrandActor(db, actorId, requestedBrandId, "read", now);
+      const scope = await authorizeBrandViewer(db, actorId, requestedBrandId, now);
       return scope ? [scope] : null;
     })()
     : (await new TeamAccessDao(db).accessibleBrands(actorId, now)).slice(0, approvalBrandLimit);

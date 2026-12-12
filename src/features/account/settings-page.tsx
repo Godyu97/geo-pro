@@ -126,7 +126,7 @@ export default async function AccountSettingsPage({
           </section>
           <section id="approval-policy" aria-labelledby="approval-policy-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="approval-policy-heading" className="font-medium">{t("approvalPolicy")}</h2>
-            <Link href={withBrandQuery("/dashboard/settings/approval-policy", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openApprovalPolicy")}</Link>
+            <Link href={withBrandQuery("/dashboard/settings/approval-policy", viewerBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openApprovalPolicy")}</Link>
           </section>
           <section id="external-connections" aria-labelledby="external-connections-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="external-connections-heading" className="font-medium">{t("externalConnections")}</h2>
