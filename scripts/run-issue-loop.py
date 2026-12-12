@@ -22,7 +22,7 @@ from uuid import uuid4
 
 MAX_ROUNDS = 30
 DEFAULT_MODELS = {
-    "codex": "gpt-6.2-sol",
+    "codex": "gpt-6.3-astra",
     "cursor": "grok-4.7-high",
     "agy": "gemini-4-hydrogen-high",
 }

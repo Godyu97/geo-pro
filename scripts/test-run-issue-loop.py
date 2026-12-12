@@ -234,7 +234,7 @@ class IssueLoopTest(unittest.TestCase):
     def test_default_codex_dispatch_uses_full_access_and_records_reply(self):
         self.run_loop("pushed", "--target-dev-commits", "1", agent=None)
         self.assertEqual(json.loads((self.root / "codex-args.json").read_text()), [
-            "exec", "--json", "--model", "gpt-6.2-sol",
+            "exec", "--json", "--model", "gpt-6.3-astra",
             "--sandbox", "danger-full-access", "-c", 'approval_policy="never"',
             "-c", 'model_reasoning_effort="high"',
         ])
