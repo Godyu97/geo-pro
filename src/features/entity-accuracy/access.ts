@@ -3,10 +3,10 @@ import "server-only";
 import { cache } from "react";
 import { getConnection, type QueryConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 
 export const readEntityBrandScope = cache((db: QueryConnection, actorId: string, brandId: string) =>
-  authorizeBrandActor(db, actorId, brandId, "read"),
+  authorizeBrandViewer(db, actorId, brandId),
 );
 
 export async function entityBrandUnavailable(actorId: string, requestPath: string | null) {

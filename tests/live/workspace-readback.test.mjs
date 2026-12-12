@@ -342,6 +342,53 @@ test("persistent development workspace", async (t) => {
   const readOnlyCookie = await signIn(t, base, accounts?.readonly, "read-only");
   const outsiderCookie = await signIn(t, base, accounts?.outsider, "outsider");
 
+  await t.test("cross-group entity reviews and correction history are read-only", async (check) => {
+    const path = `/dashboard/brands/${brand.id}`;
+    const api = `/api/brands/${brand.id}`;
+    const reviews = async (cookie) => readJson(await request(base, `${api}/entity-reviews`, { cookie }), 200, "review board");
+    const board = await reviews(ownerCookie);
+    assert.ok(board.reviews.length && board.errorLabel && board.coverage, "Expected a saved review sample.");
+
+    async function corrections(cookie) {
+      const page = await request(base, `${path}/entity-corrections`, { cookie });
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      const editable = cookie === ownerCookie;
+      assert.equal(html.includes('id="entity-disambiguation-form"'), editable);
+      assert.equal(html.includes('id="entity-correction-form"'), editable);
+      const section = html.split('id="entity-correction-section"')[1]?.split("</section>")[0] ?? "";
+      return Array.from(section.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/g), ([, row]) =>
+        Array.from(row.matchAll(/<(p|dd)\b[^>]*>([\s\S]*?)<\/\1>/g), ([, , cell]) => cell.replace(/<[^>]+>/g, "").trim()));
+    }
+
+    const history = await corrections(ownerCookie);
+    assert.ok(history.length && history.every((row) => row.length === 3 && row.every(Boolean)),
+      "Expected saved observations with separate action and effect labels.");
+    for (const cookie of [adminCookie, readOnlyCookie]) {
+      assert.ok(isDeepStrictEqual(await reviews(cookie), board), "The sample must match the owner's.");
+      const page = await request(base, `${path}/entity-reviews`, { cookie });
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      assert.ok(html.includes('id="entity-review-summary"') && html.includes(board.errorLabel) && html.includes(board.coverage));
+      assert.ok(html.includes(`href="${path}/entity-corrections"`) && !html.includes('id="entity-review-form"'));
+      assert.ok(isDeepStrictEqual(await corrections(cookie), history), "Correction history must match the owner's.");
+
+      // An unconfirmed decision exercises write authorization but cannot create an analysis version.
+      const sample = board.reviews[0];
+      const denied = await request(base, `${api}/entity-disambiguations`, {
+        cookie, method: "POST", body: {
+          observationId: sample.observationId, priorAnalysisId: sample.analysisVersionId,
+          sameSurfaceName: false, confirmedDifferentEntity: false,
+        },
+      });
+      assert.equal(denied.status, cookie === adminCookie ? 404 : 403);
+    }
+    for (const url of [`${path}/entity-reviews`, `${path}/entity-corrections`, `${api}/entity-reviews`]) {
+      assert.equal((await request(base, url, { cookie: outsiderCookie })).status, 404);
+    }
+    check.diagnostic(`Saved entity reviews: ${board.reviews.length}; corrections: ${history.length}`);
+  });
+
   await t.test("a draft in review opens its pinned brief revision and source task", async (check) => {
     const cookie = ownerCookie;
     const list = await readJson(await request(base, "/api/content", { cookie, query }), 200, "content list");

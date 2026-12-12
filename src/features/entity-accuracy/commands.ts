@@ -123,7 +123,7 @@ export async function readEntityReviewWorkspace(
   const board = presentEntityReviewBoard(rows);
   const confirmedIds = new Set(board.reviews.filter((row) => row.confirmed).map((row) => row.id));
   const confirmed = rows.filter((row) => confirmedIds.has(row.id));
-  const canWrite = owned.status === "active" && brandDutyAllows(scope.role, "write");
+  const canWrite = owned.status === "active" && scope.role !== null && brandDutyAllows(scope.role, "write");
   const loadedByObservation = new Map(loaded.map((item) => [item.view.observationId, item]));
   const missing = [...new Set(confirmed.map((row) => row.observationId))]
     .filter((id) => !loadedByObservation.has(id));

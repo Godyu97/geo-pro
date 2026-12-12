@@ -124,7 +124,7 @@ export async function readEntityRevisionWorkspace(
     dao.correctionsForBrand(ownerId, brandId),
     reviews.savedSamplesForBrand(ownerId, brandId),
   ]);
-  const canWrite = owned.status === "active" && brandDutyAllows(scope.role, "write");
+  const canWrite = owned.status === "active" && scope.role !== null && brandDutyAllows(scope.role, "write");
   const latestByObservation = new Map(corrections.toReversed().map((row) => [row.observationId, row]));
   const pending = canWrite ? [...latestByObservation.values()].filter(correctionNeedsFollowUp) : [];
   const excluded = canWrite ? disambiguations.filter((row) => row.countAsTargetMention === 0) : [];
