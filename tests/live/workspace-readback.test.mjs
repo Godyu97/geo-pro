@@ -182,6 +182,28 @@ test("persistent development workspace", async (t) => {
     assert.equal(denied.error?.code, "NOT_FOUND");
   });
 
+  await t.test("administrator can view the selected brand's quote orders without registration access", async (check) => {
+    const path = "/dashboard/commercial/orders";
+    const settings = await request(base, "/dashboard/settings", { cookie: adminCookie, query });
+    assert.equal(settings.status, 200);
+    assert.ok((await settings.text()).includes(`href="${path}?brandId=${brand.id}"`), "Orders link must keep the selected brand.");
+    const page = await request(base, path, { cookie: adminCookie, query });
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.ok(html.includes(`href="/dashboard/settings?brandId=${brand.id}"`));
+    assert.ok(!html.includes('id="service-order-brand"'), "Cross-group viewing must not offer registration.");
+
+    const api = "/api/commercial/orders";
+    const owner = await readJson(await request(base, api, { cookie: ownerCookie, query }), 200, "owner orders");
+    const admin = await readJson(await request(base, api, { cookie: adminCookie, query }), 200, "administrator orders");
+    assert.ok(owner.orders.length > 0 && owner.orders.every((order) => order.brandId === brand.id));
+    assert.ok(isDeepStrictEqual(admin.orders, owner.orders), "Scoped orders and payment states must match the owner's.");
+    assert.ok(admin.orders.every((order) => html.includes(`dateTime="${order.createdAt}"`)), "Page must render the saved orders.");
+    const unscoped = await readJson(await request(base, api, { cookie: adminCookie }), 200, "unscoped orders");
+    assert.ok(unscoped.orders.every((order) => order.brandId !== brand.id), "Cross-group orders require a selected brand.");
+    check.diagnostic(`Saved quote orders returned: ${admin.orders.length}`);
+  });
+
   await t.test("platform administrator can list cross-group sampling plans with read-only access", async (check) => {
     assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
       "The persisted administrator and the selected brand must be in different groups.");
@@ -319,6 +341,11 @@ test("persistent development workspace", async (t) => {
     const usage = await request(base, "/dashboard/settings/usage", { cookie, query });
     assert.equal(usage.status, 404, "outsider quota ledger");
     assert.ok(!(await usage.text()).includes('id="usage-ledger"'), "Outsider page must not render a ledger.");
+    const orders = await readJson(await request(base, "/api/commercial/orders", { cookie, query }), 404, "outsider orders");
+    assert.equal(orders.error?.code, "NOT_FOUND");
+    assert.ok(!("orders" in orders), "Outsider responses must not include orders.");
+    const orderPage = await request(base, "/dashboard/commercial/orders", { cookie, query });
+    assert.equal(orderPage.status, 404, "outsider order page");
     const observations = await readJson(await request(base, "/api/reports/observations", { cookie, query }), 404, "outsider observation request");
     assert.equal(observations.error?.code, "NOT_FOUND");
     assert.ok(!("observations" in observations), "Outsider responses must not include observation rows.");

@@ -3,7 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { QueryConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { recordOrder } from "./billing.ts";
@@ -22,7 +22,7 @@ export async function listServiceOrders(
 ): Promise<{ error: "NOT_FOUND" } | { orders: OrderView[] }> {
   const dao = new OrderDao(db);
   if (brandId !== undefined) {
-    const scope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+    const scope = await authorizeBrandViewer(db, actorId, brandId, now);
     if (!scope) return { error: "NOT_FOUND" };
     return { orders: await dao.ordersForBrands([brandId]) };
   }
@@ -87,9 +87,9 @@ export async function loadOrderWorkspaceForBrand(
   now = clock(),
 ): Promise<OrderWorkspace | null> {
   if (!brandIdSchema.safeParse(brandId).success) return null;
-  const readScope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+  const readScope = await authorizeBrandViewer(db, actorId, brandId, now);
   if (!readScope) return null;
-  const writeScope = brandDutyAllows(readScope.role, "write")
+  const writeScope = readScope.role && brandDutyAllows(readScope.role, "write")
     ? await authorizeBrandActor(db, actorId, brandId, "write", now)
     : null;
   const writableBrandIds = writeScope ? [brandId] : [];

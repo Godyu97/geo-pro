@@ -47,11 +47,11 @@ export default async function AccountSettingsPage({
     ? brandIdSchema.safeParse(rawBrandId.trim())
     : null;
   let scopedBrandId: string | undefined;
-  let deliveryBrandId: string | undefined;
+  let viewerBrandId: string | undefined;
   if (parsedBrandId?.success) {
     try {
       const scope = await authorizeBrandViewer(getConnection(), user.id, parsedBrandId.data);
-      deliveryBrandId = scope?.brandId;
+      viewerBrandId = scope?.brandId;
       if (scope && !scope.isPlatformAdmin) scopedBrandId = scope.brandId;
     } catch {
       scopedBrandId = undefined;
@@ -150,11 +150,11 @@ export default async function AccountSettingsPage({
           </section>
           <section id="service-orders" aria-labelledby="service-orders-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="service-orders-heading" className="font-medium">{t("serviceOrders")}</h2>
-            <Link href={withBrandQuery("/dashboard/commercial/orders", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openServiceOrders")}</Link>
+            <Link href={withBrandQuery("/dashboard/commercial/orders", viewerBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openServiceOrders")}</Link>
           </section>
           <section id="brand-deliveries" aria-labelledby="brand-deliveries-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="brand-deliveries-heading" className="font-medium">{t("deliveries")}</h2>
-            <Link href={withBrandQuery("/dashboard/commercial/deliveries", deliveryBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openDeliveries")}</Link>
+            <Link href={withBrandQuery("/dashboard/commercial/deliveries", viewerBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openDeliveries")}</Link>
           </section>
           <section id="service-entitlements" aria-labelledby="service-entitlements-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="service-entitlements-heading" className="font-medium">{t("entitlements")}</h2>

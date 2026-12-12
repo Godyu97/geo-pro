@@ -723,8 +723,8 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/data-connections", scopedBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/sync-authorizations", scopedBrandId\)/);
   assert.match(settings, /notificationSettingsHref\(scopedBrandId\)/);
-  assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/orders", scopedBrandId\)/);
-  assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/deliveries", deliveryBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/orders", viewerBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/deliveries", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/entitlements", scopedBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/reports\/shares", scopedBrandId\)/);
   assert.match(settings, /href="\/dashboard\/settings\/connections"/);
