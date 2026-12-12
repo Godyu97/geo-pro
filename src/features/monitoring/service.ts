@@ -295,12 +295,14 @@ export async function readOwnedRun(ownerId: string, runId: string) {
     ownerId = adopted.ownerId;
     const run = await dao.runForOwner(ownerId, runId);
     if (!run) return null;
-    const [slots, attempts, prompt, protocol] = await Promise.all([
+    const [slots, attempts, prompt, protocol, planLinks] = await Promise.all([
       dao.slots([run.id]),
       dao.attempts([run.id]),
       new PromptDao(connection, run.brandId).version(run.promptSetId),
       new SamplingProtocolDao(connection).pinForRun(ownerId, run.id),
+      new SamplingDueDao(connection).dueRunsForMonitoringRun(ownerId, run.brandId, run.id),
     ]);
+    const [planLink, secondLink] = planLinks;
     const text = new Map((prompt?.content.questions ?? []).map((question) => [question.id, question.text]));
     const channelVersions = [...new Map(slots.map((slot) => [
       `${slot.channelId}:${slot.channelVersion}`,
@@ -315,6 +317,7 @@ export async function readOwnedRun(ownerId: string, runId: string) {
       isPlatformAdmin: adopted.isPlatformAdmin,
       entityVersion: prompt?.entityVersion ?? null,
       protocol,
+      planWindow: planLink && !secondLink ? { planId: planLink.planId, windowId: planLink.windowId } : null,
       attempts,
       slots: slots.map((slot) => ({
         ...slot,

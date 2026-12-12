@@ -12,6 +12,7 @@ import { BrandDao } from "../brands/dao";
 import { readUserCapabilities } from "../capabilities/service";
 import { monitoringTracks } from "../monitoring/contracts";
 import { SamplingProtocolDao } from "../monitoring/protocol-dao";
+import { runLedgerHref } from "../monitoring/run-ledger";
 import { PromptDao } from "../prompts/dao";
 import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope";
 import { windowIdSchema } from "./contracts";
@@ -96,6 +97,7 @@ export default async function SamplingPlansPage({
     const focused = await readSamplingWindowDetail(connection, session.user.id, parsedPlan.data, parsedWindow.data);
     if ("error" in focused) notFound();
     const { detail } = focused;
+    const { reading } = detail;
     if (requestedBrandId && detail.brandId !== requestedBrandId) notFound();
     const detailBrandQuery = requestedBrandId ? `?brandId=${encodeURIComponent(detail.brandId)}` : "";
     const now = new Date().toISOString();
@@ -130,24 +132,32 @@ export default async function SamplingPlansPage({
       <div className="min-w-0 space-y-6">
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
-            <h1 className="text-2xl font-semibold tracking-tight wrap-anywhere">{t("windowDetailTitle")}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight wrap-anywhere">{t(detail.alert ? "windowDetailTitle" : "windowTitle")}</h1>
             {detail.brandName ? (
               <p className="mt-2 text-sm font-medium [overflow-wrap:anywhere]">{detail.brandName}</p>
             ) : null}
           </div>
           <div className="flex max-w-full flex-wrap gap-2">
             {canStartWindow && <Button asChild className="h-auto min-h-8 max-w-full whitespace-normal">
-              <Link href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(detail.brandId)}&planId=${encodeURIComponent(detail.plan.id)}&windowId=${encodeURIComponent(detail.reading.windowId)}`} prefetch={false}>{t("startRunFromPlan")}</Link>
+              <Link href={`/dashboard/monitoring/new?brandId=${encodeURIComponent(detail.brandId)}&planId=${encodeURIComponent(detail.plan.id)}&windowId=${encodeURIComponent(detail.windowId)}`} prefetch={false}>{t("startRunFromPlan")}</Link>
             </Button>}
-            <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
-              <Link href={`/dashboard/monitoring/alerts${detailBrandQuery}`} prefetch={false}>{t("backAlerts")}</Link>
-            </Button>
-            <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
-              <Link href={`/dashboard/monitoring/plans${detailBrandQuery}`} prefetch={false}>{t("allPlans")}</Link>
-            </Button>
-            <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
-              <Link href={`/dashboard/monitoring/overview${detailBrandQuery}`} prefetch={false}>{t("backOverview")}</Link>
-            </Button>
+            {detail.isPlatformAdmin ? (
+              <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
+                <Link href={runLedgerHref(detail.brandId)} prefetch={false}>{monitoring("ledgerBack")}</Link>
+              </Button>
+            ) : (
+              <>
+                <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
+                  <Link href={`/dashboard/monitoring/alerts${detailBrandQuery}`} prefetch={false}>{t("backAlerts")}</Link>
+                </Button>
+                <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
+                  <Link href={`/dashboard/monitoring/plans${detailBrandQuery}`} prefetch={false}>{t("allPlans")}</Link>
+                </Button>
+                <Button asChild variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal">
+                  <Link href={`/dashboard/monitoring/overview${detailBrandQuery}`} prefetch={false}>{t("backOverview")}</Link>
+                </Button>
+              </>
+            )}
           </div>
         </header>
 
@@ -160,27 +170,31 @@ export default async function SamplingPlansPage({
             })}
           </p>
           <p className="text-sm font-medium wrap-anywhere">
-            {t("windowMetaScope", { window: detail.reading.windowId, timezone: detail.reading.timezone })}
+            {t("windowMetaScope", { window: detail.windowId, timezone: detail.timezone })}
           </p>
-          <dl className="grid gap-3 rounded-xl bg-muted/50 p-3 sm:grid-cols-4">
-            {([
-              [t("windowPlannedLabel"), detail.reading.plannedCount],
-              [t("windowEligibleLabel"), detail.reading.eligibleCount],
-              [t("windowJudgedLabel"), detail.reading.judgedCount],
-              [t("windowRecommendedLabel"), detail.reading.recommendedCount],
-            ] as const).map(([label, count]) => (
-              <div key={label} className="min-w-0">
-                <dt className="text-xs text-muted-foreground wrap-anywhere">{label}</dt>
-                <dd className="mt-1 text-sm font-medium tabular-nums">{formatNumber(locale, count)}</dd>
-              </div>
-            ))}
-          </dl>
-          {detail.reading.coverageSufficient ? null : <p className="text-sm wrap-anywhere">{t("readingCoverage")}</p>}
-          <p className="text-sm text-muted-foreground wrap-anywhere">
-            {detail.reading.waitingForTrend
-              ? t("readingWaiting", { count: formatNumber(locale, detail.reading.comparableWindows) })
-              : t("readingReady")}
-          </p>
+          {reading ? (
+            <>
+              <dl className="grid gap-3 rounded-xl bg-muted/50 p-3 sm:grid-cols-4">
+                {([
+                  [t("windowPlannedLabel"), reading.plannedCount],
+                  [t("windowEligibleLabel"), reading.eligibleCount],
+                  [t("windowJudgedLabel"), reading.judgedCount],
+                  [t("windowRecommendedLabel"), reading.recommendedCount],
+                ] as const).map(([label, count]) => (
+                  <div key={label} className="min-w-0">
+                    <dt className="text-xs text-muted-foreground wrap-anywhere">{label}</dt>
+                    <dd className="mt-1 text-sm font-medium tabular-nums">{formatNumber(locale, count)}</dd>
+                  </div>
+                ))}
+              </dl>
+              {reading.coverageSufficient ? null : <p className="text-sm wrap-anywhere">{t("readingCoverage")}</p>}
+              <p className="text-sm text-muted-foreground wrap-anywhere">
+                {reading.waitingForTrend
+                  ? t("readingWaiting", { count: formatNumber(locale, reading.comparableWindows) })
+                  : t("readingReady")}
+              </p>
+            </>
+          ) : <p className="text-sm text-muted-foreground wrap-anywhere">{t("windowReadingPending")}</p>}
           {detail.alert ? (
             <div className="min-w-0 space-y-1 rounded-xl border bg-muted/30 p-3 text-sm">
               <p className="wrap-anywhere">
@@ -243,8 +257,17 @@ export default async function SamplingPlansPage({
                 );
               })}
               {detail.reservedRuns.map((run) => (
-                <div key={run.id} className="min-w-0 rounded-xl border p-3 text-sm [overflow-wrap:anywhere]">
-                  <p>{t("dueReserved", { slot: run.slotId })}</p>
+                <div key={run.id} className="min-w-0 space-y-2 rounded-xl border p-3 text-sm [overflow-wrap:anywhere]">
+                  {run.monitoringRunId ? (
+                    <>
+                      <p>{t("dueRunRegistered")}</p>
+                      <Button asChild variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal">
+                        <Link href={`/dashboard/monitoring/runs/${encodeURIComponent(run.monitoringRunId)}`} prefetch={false}>
+                          {monitoring("openRun", { id: run.monitoringRunId.slice(0, 8) })}
+                        </Link>
+                      </Button>
+                    </>
+                  ) : <p>{t("dueReserved", { slot: run.slotId })}</p>}
                 </div>
               ))}
               {detail.manualSheets.map((sheet) => {

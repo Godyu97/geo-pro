@@ -19,6 +19,7 @@ OpenSpec 开始时有 21 份主规格、0 个活动变更。`workspace-general-a
 
 | 工单 | 复核与实际验收条件 |
 | --- | --- |
+| [#300](https://github.com/Godyu97/geo-pro/issues/300) | 持久组内成员从品牌 `674a4755` 的运行台账打开 `d19e26b5`，刷新后按键盘进入计划 `3843a237` 的 `2026-11-26` 窗口（Asia/Shanghai），回读计划 3、合格 3 和同一运行。中文 375px、英文 1440px 通过。只读和管理员可读，组外和品牌不匹配的深链被拒。管理员补验 `9a61e3fa` 可打开 `9b3d4611` 的窗口并看到待读数状态。窗口走查仅发出 GET 请求。 |
 | [#296](https://github.com/Godyu97/geo-pro/issues/296)、[#297](https://github.com/Godyu97/geo-pro/issues/297)、[#298](https://github.com/Godyu97/geo-pro/issues/298)、[#299](https://github.com/Godyu97/geo-pro/issues/299) | 开放工作区、冷启动维护、到期计划和三种外部连接模式各自按开发验收证据结单。 |
 | [#295](https://github.com/Godyu97/geo-pro/issues/295) | 已结单。成员从人工核验发布 `a3430050` 选运行 `b63c523e`，刷新、预览后仍沿用题集 v1、协议 v1、通道 v2 和 3 个槽位。供应商请求和费用增量均为 0。 |
 | [#292](https://github.com/Godyu97/geo-pro/issues/292) | 实现合入 `b6c3668`。指定品牌本轮 0 条已确认实体错误，等待有证据的操作对象。 |

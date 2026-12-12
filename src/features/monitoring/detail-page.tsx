@@ -44,6 +44,9 @@ export default async function MonitoringRunPage({ params, searchParams }: {
   if ("traceId" in result && result.traceId) return <RunDetailStatus state="failed" traceId={result.traceId} />;
   const query = await searchParams;
   const ledgerFilters = query.brandId === result.brandId ? readRunLedgerFilters(query) : null;
+  const planWindowQuery = result.planWindow
+    ? new URLSearchParams({ ...result.planWindow, brandId: result.brandId })
+    : null;
   const questions = [...new Map(result.slots.map((slot) => [slot.questionId, slot])).values()];
   const channels = [...new Map(result.slots.map((slot) => [
     `${slot.channelId}:${slot.channelVersion}`,
@@ -108,6 +111,11 @@ export default async function MonitoringRunPage({ params, searchParams }: {
           <Button asChild variant="outline">
             <Link href={runLedgerHref(result.brandId, ledgerFilters ?? {})} prefetch={false}>{t("ledgerBack")}</Link>
           </Button>
+          {planWindowQuery && (
+            <Button asChild variant="outline">
+              <Link href={`/dashboard/monitoring/plans?${planWindowQuery}`} prefetch={false}>{t("openPlanWindow")}</Link>
+            </Button>
+          )}
           <Button asChild variant="outline">
             <Link href={`/dashboard/monitoring/new?brandId=${result.brandId}`} prefetch={false}>{t("back")}</Link>
           </Button>

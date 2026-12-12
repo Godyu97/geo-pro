@@ -7,7 +7,7 @@ import { BrandDao } from "../brands/dao.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import { recordQualityAlert } from "../quality-alerts/commands.ts";
 import { QualityAlertDao, type QualityAlertRecord } from "../quality-alerts/dao.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { authorizeSamplingPlanWrite } from "./commands.ts";
 import type { SamplingPlanError, DriveDueWindowInput } from "./contracts.ts";
 import { driveDueWindowSchema, windowIdSchema } from "./contracts.ts";
@@ -492,13 +492,16 @@ export type SamplingWindowAcceptedRunDetail = {
 export type SamplingWindowDetail = {
   brandId: string;
   brandName: string | null;
+  isPlatformAdmin: boolean;
   plan: {
     id: string;
     version: number;
     phase: SamplingPlanRecord["phase"];
     currency: string;
   };
-  reading: DueWindowReadingView;
+  windowId: string;
+  timezone: string;
+  reading: DueWindowReadingView | null;
   alert: {
     id: string;
     kind: QualityAlertRecord["kind"];
@@ -533,23 +536,29 @@ export async function readSamplingWindowDetail(
   const plans = new SamplingPlanDao(db);
   const identity = await plans.planIdentity(parsedPlan.data);
   if (!identity) return { error: "NOT_FOUND" };
-  const access = await authorizeBrandActor(db, actorId, identity.brandId, "read");
-  if (!access) return { error: "NOT_FOUND" };
-  const ownerId = access.ownerId;
-  const reading = await due.readingForWindow(ownerId, parsedPlan.data, parsedWindow.data);
-  if (!reading) return { error: "NOT_FOUND" };
-  const [versions, allSlots, dueRuns, ownedBrand, brandVersion, linkedAlert] = await Promise.all([
+  const access = await authorizeBrandViewer(db, actorId, identity.brandId);
+  if (!access || access.ownerId !== identity.ownerId) return { error: "NOT_FOUND" };
+  const { ownerId, brandId } = access;
+  const [reading, linkedRuns] = await Promise.all([
+    due.readingForWindow(ownerId, parsedPlan.data, parsedWindow.data),
+    due.runsForWindow(ownerId, parsedPlan.data, parsedWindow.data),
+  ]);
+  if (reading && reading.brandId !== brandId) return { error: "NOT_FOUND" };
+  const dueRuns = linkedRuns.filter((row) => row.brandId === brandId);
+  const linkedOfficial = dueRuns.find((row) => row.kind === "official" && row.monitoringRunId !== null);
+  const timezone = reading?.timezone ?? linkedOfficial?.timezone;
+  if (!timezone) return { error: "NOT_FOUND" };
+  const [versions, allSlots, ownedBrand, brandVersion, linkedAlert] = await Promise.all([
     plans.versions(ownerId, parsedPlan.data),
     plans.slotsForPlans(ownerId, [parsedPlan.data]),
-    due.runsForWindow(ownerId, parsedPlan.data, parsedWindow.data),
-    new BrandDao(db).owned(ownerId, reading.brandId),
-    new BrandDao(db).version(ownerId, reading.brandId),
-    reading.alertId ? new QualityAlertDao(db).alertForOwner(ownerId, reading.alertId) : Promise.resolve(null),
+    new BrandDao(db).owned(ownerId, brandId),
+    new BrandDao(db).version(ownerId, brandId),
+    reading?.alertId ? new QualityAlertDao(db).alertForOwner(ownerId, reading.alertId) : Promise.resolve(null),
   ]);
   const latestPlan = versions[versions.length - 1];
   if (!latestPlan || !ownedBrand) return { error: "NOT_FOUND" };
   const windowSlots = allSlots
-    .filter((slot) => localWindowId(slot.at, reading.timezone) === reading.windowId)
+    .filter((slot) => slot.brandId === brandId && localWindowId(slot.at, timezone) === parsedWindow.data)
     .map((slot) => ({
       id: slot.id,
       channelId: slot.channelId,
@@ -562,16 +571,16 @@ export async function readSamplingWindowDetail(
   const accepted = dueRuns.filter((row) => row.kind === "official" && row.status === "accepted" && row.monitoringRunId);
   const reservedRuns = runViews.filter((row) => row.kind === "official" && (row.status === "reserved" || row.status === "registered"));
   const manualRuns = runViews.filter((row) => row.kind === "manual");
-  const manualSheets = await manualSheetsForBrand(db, reading.brandId, manualRuns);
+  const manualSheets = await manualSheetsForBrand(db, brandId, manualRuns);
   const runIds = [...new Set(accepted.map((row) => row.monitoringRunId).filter((id): id is string => Boolean(id)))];
   const [monitoringRuns, runSlots] = runIds.length > 0
     ? await Promise.all([
-      due.monitoringRunsByIds(ownerId, reading.brandId, runIds),
-      due.runSlotSummaries(reading.brandId, runIds),
+      due.monitoringRunsByIds(ownerId, brandId, runIds),
+      due.runSlotSummaries(brandId, runIds),
     ])
     : [[], []];
   const observations = runSlots.length > 0
-    ? await due.observationLinksForSlots(ownerId, reading.brandId, runSlots.map((slot) => slot.id))
+    ? await due.observationLinksForSlots(ownerId, brandId, runSlots.map((slot) => slot.id))
     : [];
   const runById = new Map(monitoringRuns.map((row) => [row.id, row]));
   const slotsByRun = new Map<string, typeof runSlots>();
@@ -600,15 +609,18 @@ export async function readSamplingWindowDetail(
   });
   return {
     detail: {
-      brandId: reading.brandId,
+      brandId,
       brandName: brandVersion?.fields.name ?? null,
+      isPlatformAdmin: access.isPlatformAdmin,
       plan: {
         id: latestPlan.id,
         version: latestPlan.version,
         phase: latestPlan.phase,
         currency: latestPlan.currency,
       },
-      reading: toReadingView(reading),
+      windowId: parsedWindow.data,
+      timezone,
+      reading: reading ? toReadingView(reading) : null,
       alert: linkedAlert ? {
         id: linkedAlert.id,
         kind: linkedAlert.kind,

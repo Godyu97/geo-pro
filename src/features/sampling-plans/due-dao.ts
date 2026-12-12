@@ -162,12 +162,7 @@ const attachableRunRow = z.object({
   slotCount: z.coerce.number().int().positive(),
 });
 
-const linkedDueRow = z.object({
-  id: brandIdSchema,
-  planId: brandIdSchema,
-  slotId: brandIdSchema,
-  status: dueStatusSchema,
-});
+const linkedDueRow = dueRow.pick({ id: true, planId: true, slotId: true, status: true, windowId: true });
 
 export type AttachableOfficialRunRecord = z.infer<typeof attachableRunRow>;
 
@@ -198,7 +193,7 @@ export function attachableOfficialRunsQuery(ownerId: string, brandId: string, ru
 
 export function samplingDueRunByMonitoringRunQuery(ownerId: string, brandId: string, monitoringRunId: string) {
   return {
-    sql: `SELECT id, plan_id AS "planId", slot_id AS "slotId", status
+    sql: `SELECT id, plan_id AS "planId", slot_id AS "slotId", status, window_id AS "windowId"
       FROM sampling_due_run
       WHERE owner_id = ? AND brand_id = ? AND monitoring_run_id = ?
       LIMIT 2`,
