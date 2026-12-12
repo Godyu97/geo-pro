@@ -342,6 +342,36 @@ test("persistent development workspace", async (t) => {
   const readOnlyCookie = await signIn(t, base, accounts?.readonly, "read-only");
   const outsiderCookie = await signIn(t, base, accounts?.outsider, "outsider");
 
+  await t.test("content history reopens saved batch units within the selected brand", async (check) => {
+    const cookie = await signIn(check, base, accounts?.member, "member");
+    const list = await request(base, "/dashboard/content", { cookie, query });
+    assert.equal(list.status, 200);
+    const links = (await list.text()).matchAll(/href="\/dashboard\/content\/batches\/([a-f0-9-]{36})"/gi);
+    const ids = Array.from(links, ([, id]) => id);
+    assert.ok(ids.length > 0 && new Set(ids).size === ids.length, "Expected distinct saved batches.");
+    const id = ids[0];
+    const path = `/api/content/batches/${id}`;
+    const { batch, units } = await readJson(await request(base, path, { cookie }), 200, "saved content batch");
+    assert.ok(batch.id === id && batch.brandId === brand.id && units.every((unit) =>
+      unit.batchId === id && unit.brandId === brand.id), "Batch and units must belong to this brand.");
+    const detail = await request(base, `/dashboard/content/batches/${id}`, { cookie });
+    assert.equal(detail.status, 200);
+    const html = await detail.text();
+    assert.ok(html.includes(`href="/dashboard/content?brandId=${brand.id}"`));
+    for (const unit of units) {
+      assert.ok(html.includes(`href="/dashboard/content/briefs/${unit.briefId}"`));
+      if (unit.status === "succeeded") {
+        assert.ok(unit.contentVersionId && html.includes(`href="/dashboard/content/versions/${unit.contentVersionId}"`));
+      }
+    }
+    const viewer = await readJson(await request(base, path, { cookie: readOnlyCookie }), 200, "read-only content batch");
+    assert.ok(viewer.readOnly && isDeepStrictEqual(viewer.units, units));
+    const outside = await request(base, "/dashboard/content", { cookie: outsiderCookie, query });
+    assert.ok(!(await outside.text()).includes("/dashboard/content/batches/"), "No batch links outside the brand.");
+    assert.equal((await request(base, path, { cookie: outsiderCookie })).status, 404);
+    check.diagnostic(`Saved batches on first page: ${ids.length}, units in latest batch: ${units.length}`);
+  });
+
   await t.test("answer evidence links back to each saved optimization task once", async (check) => {
     const cookie = await signIn(check, base, accounts?.member, "member");
     const { tasks } = await readJson(await request(base, "/api/optimization/tasks", {

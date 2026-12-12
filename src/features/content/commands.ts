@@ -17,7 +17,7 @@ import {
 } from "../approval-policy/enforce.ts";
 import { ApprovalPolicyDao } from "../approval-policy/dao.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, type BrandReadScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import type { BrandAccessAction } from "../team-access/rules.ts";
 import { normalizeUrl } from "../evidence/normalize-url.ts";
@@ -1201,6 +1201,14 @@ export async function listBriefStores(db: DatabaseConnection, actorId: string, b
     if (requested?.brandId === brandId) stores.push(requested);
   }
   return stores.map(({ id, name, serviceArea }) => ({ id, name, serviceArea }));
+}
+
+export async function listContentBatches(db: QueryConnection, scope: BrandReadScope, page: number) {
+  const pageSize = 5;
+  const rows = await new ContentDao(db).listBatchSummaries(
+    scope.ownerId, scope.brandId, pageSize + 1, (page - 1) * pageSize,
+  );
+  return { batches: rows.slice(0, pageSize), hasNext: rows.length > pageSize };
 }
 
 export async function readBatch(

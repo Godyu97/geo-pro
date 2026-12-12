@@ -1,7 +1,9 @@
+import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { briefStatuses, targetChannelSchema, type BriefStatus } from "./contracts.ts";
 
 export const briefStatusFilters = briefStatuses;
+export const batchesPageSchema = z.string().regex(/^[1-9]\d{0,8}$/).transform(Number).catch(1);
 export type BriefStatusFilter = BriefStatus | "";
 
 export const versionStatusFilters = [
@@ -81,7 +83,7 @@ export function contentFilterSearchParams(
 export function contentListHref(
   brandId: string,
   filter: Partial<ContentListFilter> = {},
-  extra: { op?: string } = {},
+  extra: { op?: string; batchesPage?: number } = {},
 ): string {
   const search = new URLSearchParams();
   if (brandId) search.set("brandId", brandId);
@@ -89,6 +91,7 @@ export function contentListHref(
     search.set(key, value);
   }
   if (extra.op) search.set("op", extra.op);
+  if (extra.batchesPage && extra.batchesPage > 1) search.set("batchesPage", String(extra.batchesPage));
   const query = search.toString();
   return query ? `/dashboard/content?${query}` : "/dashboard/content";
 }

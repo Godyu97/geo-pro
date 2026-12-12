@@ -11,6 +11,7 @@ import { batchControlAction } from "./actions";
 import { readBatch } from "./commands";
 import type { BatchStatus } from "./contracts";
 import type { UnitRow } from "./dao";
+import { batchesPageSchema, contentListHref, parseContentFilter } from "./filters";
 import { canCancel, canPause, canResume, canRetryFailed } from "./rules";
 
 const actionClass = "h-auto max-w-full whitespace-normal";
@@ -124,8 +125,10 @@ function readLedger(json: string) {
 
 export default async function ContentBatchPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ batchId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const session = await requireSession();
   const { batchId } = await params;
@@ -163,7 +166,9 @@ export default async function ContentBatchPage({
   const allowed = canEdit ? controlOrder.filter((action) => controlAllowed(action, batch.status, hasFailed)) : [];
   const primaryControl = allowed.find((action) => action !== "cancel-batch");
   const succeeded = units.find((unit) => unit.status === "succeeded" && unit.contentVersionId);
-  const backHref = `/dashboard/content?brandId=${encodeURIComponent(batch.brandId)}`;
+  const query = await searchParams;
+  const batchesPage = batchesPageSchema.parse(query.batchesPage);
+  const backHref = contentListHref(batch.brandId, parseContentFilter(query), { batchesPage });
   const links = [
     { href: backHref, label: t("backToList") },
     { href: `/dashboard/brands/${batch.brandId}/facts`, label: t("brandFactsLink") },

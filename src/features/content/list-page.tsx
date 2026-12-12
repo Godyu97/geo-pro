@@ -3,7 +3,7 @@ import Link from "next/link";
 import { headers } from "next/headers";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
-import { formatCount, formatNumber } from "@/lib/i18n/format";
+import { formatCount, formatDateTime, formatNumber } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandFixtureOrigin, brandIntakeOrigin } from "../brands/intake";
 import { ApplyMockContentButton, ApplyMockPublicationButton } from "@/features/functional-mock/run-buttons";
@@ -17,7 +17,9 @@ import { BatchBriefPicker } from "./batch-brief-picker";
 import { BriefStoreFields } from "./brief-store-fields";
 import { ContentFilterBar } from "./content-filter-bar";
 import {
+  batchesPageSchema,
   contentBriefDetailHref,
+  contentFilterSearchParams,
   contentListHref,
   contentVersionDetailHref,
   hasActiveContentFilter,
@@ -27,7 +29,7 @@ import {
 import { ImageExportBlockers } from "./image-export-blockers";
 import { MediaExportBlockers } from "./version-media-reviews";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
-import { listApprovedBriefFacts, listBriefs, listBriefStores, listContentVersions, readExportJob } from "./commands";
+import { listApprovedBriefFacts, listBriefs, listBriefStores, listContentBatches, listContentVersions, readExportJob } from "./commands";
 import { batchUiError, briefStoreErrorSchema, exportUiError, type ContentGapCode, type ExportUiError } from "./contracts";
 import { briefDisplayTitle, MAX_BATCH_BRIEFS, normalizeBriefPrimaryPage, type ClusterPlanView, type PageEvidenceBasis } from "./rules";
 
@@ -291,6 +293,7 @@ function relatedLinks(
 ) {
   const query = `brandId=${encodeURIComponent(brandId)}`;
   return [
+    { href: "#saved-batches", label: t("savedBatches") },
     { href: `/dashboard/content/sources?${query}`, label: t("sourcesLink") },
     { href: `/dashboard/content/templates?${query}`, label: t("templatesLink") },
     { href: `/dashboard/content/channel-profiles?${query}`, label: t("channelProfilesLink") },
@@ -425,7 +428,7 @@ export default async function ContentListPage({
     </Button>
   );
 
-  if (!brandId) {
+  if (!scope || !brandId) {
     return (
       <ContentCanvas
         title={t("title")}
@@ -457,8 +460,14 @@ export default async function ContentListPage({
       : null;
 
   const requestedStoreId = brandIdSchema.safeParse(params.storeId).data;
-  const [versionList, approvedFacts, stores] = await Promise.all([
+  const batchesPage = batchesPageSchema.parse(params.batchesPage);
+  const batchQuery = contentFilterSearchParams(filter);
+  if (batchesPage > 1) batchQuery.set("batchesPage", String(batchesPage));
+  const batchSuffix = batchQuery.size ? `?${batchQuery}` : "";
+  const batchesHref = (page: number) => `${contentListHref(brandId, filter, { batchesPage: page })}#saved-batches`;
+  const [versionList, saved, approvedFacts, stores] = await Promise.all([
     listContentVersions(connection, session.user.id, brandId, 50, filter),
+    listContentBatches(connection, scope, batchesPage),
     canEdit ? listApprovedBriefFacts(connection, session.user.id, brandId) : Promise.resolve([]),
     canEdit ? listBriefStores(connection, session.user.id, brandId, requestedStoreId) : Promise.resolve([]),
   ]);
@@ -869,6 +878,43 @@ export default async function ContentListPage({
           )}
         </section>
       ) : null}
+
+      <section className="min-w-0 space-y-3" aria-labelledby="saved-batches">
+        <h2 id="saved-batches" className="scroll-mt-20 text-lg font-semibold">{t("savedBatches")}</h2>
+        {saved.batches.length === 0 ? (
+          <p className={emptyClass}>{t(batchesPage > 1 ? "emptyBatchesPage" : "noSavedBatches")}</p>
+        ) : (
+          <ul className="space-y-3">
+            {saved.batches.map((batch) => (
+              <li key={batch.id} className={itemClass}>
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <Link href={`/dashboard/content/batches/${batch.id}${batchSuffix}`} prefetch={false} className={inlineLinkClass}>
+                    {t("openSavedBatch", { id: batch.id.slice(0, 8) })}
+                  </Link>
+                  <Badge variant="secondary">{t(`batchStatus_${batch.status}`)}</Badge>
+                </div>
+                <p className="mt-2 text-sm leading-6 text-muted-foreground">
+                  {t("batchProgress", {
+                    succeeded: formatNumber(locale, batch.succeededCount),
+                    total: formatNumber(locale, batch.unitCount),
+                    updated: formatDateTime(locale, new Date(batch.updatedAt)),
+                  })}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+        {batchesPage > 1 || saved.hasNext ? (
+          <nav aria-label={t("savedBatches")} className="flex flex-wrap gap-2">
+            {batchesPage > 1 ? (
+              <Link href={batchesHref(batchesPage - 1)} prefetch={false} className={relatedClass}>{t("newerBatches")}</Link>
+            ) : null}
+            {saved.hasNext ? (
+              <Link href={batchesHref(batchesPage + 1)} prefetch={false} className={relatedClass}>{t("olderBatches")}</Link>
+            ) : null}
+          </nav>
+        ) : null}
+      </section>
 
       {canEdit && confirmedBriefs.length > 0 ? (
         <section className={panelClass} aria-labelledby="generate-batch-heading">

@@ -95,6 +95,11 @@ const batchRow = z.object({
   updatedAt: z.iso.datetime({ precision: 3 }),
 });
 
+const batchSummaryRow = batchRow.pick({ id: true, status: true, updatedAt: true }).extend({
+  unitCount: z.coerce.number().int().nonnegative(),
+  succeededCount: z.coerce.number().int().nonnegative(),
+});
+
 const unitRow = z.object({
   id: brandIdSchema,
   batchId: brandIdSchema,
@@ -896,6 +901,24 @@ export class ContentDao {
       `UPDATE content_brief_version SET confirmed_at = ? WHERE id = ?`,
       [confirmedAt, id],
     );
+  }
+
+  async listBatchSummaries(ownerId: string, brandId: string, limit: number, offset: number) {
+    const rows = await this.query(
+      `SELECT b.id, b.status, b.updated_at AS "updatedAt",
+              COUNT(u.id) AS "unitCount",
+              COUNT(CASE WHEN u.status = 'succeeded' THEN 1 END) AS "succeededCount"
+       FROM (
+         SELECT id, brand_id, status, updated_at FROM content_batch
+         WHERE owner_id = ? AND brand_id = ?
+         ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?
+       ) b
+       LEFT JOIN content_batch_unit u ON u.batch_id = b.id AND u.brand_id = b.brand_id
+       GROUP BY b.id, b.status, b.updated_at
+       ORDER BY b.updated_at DESC, b.id DESC`,
+      [ownerId, brandId, limit, offset],
+    );
+    return rows.map((row) => batchSummaryRow.parse(row));
   }
 
   async insertBatch(row: BatchRow) {
