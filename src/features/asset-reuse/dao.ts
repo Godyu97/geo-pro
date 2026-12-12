@@ -3,7 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import {
   SOURCE_REASONS,
   SOURCE_RIGHTS,
@@ -295,11 +295,15 @@ export async function listSourceFragmentConflicts(db: QueryConnection, brandId: 
 }
 
 export async function sourceAccessFor(db: QueryConnection, userId: string, brandId: string, now: string) {
-  const scope = await authorizeBrandActor(db, userId, brandId, "read", now);
-  if (scope && scope.ownerId !== userId) return { viewer: "member", owned: null, role: scope.role } as const;
+  const scope = await authorizeBrandViewer(db, userId, brandId, now);
+  if (scope && scope.ownerId !== userId) {
+    if (scope.isPlatformAdmin) return { viewer: "admin" } as const;
+    return { viewer: "member", owned: null, role: scope.role } as const;
+  }
+  const role = scope?.role ?? null;
   const owned = await brandOwnedBy(db, userId, brandId);
-  if (!owned || (!scope && owned.status === "active" && owned.frozenAt === null)) return null;
-  return { viewer: "owner", owned, role: scope?.role ?? null } as const;
+  if (!owned || (!role && owned.status === "active" && owned.frozenAt === null)) return null;
+  return { viewer: "owner", owned, role } as const;
 }
 
 export async function brandOwnedBy(db: QueryConnection, ownerId: string, brandId: string) {

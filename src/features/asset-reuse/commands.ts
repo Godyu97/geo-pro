@@ -51,6 +51,7 @@ export type SourceCommandOptions = {
 };
 
 type Failure = { error: Exclude<SourceError, "SESSION_REQUIRED"> };
+type SourceOriginalHistoryEntry = SourceOriginalRow & { fragments: SourceFragmentView[] };
 
 function denied(error: Failure["error"]): Failure {
   return { error };
@@ -230,7 +231,7 @@ export async function importSourceOriginals(
   });
 }
 
-async function withFragments(db: QueryConnection, brandId: string, files: readonly SourceOriginalRow[]) {
+async function withFragments(db: QueryConnection, brandId: string, files: readonly SourceOriginalRow[]): Promise<SourceOriginalHistoryEntry[]> {
   const fragments = await listSourceFragments(db, brandId, files.map((file) => file.id));
   const conflicts = await listSourceFragmentConflicts(db, brandId, fragments.map((fragment) => fragment.id));
   const conflictsByFragment = new Map<string, SourceFragmentView["conflicts"]>();
@@ -264,6 +265,17 @@ export async function listImportedOriginals(db: DatabaseConnection, userId: stri
   if (!parsed.success) return denied("INVALID_INPUT");
   const access = await sourceAccessFor(db, userId, parsed.data, now.toISOString());
   if (!access) return denied("NOT_FOUND");
+  if (access.viewer === "admin") {
+    const files = await listBrandSourceOriginals(db, parsed.data, listLimit);
+    return {
+      viewer: access.viewer,
+      canImport: false,
+      canDownload: false,
+      canManage: false,
+      canCreateFact: false,
+      files: files.map((file): SourceOriginalHistoryEntry => ({ ...file, fragments: [] })),
+    };
+  }
   const { viewer, owned, role } = access;
   const active = viewer === "member" || (owned.status === "active" && owned.frozenAt === null);
   const canImport = active && role !== null && brandDutyAllows(role, "write");

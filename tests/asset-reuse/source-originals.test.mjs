@@ -13,7 +13,7 @@ import {
 } from "../../src/features/asset-reuse/commands.ts";
 import { fragmentCandidates, importBatch, pagesFromText, sourceImportLimits } from "../../src/features/asset-reuse/rules.ts";
 import { saveApprovalPolicy, decideApproval } from "../../src/features/approval-policy/commands.ts";
-import { executeFactCommand, readFactWorkspace, withEligibleFacts } from "../../src/features/brand-facts/service.ts";
+import { canReviewOriginalFragment, executeFactCommand, readFactWorkspace, withEligibleFacts } from "../../src/features/brand-facts/service.ts";
 import { listApprovedBriefFacts } from "../../src/features/content/commands.ts";
 import { structure } from "../maintenance/helpers.mjs";
 import { BrandDao } from "../../src/features/brands/dao.ts";
@@ -335,11 +335,13 @@ for (const kind of ["sqlite", "postgresql"]) {
     const member = randomUUID();
     const otherMember = randomUUID();
     const expiredMember = randomUUID();
-    for (const userId of [owner, member, otherMember, expiredMember]) {
+    const admin = randomUUID();
+    for (const userId of [owner, member, otherMember, expiredMember, admin]) {
       await queryWithParameters(db, 'INSERT INTO "user" (id, name, email, email_verified) VALUES (?, ?, ?, ?)', [
         userId, "Fragment user", `${userId}@example.invalid`, kind === "sqlite" ? 1 : true,
       ]);
     }
+    await queryWithParameters(db, "INSERT INTO platform_account_role (user_id, role, updated_at) VALUES (?, 'admin', ?)", [admin, time]);
     const brandId = randomUUID();
     const otherBrandId = randomUUID();
     const brands = new BrandDao(db);
@@ -425,6 +427,27 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(seen.files.find((item) => item.fileName === "two.txt").fragments[0].text, text);
     assert.equal(listedTrace.queries.filter((sql) => /FROM source_original_fragment\s/.test(sql)).length, 1);
     assert.equal(listedTrace.queries.filter((sql) => sql.includes("FROM source_original_fragment_conflict")).length, 1);
+
+    const adminTrace = trace(db);
+    const adminHistory = await listImportedOriginals(adminTrace.connection, admin, brandId, now);
+    assert.deepEqual(adminHistory, {
+      viewer: "admin", canImport: false, canDownload: false, canManage: false, canCreateFact: false,
+      files: seen.files.map((item) => ({ ...item, fragments: [] })),
+    });
+    assert.equal(adminTrace.queries.some((sql) => sql.includes("source_original_fragment")), false);
+    const adminTarget = { brandId, id: two.id };
+    const adminStorageCalls = { ...storage.calls };
+    assert.deepEqual(await readSourceOriginal(db, admin, adminTarget, storageOptions), { error: "NOT_FOUND" });
+    assert.deepEqual(await presignSourceOriginal(db, admin, adminTarget, storageOptions), { error: "NOT_FOUND" });
+    assert.deepEqual(await setSourceOriginalRights(db, admin, { ...adminTarget, rights: "revoked" }), { error: "NOT_FOUND" });
+    assert.deepEqual(await importSourceOriginals(db, admin, { brandId, files: [file("admin.txt")] }, storageOptions), { error: "NOT_FOUND" });
+    const fragmentId = two.fragments[0].id;
+    assert.equal(await canReviewOriginalFragment(db, { ownerId: owner, brandId }, admin, fragmentId, time), false);
+    assert.deepEqual(await executeFactCommand(db, { ownerId: admin, brandId }, {
+      action: "createFromFragment", id: fragmentId,
+    }, () => now), { error: "notFound" });
+    assert.deepEqual(storage.calls, adminStorageCalls);
+
     const deniedTrace = trace(db);
     const denied = await listImportedOriginals(deniedTrace.connection, otherMember, brandId, now);
     assert.equal(denied.error, "NOT_FOUND");
@@ -482,6 +505,8 @@ for (const kind of ["sqlite", "postgresql"]) {
 
     const revoked = await setSourceOriginalRights(db, owner, { brandId, id: two.id, rights: "revoked" });
     assert.equal(revoked.file.rightsStatus, "revoked");
+    const adminAfterRevoke = await listImportedOriginals(db, admin, brandId, now);
+    assert.deepEqual(adminAfterRevoke.files.find((item) => item.id === two.id), { ...revoked.file, fragments: [] });
     const afterRevoke = await listImportedOriginals(db, owner, brandId, now);
     const hidden = afterRevoke.files.find((item) => item.fileName === "two.txt").fragments[0];
     assert.equal(hidden.readable, false);
