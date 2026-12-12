@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import {
   publishChannelProfileSchema,
@@ -97,14 +97,15 @@ export async function listChannelProfiles(
   now = new Date().toISOString(),
 ) {
   if (!brandIdSchema.safeParse(brandId).success) return denied("INVALID_INPUT");
-  const scope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+  const scope = await authorizeBrandViewer(db, actorId, brandId, now);
   if (!scope) return denied("NOT_FOUND");
   const brand = await new BrandDao(db).owned(scope.ownerId, brandId);
   if (!brand) return denied("NOT_FOUND");
   const versions = await new ChannelProfileDao(db).listVersions(scope.ownerId, brandId);
   return {
     brandId,
-    readOnly: brand.status !== "active" || !brandDutyAllows(scope.role, "write"),
+    role: scope.role,
+    readOnly: brand.status !== "active" || !scope.role || !brandDutyAllows(scope.role, "write"),
     versions,
   };
 }

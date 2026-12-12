@@ -140,7 +140,7 @@ export default async function ChannelVariantsPage({
   try {
     profiles = detail.canEdit
       ? await listChannelProfiles(getConnection(), session.user.id, detail.version.brandId)
-      : { brandId: detail.version.brandId, readOnly: true, versions: [] };
+      : { brandId: detail.version.brandId, role: null, readOnly: true, versions: [] };
   } catch {
     console.error("content-channel-variants-profiles-failed", { versionId });
     profiles = { error: "SERVICE_UNAVAILABLE" };

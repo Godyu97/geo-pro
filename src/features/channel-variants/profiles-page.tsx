@@ -28,12 +28,14 @@ async function loadProfiles(actorId: string, requestedBrandId: string | string[]
   let brandId = requested.data;
   try {
     const connection = getConnection();
-    const scope = await workspaceBrand(connection, actorId, requested.data, "read");
-    if (!scope) return requested.data ? { state: "error", error: "NOT_FOUND" } as const : { state: "noBrand" } as const;
-    brandId = scope.brandId;
+    if (!brandId) {
+      const scope = await workspaceBrand(connection, actorId, undefined, "read");
+      if (!scope) return { state: "noBrand" } as const;
+      brandId = scope.brandId;
+    }
     const listed = await listChannelProfiles(connection, actorId, brandId);
     if ("error" in listed) return { state: "error", error: listed.error } as const;
-    return { state: "ready", role: scope.role, ...listed } as const;
+    return { state: "ready", ...listed } as const;
   } catch {
     console.error("channel-profile-read-unavailable");
     return { state: "unavailable", brandId } as const;
