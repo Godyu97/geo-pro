@@ -342,6 +342,40 @@ test("persistent development workspace", async (t) => {
   const readOnlyCookie = await signIn(t, base, accounts?.readonly, "read-only");
   const outsiderCookie = await signIn(t, base, accounts?.outsider, "outsider");
 
+  await t.test("answer evidence links back to each saved optimization task once", async (check) => {
+    const cookie = await signIn(check, base, accounts?.member, "member");
+    const { tasks } = await readJson(await request(base, "/api/optimization/tasks", {
+      cookie, query: { ...query, status: "all", limit: 5 },
+    }), 200, "member tasks");
+    const tasksByAnswer = new Map();
+    for (const task of tasks) {
+      const page = await request(base, `/dashboard/optimization/${task.id}`, { cookie });
+      assert.equal(page.status, 200);
+      const links = (await page.text()).matchAll(/href="\/dashboard\/monitoring\/evidence\/([a-f0-9-]{36})"/gi);
+      for (const [, id] of links) {
+        if (!tasksByAnswer.has(id)) tasksByAnswer.set(id, new Set());
+        tasksByAnswer.get(id).add(task.id);
+      }
+    }
+    const answers = [...tasksByAnswer].slice(0, 5);
+    assert.ok(answers.length > 0, "Expected a task linked to an accessible saved answer.");
+    for (const [id, linkedTasks] of answers) {
+      const path = `/dashboard/monitoring/evidence/${id}`;
+      const page = await request(base, path, { cookie });
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      for (const { id: taskId } of tasks) {
+        const count = html.split(`href="/dashboard/optimization/${taskId}"`).length - 1;
+        assert.equal(count, linkedTasks.has(taskId) ? 1 : 0, "Only tasks with this source should appear, once each.");
+      }
+      for (const restricted of [readOnlyCookie, outsiderCookie]) {
+        const denied = await request(base, path, { cookie: restricted });
+        assert.ok(!(await denied.text()).includes('id="linked-tasks"'), "Restricted evidence must not show linked tasks.");
+      }
+    }
+    check.diagnostic(`Checked ${answers.length} saved answers against ${tasks.length} tasks.`);
+  });
+
   await t.test("monitoring run pages and reads enforce original answer access", async (check) => {
     const ledger = await request(base, "/dashboard/monitoring/runs", {
       cookie: readOnlyCookie, query: { ...query, track: "model_api", status: "succeeded" },

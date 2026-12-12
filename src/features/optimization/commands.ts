@@ -16,6 +16,7 @@ import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { canReadOriginalAnswer, readObservation } from "../evidence/commands.ts";
+import type { ObservationRow } from "../evidence/dao.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import type {
   BatchUpdateTasksInput,
@@ -713,6 +714,11 @@ export async function listPrioritizedTasks(
     totalCount,
     clusters,
   };
+}
+
+/** Use the original answer already authorized by readObservation, including its effective owner. */
+export async function listTasksForObservation(db: QueryConnection, observation: ObservationRow) {
+  return new OptimizationDao(db).listTasksForObservation(observation.ownerId, observation.brandId, observation.id);
 }
 
 export async function readTaskDetail(

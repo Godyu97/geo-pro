@@ -1541,6 +1541,9 @@
     "citationSave": "保存归属与状态",
     "citationSaving": "正在保存…",
     "citationSaved": "已保存引用归属与页面状态。",
+    "linkedTasks": "关联的优化任务",
+    "linkedTasksEmpty": "这条回答尚未关联优化任务。",
+    "linkedTasksUnavailable": "暂时无法读取关联的优化任务，请刷新页面重试。",
     "openOptimizationTasks": "查看优化任务"
   },
   "evidenceOverview": {

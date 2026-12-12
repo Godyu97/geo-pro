@@ -1541,6 +1541,9 @@
     "citationSave": "Save ownership & status",
     "citationSaving": "Saving…",
     "citationSaved": "Saved citation ownership and page status.",
+    "linkedTasks": "Linked optimization tasks",
+    "linkedTasksEmpty": "No optimization tasks are linked to this answer yet.",
+    "linkedTasksUnavailable": "Could not load linked optimization tasks. Reload the page to try again.",
     "openOptimizationTasks": "View optimization tasks"
   },
   "evidenceOverview": {

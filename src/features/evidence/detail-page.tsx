@@ -12,7 +12,10 @@ import { Button } from "@/components/ui/button";
 import { WorkspaceFragmentFocus } from "@/components/layout/workspace-fragment-focus";
 import { listActionDrafts } from "../optimization/action-drafts";
 import { generateOptimizationAction } from "../optimization/actions";
+import { listTasksForObservation } from "../optimization/commands";
 import { ActionDraftPanel } from "../optimization/draft-panel";
+import { optimizationDetailHref } from "../optimization/filters";
+import { TaskSummaryList } from "../optimization/task-summary";
 import { authorizeBrandActor } from "../team-access/brand-scope";
 import { AnalysisDraftPanel } from "./analysis-draft-form";
 import { CitationOwnershipForm } from "./citation-ownership-form";
@@ -60,12 +63,17 @@ export default async function EvidenceDetailPage({
 
   const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages } = detail;
   const { requestedModel, reportedModel } = officialModels ?? {};
+  const isDraft = observation.evidenceState === "draft_evidence";
   const evidenceMessages = getMessages(locale).evidence;
   const citationReturn = publicationCitationReturn(query);
-  const [actionDrafts, writeScope, returnAllowed] = await Promise.all([
+  const [actionDrafts, writeScope, returnAllowed, linkedTasks] = await Promise.all([
     listActionDrafts(getConnection(), session.user.id, observation.brandId, observation.id),
     authorizeBrandActor(getConnection(), session.user.id, observation.brandId, "write"),
     citationReturn && canReturnToPublicationCitations(getConnection(), session.user.id, citationReturn.publicationId, observation.brandId),
+    isDraft ? [] : listTasksForObservation(getConnection(), observation).catch(() => {
+      console.error("evidence-linked-tasks-read-unavailable");
+      return null;
+    }),
   ]);
   const publicationHref = citationReturn && returnAllowed
     ? `${publicationCitationsPath(citationReturn.publicationId, citationReturn.scope)}#answer-${observation.id}`
@@ -99,7 +107,7 @@ export default async function EvidenceDetailPage({
     ? answerListPath("/dashboard/monitoring/answers", preserved, parsedFilters.data)
     : overviewScopePath("/dashboard/monitoring/answers", preserved)}#answer-${observation.id}`;
   const overviewHref = overviewScopePath("/dashboard/monitoring/overview", preserved);
-  const manualContext = observation.evidenceState === "draft_evidence"
+  const manualContext = isDraft
     && observation.sourceMode === "consumer_ui"
     && (observation.captureMethod === "manual" || observation.captureMethod === "assisted")
     ? await readManualEvidenceContext(getConnection(), session.user.id, observation.brandId)
@@ -166,6 +174,20 @@ export default async function EvidenceDetailPage({
           </div>
         </dl>
       </div>
+      {!isDraft && (
+        <section aria-labelledby="linked-tasks" className="min-w-0 space-y-3">
+          <h2 id="linked-tasks" className="text-lg font-semibold">{t("linkedTasks")}</h2>
+          {linkedTasks ? (
+            <TaskSummaryList
+              items={linkedTasks.map((task) => ({ ...task, href: optimizationDetailHref(task.id) }))}
+              messages={getMessages(locale).evidenceOverview}
+              empty={t("linkedTasksEmpty")}
+            />
+          ) : (
+            <p role="alert" className="text-sm text-muted-foreground">{t("linkedTasksUnavailable")}</p>
+          )}
+        </section>
+      )}
       <section className={panelClass}>
         <h2 className="font-semibold">{t("samplingConditions")}</h2>
         <dl className="grid gap-3 text-sm wrap-anywhere sm:grid-cols-2">
@@ -377,7 +399,7 @@ export default async function EvidenceDetailPage({
         <ActionDraftPanel
           locale={locale}
           brandId={observation.brandId}
-          evidenceIds={observation.evidenceState === "draft_evidence" ? undefined : [observation.id]}
+          evidenceIds={isDraft ? undefined : [observation.id]}
           drafts={actionDrafts.drafts}
           canWrite={canWrite}
           messages={getMessages(locale).optimization}
@@ -408,7 +430,7 @@ export default async function EvidenceDetailPage({
           messages={getMessages(locale).evidence}
         />
       )}
-      {canWrite && observation.evidenceState !== "draft_evidence" ? (
+      {canWrite && !isDraft ? (
         <section className="space-y-3 rounded-2xl border px-4 py-4">
           <form action={generateOptimizationAction} className="flex flex-wrap items-center gap-3">
             <input type="hidden" name="brandId" value={observation.brandId} />

@@ -59,6 +59,8 @@ const taskRow = z.object({
   updatedAt: z.iso.datetime({ precision: 3 }),
 });
 
+const linkedTaskRow = taskRow.pick({ id: true, title: true, status: true, priorityBucket: true });
+
 const pageCheckRow = z.object({
   id: brandIdSchema,
   brandId: brandIdSchema,
@@ -294,6 +296,23 @@ export class OptimizationDao {
     return row
       ? z.object({ id: brandIdSchema, brandId: brandIdSchema, ownerId: z.string().min(1) }).parse(row)
       : null;
+  }
+
+  async listTasksForObservation(ownerId: string, brandId: string, observationId: string) {
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT t.id, t.title, t.status, t.priority_bucket AS "priorityBucket"
+       FROM optimization_task t
+       WHERE t.owner_id = ? AND t.brand_id = ? AND EXISTS (
+         SELECT 1 FROM optimization_task_evidence e
+         JOIN optimization_finding f ON f.id = e.finding_id AND f.brand_id = e.brand_id
+         WHERE e.brand_id = t.brand_id AND e.task_id = t.id
+           AND f.owner_id = t.owner_id AND f.observation_id = ?
+       )
+       ORDER BY t.updated_at DESC, t.id DESC`,
+      [ownerId, brandId, observationId],
+    );
+    return rows.map((row) => linkedTaskRow.parse(row));
   }
 
   async listFindingsForTask(task: Pick<TaskRow, "id" | "brandId" | "ownerId">) {
