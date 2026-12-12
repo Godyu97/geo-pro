@@ -720,8 +720,8 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(settings, /authorizeBrandViewer\(getConnection\(\), user\.id, parsedBrandId\.data\)/);
   assert.match(settings, /if \(scope && !scope\.isPlatformAdmin\) scopedBrandId = scope\.brandId/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/approval-policy", viewerBrandId\)/);
-  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/data-connections", scopedBrandId\)/);
-  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/sync-authorizations", scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/data-connections", viewerBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/sync-authorizations", viewerBrandId\)/);
   assert.match(settings, /notificationSettingsHref\(scopedBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/orders", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/deliveries", viewerBrandId\)/);

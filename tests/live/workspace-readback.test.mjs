@@ -376,6 +376,36 @@ test("persistent development workspace", async (t) => {
     }
   });
 
+  await t.test("administrator settings link to the selected brand's read-only connections and sync authorizations", async (check) => {
+    const settings = await request(base, "/dashboard/settings", { cookie: adminCookie, query });
+    assert.equal(settings.status, 200);
+    const links = await settings.text();
+    for (const [page, prefix, field] of [
+      ["data-connections", "connection", "data-connection-brand"],
+      ["sync-authorizations", "sync-authorization", "sync-authorization-brand"],
+    ]) {
+      const path = `/dashboard/settings/${page}`;
+      assert.ok(links.includes(`href="${path}?brandId=${brand.id}"`), `${page} link must keep the selected brand.`);
+      const read = async (cookie) => {
+        const response = await request(base, path, { cookie, query });
+        assert.equal(response.status, 200, page);
+        return response.text();
+      };
+      const ids = (html) => Array.from(html.matchAll(/<article aria-labelledby="([^"]+)"/g), ([, id]) => id)
+        .filter((id) => id.startsWith(`${prefix}-`));
+      const saved = ids(await read(ownerCookie));
+      assert.ok(saved.length > 0, `Expected saved ${page}.`);
+      for (const cookie of [adminCookie, readOnlyCookie]) {
+        const html = await read(cookie);
+        assert.ok(isDeepStrictEqual(ids(html), saved), `Viewers must see the same ${page} as the owner.`);
+        assert.ok(html.includes(`href="/dashboard/settings?brandId=${brand.id}"`));
+        assert.ok(!html.includes(`id="${field}"`));
+      }
+      assert.equal((await request(base, path, { cookie: outsiderCookie, query })).status, 404);
+      check.diagnostic(`${page}: ${saved.length} saved records`);
+    }
+  });
+
   await t.test("administrator can inspect one cross-group approval policy without managing duties", async (check) => {
     const path = "/dashboard/settings/approval-policy";
     const api = "/api/settings/approval-policy";
