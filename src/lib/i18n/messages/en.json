@@ -4559,6 +4559,7 @@
   "shares": {
     "title": "White-label shares",
     "description": "Create a controlled white-label preview from a report snapshot for an authorized brand. Access follows existing brand authorization, and every preview keeps the track, sample size, and limitations.",
+    "historyDescription": "View this brand’s share status, expiry, and associated report snapshots.",
     "backReports": "Back to reports",
     "backSettings": "Back to account settings",
     "backShares": "Back to white-label shares",
@@ -4601,6 +4602,7 @@
     "readOnlyNotice": "You have read-only access and can view or preview shares for authorized brands, without creating or revoking shares.",
     "myShares": "White-label shares",
     "statusActive": "Viewable",
+    "statusActiveHistory": "Active",
     "statusExpired": "Expired",
     "statusRevoked": "Revoked",
     "createdAt": "Recorded at",

@@ -7,7 +7,7 @@ import { brandIdSchema } from "../brands/contracts.ts";
 import { readSnapshot, readSnapshotSummaryInput, type SnapshotStorageOptions } from "../reports/commands.ts";
 import { ReportDao } from "../reports/dao.ts";
 import type { SnapshotSummaryInput } from "../reports/summary-export.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { authorizePlatformAdmin } from "../team-access/platform-role.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
@@ -109,6 +109,7 @@ async function buildShareWorkspace(
   db: QueryConnection,
   readableBrandIds: readonly string[],
   writableBrandIds: readonly string[],
+  historyOnly = false,
 ): Promise<ShareWorkspace> {
   const dao = new ShareDao(db);
   const accessDao = new TeamAccessDao(db);
@@ -124,6 +125,7 @@ async function buildShareWorkspace(
   for (const label of labels) brandNames[label.brandId] = label.name;
 
   return {
+    historyOnly,
     shares,
     brands,
     writableBrandIds: [...writableBrandIds],
@@ -159,14 +161,14 @@ export async function loadShareWorkspaceForBrand(
   now = clock(),
 ): Promise<ShareWorkspace | null> {
   if (!brandIdSchema.safeParse(brandId).success) return null;
-  const readScope = await authorizeBrandActor(db, actorId, brandId, "read", now);
+  const readScope = await authorizeBrandViewer(db, actorId, brandId, now);
   if (!readScope) return null;
 
-  const writeScope = brandDutyAllows(readScope.role, "write")
+  const writeScope = readScope.role && brandDutyAllows(readScope.role, "write")
     ? await authorizeBrandActor(db, actorId, brandId, "write", now)
     : null;
   const writableBrandIds = writeScope ? [brandId] : [];
-  return buildShareWorkspace(db, [brandId], writableBrandIds);
+  return buildShareWorkspace(db, [brandId], writableBrandIds, readScope.isPlatformAdmin);
 }
 
 export async function registerWhitelabelShare(

@@ -114,11 +114,7 @@ export function SharesPanel({
 
   return (
     <div className="min-w-0 space-y-6">
-      {workspace.brands.length === 0 ? (
-        <p className={emptyClass}>
-          {Object.keys(workspace.brandNames).length > 0 ? t("readOnlyNotice") : t("noBrands")}
-        </p>
-      ) : (
+      {workspace.brands.length > 0 && (
         <ShareForm
           key={selectedBrandId ?? "all"}
           t={t}
@@ -128,6 +124,11 @@ export function SharesPanel({
           selectedBrandId={selectedBrandId}
           returnPath={returnPath}
         />
+      )}
+      {!workspace.historyOnly && workspace.brands.length === 0 && (
+        <p className={emptyClass}>
+          {Object.keys(workspace.brandNames).length > 0 ? t("readOnlyNotice") : t("noBrands")}
+        </p>
       )}
       <section className="space-y-3" aria-labelledby="whitelabel-shares-heading">
         <h2 id="whitelabel-shares-heading" tabIndex={-1} className="scroll-mt-20 rounded-sm text-lg font-semibold focus-visible:ring-2 focus-visible:ring-ring">
@@ -141,6 +142,7 @@ export function SharesPanel({
                   share={share}
                   brandName={workspace.brandNames[share.brandId] ?? share.brandId}
                   canWrite={writableSet.has(share.brandId)}
+                  historyOnly={workspace.historyOnly}
                   expired={share.expiresAt <= now}
                   returnPath={returnPath}
                   locale={locale}
@@ -330,8 +332,8 @@ function ShareForm({
   );
 }
 
-function ShareCard({ share, brandName, canWrite, expired, returnPath, locale, t }: {
-  share: ShareView; brandName: string; canWrite: boolean; expired: boolean; returnPath: string; locale: Locale; t: Translator;
+function ShareCard({ share, brandName, canWrite, historyOnly, expired, returnPath, locale, t }: {
+  share: ShareView; brandName: string; canWrite: boolean; historyOnly: boolean; expired: boolean; returnPath: string; locale: Locale; t: Translator;
 }) {
   const router = useRouter();
   const inFlight = useRef(false);
@@ -341,7 +343,9 @@ function ShareCard({ share, brandName, canWrite, expired, returnPath, locale, t 
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirming, setConfirming] = useState(false);
   const revoked = share.revoked === 1 || notice === "revoked";
-  const viewable = !revoked && !expired;
+  const active = !revoked && !expired;
+  const canPreview = active && !historyOnly;
+  const activeStatus = historyOnly ? "statusActiveHistory" : "statusActive";
   const titleId = `whitelabel-share-${share.id}`;
 
   async function run(action: "view" | "revoke") {
@@ -384,7 +388,7 @@ function ShareCard({ share, brandName, canWrite, expired, returnPath, locale, t 
         <h3 id={titleId} ref={heading} tabIndex={-1} className="min-w-0 scroll-mt-20 rounded-sm font-semibold [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-ring">
           {brandName}
         </h3>
-        <Badge variant={viewable ? "secondary" : "outline"}>{t(revoked ? "statusRevoked" : expired ? "statusExpired" : "statusActive")}</Badge>
+        <Badge variant={active ? "secondary" : "outline"}>{t(revoked ? "statusRevoked" : expired ? "statusExpired" : activeStatus)}</Badge>
       </div>
       <dl className="grid gap-3 rounded-lg bg-muted/50 p-3 text-sm sm:grid-cols-2">
         <div>
@@ -446,7 +450,7 @@ function ShareCard({ share, brandName, canWrite, expired, returnPath, locale, t 
         </div>
       </dl>
       <div className="flex flex-wrap gap-2 empty:hidden">
-        {viewable && (
+        {canPreview && (
           <>
             <Button type="button" aria-disabled={pending !== null} className={actionClass} onClick={() => void run("view")}>
               {pending === "view" ? t("opening") : t("viewShare")}
@@ -489,7 +493,7 @@ function ShareCard({ share, brandName, canWrite, expired, returnPath, locale, t 
           </Dialog>
         )}
       </div>
-      <ShareNotice notice={!confirming && (viewable || typeof notice === "string") ? notice : null} t={t} />
+      <ShareNotice notice={!confirming && (canPreview || typeof notice === "string") ? notice : null} t={t} />
     </article>
   );
 }

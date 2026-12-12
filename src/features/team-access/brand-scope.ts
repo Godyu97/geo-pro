@@ -208,7 +208,6 @@ const brandScopedWorkspacePaths = new Set([
   "/dashboard/commercial/orders",
   "/dashboard/commercial/entitlements",
   "/dashboard/settings/approval-policy",
-  "/dashboard/reports/shares",
 ]);
 const brandViewerWorkspacePaths = new Set([
   "/dashboard/monitoring/alerts",
@@ -216,6 +215,7 @@ const brandViewerWorkspacePaths = new Set([
   "/dashboard/monitoring/competitors",
   "/dashboard/monitoring/plans",
   "/dashboard/monitoring/protocols",
+  "/dashboard/reports/shares",
 ]);
 
 export async function scopedWorkspaceBrandUnavailable(

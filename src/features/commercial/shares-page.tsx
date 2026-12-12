@@ -58,7 +58,9 @@ export default async function SharesPage({
           <p className="text-sm font-medium [overflow-wrap:anywhere]">{selectedBrandName}</p>
         ) : null}
         {workspace ? (
-          <p className="max-w-2xl text-sm leading-6 text-muted-foreground">{t("description")}</p>
+          <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
+            {t(workspace.historyOnly ? "historyDescription" : "description")}
+          </p>
         ) : (
           <p role="alert" className="text-sm leading-6 text-destructive">{t("SERVICE_UNAVAILABLE")}</p>
         )}
@@ -80,7 +82,7 @@ export default async function SharesPage({
                   <Link href={reportsHref} prefetch={false}>{t("openReports")}</Link>
                 </Button>
               )}
-              {!hasBrands && !hasShares && (
+              {!workspace.historyOnly && !hasBrands && !hasShares && (
                 <Button asChild className={actionClass}>
                   <Link href="/dashboard/brands" prefetch={false}>{t("openBrands")}</Link>
                 </Button>
@@ -91,9 +93,11 @@ export default async function SharesPage({
               <Link href={reloadHref} prefetch={false}>{t("reload")}</Link>
             </Button>
           )}
-          <Button asChild variant="outline" className={actionClass}>
-            <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
-          </Button>
+          {!workspace?.historyOnly && (
+            <Button asChild variant="outline" className={actionClass}>
+              <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
+            </Button>
+          )}
           <Button asChild variant="ghost" className={actionClass}>
             <Link href={reportsHref} prefetch={false}>{t("backReports")}</Link>
           </Button>

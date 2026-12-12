@@ -4559,6 +4559,7 @@
   "shares": {
     "title": "白标分享",
     "description": "从已授权品牌的报告快照创建受控白标预览，沿用已有品牌授权。预览保留轨道、样本量和限制说明。",
+    "historyDescription": "只读查看此品牌的分享状态、到期时间和关联报告快照。",
     "backReports": "返回报告",
     "backSettings": "返回账户设置",
     "backShares": "返回白标分享",
@@ -4601,6 +4602,7 @@
     "readOnlyNotice": "当前为只读授权，可查看并预览已授权品牌的白标分享，不能新建或撤销。",
     "myShares": "白标分享列表",
     "statusActive": "可查看",
+    "statusActiveHistory": "有效",
     "statusExpired": "已到期",
     "statusRevoked": "已撤销",
     "createdAt": "记录时间",

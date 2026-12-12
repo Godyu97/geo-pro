@@ -223,6 +223,26 @@ test("persistent development workspace", async (t) => {
     check.diagnostic(`Saved intervention batch: ${admin.batch.status}; pages: ${admin.batch.pages.length}`);
   });
 
+  await t.test("platform administrator can read cross-group white-label share history", async (check) => {
+    assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
+      "The persisted administrator and the selected brand must be in different groups.");
+    const path = "/dashboard/reports/shares";
+    const ownerPage = await request(base, path, { cookie: ownerCookie, query });
+    const adminPage = await request(base, path, { cookie: adminCookie, query });
+    assert.equal(ownerPage.status, 200, "owner share history");
+    assert.equal(adminPage.status, 200, "administrator share history");
+    const shareIds = (html) => Array.from(html.matchAll(/<article aria-labelledby="whitelabel-share-([a-zA-Z0-9-]+)"/g), ([, id]) => id);
+    const ownerShares = shareIds(await ownerPage.text());
+    assert.ok(ownerShares.length > 0, "The selected brand must have saved shares.");
+    assert.ok(isDeepStrictEqual(shareIds(await adminPage.text()), ownerShares),
+      "The administrator must see the same share records as the owner.");
+    const unscoped = await request(base, path, { cookie: adminCookie });
+    assert.equal(unscoped.status, 200, "unscoped administrator share history");
+    assert.ok(shareIds(await unscoped.text()).every((id) => !ownerShares.includes(id)),
+      "Cross-group share history requires an explicit brand.");
+    check.diagnostic(`Saved shares returned: ${ownerShares.length}`);
+  });
+
   await t.test("content briefs and versions support filtered readback", async (check) => {
     const unfiltered = await readJson(await request(base, "/api/content", { cookie: ownerCookie, query }), 200, "unfiltered content");
     assert.ok(Array.isArray(unfiltered.briefs) && Array.isArray(unfiltered.versions));
@@ -261,5 +281,9 @@ test("persistent development workspace", async (t) => {
     const observations = await readJson(await request(base, "/api/reports/observations", { cookie, query }), 404, "outsider observation request");
     assert.equal(observations.error?.code, "NOT_FOUND");
     assert.ok(!("observations" in observations), "Outsider responses must not include observation rows.");
+    const shares = await request(base, "/dashboard/reports/shares", { cookie, query });
+    assert.equal(shares.status, 404, "outsider share history");
+    assert.ok(!(await shares.text()).includes('<article aria-labelledby="whitelabel-share-'),
+      "Outsider page must not render share cards.");
   });
 });

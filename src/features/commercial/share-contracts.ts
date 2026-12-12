@@ -87,6 +87,7 @@ export type ShareRead = {
 };
 
 export type ShareWorkspace = {
+  historyOnly: boolean;
   shares: ShareView[];
   brands: { id: string; name: string }[];
   writableBrandIds: string[];
