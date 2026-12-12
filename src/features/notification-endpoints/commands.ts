@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
-import { authorizeBrandActor, workspaceBrand, type BrandScope } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, workspaceBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import { notifyNext } from "../external-connections/rules.ts";
@@ -63,7 +63,7 @@ export async function listNotificationEndpoints(
 ): Promise<NotificationEndpointList | { error: "NOT_FOUND" }> {
   return db.transaction(async (tx) => {
     const now = systemClock();
-    const scope = await workspaceBrand(tx, actorId, requestedBrandId, "read", now);
+    const scope = await workspaceBrandViewer(tx, actorId, requestedBrandId, now);
     if (!scope) {
       if (requestedBrandId) return { error: "NOT_FOUND" };
       return { brandId: null, brands: [], canWrite: false, endpoints: [] };
@@ -74,7 +74,7 @@ export async function listNotificationEndpoints(
     const ids = [...new Set([scope.brandId, ...accessible.map((brand) => brand.brandId)])];
     const labels = new Map((await access.brandLabels(ids)).map((brand) => [brand.brandId, brand.name]));
     const brands = ids.map((id) => ({ id, name: labels.get(id) ?? id }));
-    const canWrite = Boolean(await authorizeBrandActor(tx, actorId, scope.brandId, "write", now));
+    const canWrite = !scope.isPlatformAdmin && Boolean(await authorizeBrandActor(tx, actorId, scope.brandId, "write", now));
 
     const dao = new NotificationEndpointDao(tx);
     const endpoints = await dao.endpointsForBrand(scope);
@@ -96,7 +96,10 @@ export async function getNotificationEndpoint(
 ): Promise<EndpointResult> {
   return db.transaction(async (tx) => {
     const dao = new NotificationEndpointDao(tx);
-    const scope = await endpointScope(tx, dao, actorId, endpointId, requestedBrandId);
+    // Cross-group access requires an explicit brand. Legacy links stay limited to brand actors.
+    const scope = requestedBrandId
+      ? await authorizeBrandViewer(tx, actorId, requestedBrandId)
+      : await endpointScope(tx, dao, actorId, endpointId);
     if (!scope) return { error: "NOT_FOUND" };
     const endpoint = await dao.endpoint(scope, endpointId);
     if (!endpoint) return { error: "NOT_FOUND" };

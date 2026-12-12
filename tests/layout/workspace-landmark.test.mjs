@@ -700,7 +700,7 @@ test("monitoring/new, connector-events, crawler-visits and share preview preserv
   assert.match(sharePreviewPage, /href=\{`\/dashboard\/reports\$\{brandQuery\}`\}/);
 });
 
-test("brand readiness, settings, commercial, approval policy, data connections, and shares preserve authorized brandId round-trips", () => {
+test("brand readiness, settings, commercial, approval policy, data connections, notifications, and shares preserve authorized brandId round-trips", () => {
   const readiness = read("../../src/features/monitoring/brand-readiness.tsx");
   const settings = read("../../src/features/account/settings-page.tsx");
   const capabilitiesPanel = read("../../src/features/capabilities/settings-panel.tsx");
@@ -722,7 +722,7 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/approval-policy", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/data-connections", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/sync-authorizations", viewerBrandId\)/);
-  assert.match(settings, /notificationSettingsHref\(scopedBrandId\)/);
+  assert.match(settings, /notificationSettingsHref\(viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/orders", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/deliveries", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/entitlements", viewerBrandId\)/);

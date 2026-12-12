@@ -406,6 +406,46 @@ test("persistent development workspace", async (t) => {
     }
   });
 
+  await t.test("administrator can review local notification receipts only for an explicitly selected cross-group brand", async (check) => {
+    const path = "/dashboard/settings/notifications";
+    const api = "/api/settings/notifications";
+    const settings = await request(base, "/dashboard/settings", { cookie: adminCookie, query });
+    assert.equal(settings.status, 200);
+    assert.ok((await settings.text()).includes(`href="${path}?brandId=${brand.id}"`));
+
+    const owner = await readJson(await request(base, api, { cookie: ownerCookie, query }), 200, "owner endpoints");
+    const saved = owner.endpoints.find((row) => row.status === "revoked"
+      && row.deliveries.some((entry) => entry.sent) && row.deliveries.some((entry) => !entry.sent));
+    assert.ok(saved, "Expected a revoked endpoint with both allowed and denied local checks.");
+    assert.ok(saved.brandId === brand.id && saved.mode === "local_receipt");
+    assert.ok(saved.deliveries.every((row) => row.mode === "local_receipt"));
+    const allowed = saved.deliveries.filter((row) => row.sent).length;
+    const detail = `${api}/${saved.id}`;
+    for (const cookie of [adminCookie, readOnlyCookie]) {
+      const page = await request(base, path, { cookie, query });
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      assert.ok(html.includes(`href="/dashboard/settings?brandId=${brand.id}"`));
+      assert.ok(html.includes(`id="notification-endpoint-${saved.id}"`));
+      assert.ok(!html.includes('id="notification-endpoint-label"') && !html.includes('name="body"'));
+      const list = await readJson(await request(base, api, { cookie, query }), 200, "viewer endpoints");
+      assert.ok(list.brandId === brand.id && list.canWrite === false && isDeepStrictEqual(list.endpoints, owner.endpoints));
+      const result = await readJson(await request(base, detail, { cookie, query }), 200, "viewer receipt history");
+      assert.ok(isDeepStrictEqual(result.endpoint, saved));
+      const denied = await request(base, `${detail}/revoke`, { cookie, query, method: "POST", body: {} });
+      assert.equal(denied.status, cookie === adminCookie ? 404 : 403);
+    }
+    const unscoped = await readJson(await request(base, api, { cookie: adminCookie }), 200, "unscoped endpoints");
+    assert.ok(!unscoped.brands.some((row) => row.id === brand.id));
+    assert.equal((await request(base, detail, { cookie: adminCookie })).status, 404);
+    for (const url of [path, api, detail]) {
+      assert.equal((await request(base, url, { cookie: outsiderCookie, query })).status, 404);
+    }
+    const reread = await readJson(await request(base, detail, { cookie: ownerCookie }), 200, "owner receipt history");
+    assert.ok(isDeepStrictEqual(reread.endpoint, saved));
+    check.diagnostic(`Revoked endpoint local checks: ${allowed} allowed, ${saved.deliveries.length - allowed} denied`);
+  });
+
   await t.test("administrator can inspect one cross-group approval policy without managing duties", async (check) => {
     const path = "/dashboard/settings/approval-policy";
     const api = "/api/settings/approval-policy";
