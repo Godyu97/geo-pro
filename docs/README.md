@@ -24,6 +24,7 @@
 | --- | --- |
 | 用户、目标和产品范围 | [Intent](00-PRODUCT-INTENT.md)、[PRD](02-产品需求文档-PRD.md) |
 | 公共行为、指标或证据资格 | [公共 SPEC](04-产品功能规格-SPEC.md)、[指标与证据合同](07-指标与证据合同.md) 的相关章节 |
+| GEO 检测怎样使用 LLM 与 Web Search | [产品需求](02-产品需求文档-PRD.md#geo-web-search)、[技术方案与厂商接口](references/geo-web-search.md)、[搜索资格](07-指标与证据合同.md#search-eligibility)、[验收判例](08-验收场景与样例.md#web-search-checks) |
 | 具体需求及验收 | 按目标 ID 读取 [M0](specs/M0.md)、[M1](specs/M1.md) 或 [M2](specs/M2.md) 规格，对应 [M0](tasks/M0.md)、[M1](tasks/M1.md)、[M2](tasks/M2.md) 任务 |
 | 实测范围与里程碑 | [验收场景与样例](08-验收场景与样例.md)、[验收计划](05-里程碑与验收计划.md) |
 | 追溯选型和产品取舍 | [新旧功能评审](01-项目立项与方案审查总览.md)、[大陆 GEO 调研](03-中国大陆GEO可行性调研报告.md) |

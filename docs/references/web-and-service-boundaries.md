@@ -173,7 +173,7 @@ last_verified: 2026-12-09
 
 - 新模型接入采用 OpenAI Responses API。通用适配器是 `src/lib/ai/responses.ts`，请求的服务端路径为 `POST ${OPENAI_BASE_URL}/responses`。
 - 通用服务配置由 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL` 提供。开发配置来自私有环境。模型、能力结构和日志字段按当前适配契约核对。
-- 官方采样使用 `src/features/monitoring/official-port.ts` 和专用 `GEO_OFFICIAL_SAMPLING_*` 配置，关联已核验的通道能力、价格、冻结 scope 和证据回执。
+- 官方采样使用 `src/features/monitoring/official-port.ts` 和专用 `GEO_OFFICIAL_SAMPLING_*` 配置，关联已核验的通道能力、价格、冻结 scope 和证据回执。涉及原生搜索、独立检索或调用费用时，先看 [GEO 检测中的 LLM 与 Web Search](geo-web-search.md) 的实际端口与厂商差异。
 - 普通建议与正式采样使用各自的权限和输出合同。AI 草案须经相应的用户确认流程，事实、内容审核、额度和外部动作在各自领域核验。
 - 模型行为使用获准的真实范围验证。发起新调用前核对权限、模型、可接受费用与数据，实测记录脱敏回执。
 - Responses API 冒烟只核验实际配置的通用连接。正式采样能力、真实外部结果和费用需对应受控测试和回执。
