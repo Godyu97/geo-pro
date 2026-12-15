@@ -54,6 +54,7 @@ const codeKey: Record<MonitoringError, MonitoringFailureStepKey> = {
   NOT_FOUND: "nextStepNotFound",
   INVALID_INPUT: "nextStepReview",
   OPERATION_CONFLICT: "nextStepReview",
+  SEARCH_UNVERIFIED: "nextStepAdjustScope", FORCE_UNSUPPORTED: "nextStepAdjustScope", POLICY_MISMATCH: "nextStepAdjustScope",
   CHANNEL_UNVERIFIED: "nextStepVerifyChannel",
   PREVIEW_EXPIRED: "nextStepRefreshPreview",
   VERSION_CONFLICT: "nextStepRefreshPreview",

@@ -192,7 +192,7 @@ export default async function MonitoringRunPage({ params, searchParams }: {
               </dd>
             </div>
             <div><dt className="text-muted-foreground">{t("samplingTarget")}</dt><dd className="wrap-anywhere">{t("scope", { region: result.region, language: result.language })}</dd></div>
-            <div><dt className="text-muted-foreground">{t("network")}</dt><dd>{t(result.requestedNetworkMode === "on" ? "networkOn" : result.requestedNetworkMode === "off" ? "networkOff" : "networkUnknown")}</dd></div>
+            <div><dt className="text-muted-foreground">{t("network")}</dt><dd>{result.searchPolicy ? t(result.searchPolicy) : t(result.requestedNetworkMode === "on" ? "networkOn" : result.requestedNetworkMode === "off" ? "networkOff" : "networkUnknown")}</dd></div>
             <div>
               <dt className="text-muted-foreground">{t("frozenBrandLabel")}</dt>
               <dd className="wrap-anywhere">

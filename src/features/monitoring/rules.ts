@@ -23,6 +23,7 @@ export function previewMaterial(snapshot: PreviewSnapshot) {
     snapshot.promptSetVersion,
     snapshot.repeats,
     snapshot.requestedNetworkMode,
+    ...(snapshot.searchPolicy ? [snapshot.searchPolicy] : []),
     channels.map((item) => `${item.channelId}.${item.version}`).join(","),
     snapshot.grantVersion ?? "",
     snapshot.ceiling ? `${snapshot.ceiling.currency}:${snapshot.ceiling.upperMinor}` : "",

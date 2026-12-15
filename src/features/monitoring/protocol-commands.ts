@@ -1,5 +1,6 @@
 import "server-only";
 
+import { matchesProtocol } from "../../lib/ai/native-search.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
@@ -43,6 +44,7 @@ function toView(row: SamplingProtocolRecord): SamplingProtocolView {
     version: row.version,
     status: row.status,
     newSessionRequired: row.newSessionRequired === 1,
+    searchPolicy: row.searchPolicy,
     searchRequired: row.searchRequired === 1,
     targetRegion: row.targetRegion,
     timezone: row.timezone,
@@ -65,6 +67,7 @@ function sameFields(left: SamplingProtocolRecord, right: SamplingProtocolRecord)
     && left.fingerprint === right.fingerprint
     && left.operationId === right.operationId
     && left.newSessionRequired === right.newSessionRequired
+    && left.searchPolicy === right.searchPolicy
     && left.searchRequired === right.searchRequired
     && left.targetRegion === right.targetRegion
     && left.timezone === right.timezone
@@ -174,6 +177,7 @@ export async function createSamplingProtocol(
       version: 1,
       newSessionRequired: flag(input.newSessionRequired),
       searchRequired: flag(input.searchRequired),
+      searchPolicy: input.searchPolicy ?? null,
       targetRegion: input.targetRegion,
       timezone: input.timezone,
       status: "draft",
@@ -240,6 +244,7 @@ export async function freezeSamplingProtocol(
       version,
       newSessionRequired: flag(input.newSessionRequired),
       searchRequired: flag(input.searchRequired),
+      searchPolicy: input.searchPolicy ?? null,
       targetRegion: input.targetRegion,
       timezone: input.timezone,
       status: "frozen",
@@ -283,6 +288,7 @@ export async function pinSamplingProtocol(
       if (existing.protocolId === version.protocolId && existing.version === version.version) return { pin: toPin(existing, version) };
       return failed("PIN_CONFLICT");
     }
+    if (!matchesProtocol(version.searchPolicy, run.searchPolicy)) return failed("PIN_CONFLICT");
     await dao.insertPin({
       runId,
       brandId: run.brandId,

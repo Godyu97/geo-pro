@@ -25,6 +25,7 @@ export const capabilityVersion = pgTable("capability_version", {
   mode: text("mode").notNull(),
   modelVersion: text("model_version").notNull(),
   availability: text("availability").notNull(),
+  nativeSearch: text("native_search"),
   searchRequired: integer("search_required").notNull(),
   citationCapability: text("citation_capability").notNull(),
   regionTarget: text("region_target").notNull(),

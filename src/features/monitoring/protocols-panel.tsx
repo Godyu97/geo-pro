@@ -163,7 +163,7 @@ export function ProtocolsPanel({ brands, protocols, pins, runs, labels, messages
                               </div>
                               <div className="min-w-0">
                                 <dt className="text-xs text-muted-foreground">{t("searchRequired")}</dt>
-                                <dd>{protocol.searchRequired ? t("searchOn") : t("searchOff")}</dd>
+                                <dd>{protocol.searchRequired ? t("searchOn") : t("searchOff")} · {t(protocol.searchPolicy ?? "unspecified")}</dd>
                               </div>
                             </dl>
                             {protocol.status === "frozen" && (
@@ -213,6 +213,7 @@ function CreateForm({ brands, labelFor, t, returnPath }: {
       operationId: createOperationId(),
       brandId: String(data.get("brandId") ?? ""),
       newSessionRequired: data.get("newSessionRequired") === "on",
+      searchPolicy: data.get("searchPolicy") || undefined,
       searchRequired: data.get("searchRequired") === "on",
       targetRegion: String(data.get("targetRegion") ?? ""),
       timezone: String(data.get("timezone") ?? ""),
@@ -263,6 +264,7 @@ function CreateForm({ brands, labelFor, t, returnPath }: {
             <input name="newSessionRequired" type="checkbox" className="mt-1" defaultChecked onClick={(event) => { if (pending) event.preventDefault(); }} />
             <span>{t("newSession")}</span>
           </label>
+          <PolicySelect t={t} />
           <div className="space-y-1 text-sm">
             <label className="flex min-w-0 items-start gap-2 leading-6">
               <input name="searchRequired" type="checkbox" className="mt-1" onClick={(event) => { if (pending) event.preventDefault(); }} />
@@ -317,6 +319,20 @@ function CreateForm({ brands, labelFor, t, returnPath }: {
   );
 }
 
+function PolicySelect({ t, value }: { t: Translator; value?: SamplingProtocolView["searchPolicy"] }) {
+  return (
+    <label className="min-w-0 space-y-1.5 text-sm">
+      <span>{t("policy")}</span>
+      <select name="searchPolicy" defaultValue={value ?? ""} className={selectClass}>
+        <option value="">{t("unspecified")}</option>
+        <option value="off">{t("off")}</option>
+        <option value="auto">{t("auto")}</option>
+        <option value="forced">{t("forced")}</option>
+      </select>
+    </label>
+  );
+}
+
 function FreezeForm({ protocol, t, returnPath }: { protocol: SamplingProtocolView; t: Translator; returnPath: string }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
@@ -329,6 +345,7 @@ function FreezeForm({ protocol, t, returnPath }: { protocol: SamplingProtocolVie
     const parsed = freezeSamplingProtocolSchema.safeParse({
       operationId: createOperationId(),
       newSessionRequired: data.get("newSessionRequired") === "on",
+      searchPolicy: data.get("searchPolicy") || undefined,
       searchRequired: data.get("searchRequired") === "on",
       targetRegion: String(data.get("targetRegion") ?? ""),
       timezone: String(data.get("timezone") ?? ""),
@@ -365,6 +382,7 @@ function FreezeForm({ protocol, t, returnPath }: { protocol: SamplingProtocolVie
   return (
     <form key={`${protocol.id}:${protocol.version}:${protocol.status}`} onSubmit={submit} className="grid min-w-0 gap-3 border-t pt-4">
       <h4 className="font-medium">{t("freezeTitle")}</h4>
+      <PolicySelect t={t} value={protocol.searchPolicy} />
       <NoticeBanner notice={notice} />
       <label className="flex min-w-0 items-start gap-2 text-sm leading-6">
         <input name="newSessionRequired" type="checkbox" className="mt-1" defaultChecked={protocol.newSessionRequired} onClick={(event) => { if (pending) event.preventDefault(); }} />

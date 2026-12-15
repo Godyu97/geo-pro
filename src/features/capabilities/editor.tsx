@@ -44,6 +44,7 @@ export function CapabilityEditor({
   const t = createTranslator(locale, messages);
   const router = useRouter();
   const [channelId, setChannelId] = useState("");
+  const [tool, setTool] = useState("");
   const [status, setStatus] = useState("candidate");
   const [feedback, setFeedback] = useState<"recorded" | "recordFailed" | "error" | null>(null);
   const [error, setError] = useState("");
@@ -68,6 +69,10 @@ export function CapabilityEditor({
       productEntry: String(data.get("productEntry") ?? ""),
       mode: String(data.get("mode") ?? ""),
       modelVersion: String(data.get("modelVersion") ?? ""),
+      ...(data.get("tool") && { nativeSearch: {
+        tool: data.get("tool"), version: data.get("toolVersion"),
+        forced: data.has("forced"), includeSources: data.has("includeSources"),
+      } }),
       availability: String(data.get("availability") ?? ""),
       searchRequired: data.get("searchRequired") === "1" ? 1 : 0,
       citationCapability: String(data.get("citationCapability") ?? ""),
@@ -113,7 +118,8 @@ export function CapabilityEditor({
         <textarea id={name} name={name} defaultValue={defaultValue} required
           className="min-h-20 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm" />
       ) : (
-        <Input id={name} name={name} defaultValue={defaultValue} required />
+        <Input id={name} name={name} defaultValue={defaultValue} required
+          onChange={["productEntry", "mode", "modelVersion"].includes(name) ? () => setTool("") : undefined} />
       )}
     </div>
   );
@@ -123,7 +129,7 @@ export function CapabilityEditor({
       <div className="min-w-0 space-y-1">
         <Label htmlFor="channel">{t("existingChannel")}</Label>
         <select id="channel" className="h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2 text-sm"
-          value={channelId} onChange={(event) => setChannelId(event.target.value)}>
+          value={channelId} onChange={(event) => { setChannelId(event.target.value); setTool(""); }}>
           <option value="">{t("newChannel")}</option>
           {channels.map((item) => (
             <option key={item.channelId} value={item.channelId}>{item.displayName} · v{item.version}</option>
@@ -158,6 +164,20 @@ export function CapabilityEditor({
       {field("productEntry", t("productEntry"), selected?.productEntry ?? "")}
       {field("mode", t("mode"), selected?.mode ?? "")}
       {field("modelVersion", t("modelVersion"), selected?.modelVersion ?? "unknown")}
+      <fieldset className="grid min-w-0 gap-2 rounded-lg border p-3 text-sm">
+        <legend>{t("nativeVerification")}</legend>
+        <p className="text-muted-foreground">{t("nativeHint")}</p>
+        <select name="tool" value={tool} onChange={(event) => setTool(event.target.value)} aria-label={t("nativeVerification")} className="min-w-0 rounded-md border bg-background p-2">
+          <option value="">{t("textOnly")}</option>
+          <option value="web_search">web_search</option>
+          <option value="deepseek_web_search">deepseek_web_search</option>
+        </select>
+        {tool && <label key={tool}>{t("toolVersion")}<Input name="toolVersion" maxLength={80} required /></label>}
+        {tool === "web_search" && <>
+          <label><input type="checkbox" name="forced" /> {t("forceVerified")}</label>
+          <label><input type="checkbox" name="includeSources" /> {t("sourcesVerified")}</label>
+        </>}
+      </fieldset>
       {field("availability", t("availability"), selected?.availability ?? "")}
       {field("regionTarget", t("regionTarget"), selected?.regionTarget ?? "")}
       {field("regionActual", t("regionActual"), selected?.regionActual ?? "unknown")}

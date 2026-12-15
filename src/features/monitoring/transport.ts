@@ -1,3 +1,4 @@
+import type { NativeSearch, SearchPolicy } from "../../lib/ai/native-search.ts";
 import type { OfficialSample } from "../../lib/ai/official-sampling.ts";
 
 export type { OfficialCitation, OfficialCitationState, OfficialNetworkTrigger, OfficialSample } from "../../lib/ai/official-sampling.ts";
@@ -8,6 +9,7 @@ export type SamplingRequest = {
   channelId: string;
   ordinal: number;
   questionText?: string;
+  searchPolicy?: SearchPolicy | null;
   requestedNetworkMode?: "on" | "off" | "unknown";
   upperMinor?: number | null;
   currency?: string | null;
@@ -20,6 +22,7 @@ export type SamplingRequest = {
     productEntry: string;
     modelVersion: string;
     citationCapability: "complete" | "partial" | "unsupported";
+    nativeSearch?: NativeSearch | null;
     searchRequired: 0 | 1;
     verifiedAt: string | null;
     expiresAt: string | null;

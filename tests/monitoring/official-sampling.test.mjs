@@ -17,6 +17,9 @@ import { updateQuota } from "../../src/features/quotas/commands.ts";
 import { interpretOfficialPayload, officialSamplingConfigSchema, parseOfficialReceipt, safeFailureOfficialSample, serializeOfficialReceipt } from "../../src/lib/ai/official-sampling.ts";
 import { answerProtocolQuality } from "../../src/features/evidence/metrics.ts";
 import { classifyLabels, fingerprintAnswer, officialAttemptCapture, officialSearchEvidence } from "../../src/features/evidence/rules.ts";
+import { matchesProtocol, searchBlocker } from "../../src/lib/ai/native-search.ts";
+import { samplingProtocolFingerprint } from "../../src/features/monitoring/protocol.ts";
+import { previewToken, runFingerprint } from "../../src/features/monitoring/rules.ts";
 import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
@@ -64,7 +67,8 @@ async function verifiedChannel(db, operator, when, expiresAt) {
   const api = recorded.data.after;
   const verified = await recordCapability(db, operator, capability(operator, {
     expectedVersion: 1, channelId: api.channelId, reason: "verification", status: "verified",
-    verifiedAt: when, expiresAt, publicVisible: 0,
+    verifiedAt: when, expiresAt, publicVisible: 0, searchRequired: 0,
+    nativeSearch: { tool: "web_search", version: "1", forced: false, includeSources: false },
   }), () => when);
   return verified.data.after;
 }
@@ -214,6 +218,64 @@ async function listen(handler) {
     },
   };
 }
+
+test("search policy is frozen separately from the observed-search requirement", () => {
+  const channel = { modelVersion: "deepseek-flash", searchRequired: 0 };
+  const auto = { ...channel, nativeSearch: { tool: "deepseek_web_search", version: "1", forced: false, includeSources: false } };
+  assert.equal(searchBlocker([auto, channel], "auto"), "SEARCH_UNVERIFIED");
+  assert.equal(searchBlocker([auto], "forced"), "FORCE_UNSUPPORTED");
+  assert.equal(searchBlocker([auto], "auto"), null);
+  assert.equal(searchBlocker([{ ...auto, searchRequired: 1 }], "off"), "NETWORK_REQUIRED");
+  assert.equal(matchesProtocol("forced", "auto"), false);
+  assert.equal(matchesProtocol(null, "auto"), false);
+  assert.equal(matchesProtocol(null, "off"), true);
+  const protocol = { newSessionRequired: true, searchRequired: true, targetRegion: "CN", timezone: "Asia/Shanghai" };
+  const scope = { requestedNetworkMode: "on", channels: [{ channelId: randomUUID(), version: 1 }] };
+  for (const fingerprint of [
+    (searchPolicy) => samplingProtocolFingerprint({ ...protocol, searchPolicy }),
+    (searchPolicy) => previewToken({ ...scope, searchPolicy }, secret),
+    (searchPolicy) => runFingerprint({ ...scope, searchPolicy }),
+  ]) assert.notEqual(fingerprint("auto"), fingerprint("forced"));
+});
+
+test("native search uses only the verified Responses fields and never falls back", async (t) => {
+  const server = await listen((_req, res) => { res.writeHead(400); res.end("{}"); });
+  t.after(() => server.close());
+  const port = createOfficialSamplingPort({
+    baseUrl: server.baseUrl, apiKey, productEntry: "official-responses",
+    priceTable: { ...priceTable, models: { ...priceTable.models, "deepseek-flash": priceTable.models["fixture-model"] } },
+  });
+  const channelId = randomUUID();
+  const web = { tool: "web_search", version: "1", forced: true, includeSources: true };
+  const deep = { tool: "deepseek_web_search", version: "1", forced: false, includeSources: false };
+  const send = (modelVersion, nativeSearch, searchPolicy, requestedNetworkMode = "on") => port.sample({
+    slotId: randomUUID(), questionId: randomUUID(), channelId, ordinal: 1, now: time,
+    requestedNetworkMode, searchPolicy, questionText: "OK", currency: "CNY", upperMinor: 100,
+    capability: {
+      channelId, version: 2, kind: "model_api", status: "verified", productEntry: "official-responses",
+      modelVersion, nativeSearch, citationCapability: "partial", searchRequired: 0, verifiedAt: time, expiresAt: later,
+    },
+  });
+  await send("fixture-model", null, "auto");
+  await send("deepseek-flash", web, "auto");
+  await send("deepseek-flash", deep, "forced");
+  await send("fixture-model", web, "forced", "off");
+  await send("fixture-model", web, undefined);
+  assert.equal(server.requests.length, 0);
+
+  await send("fixture-model", web, "auto");
+  await send("fixture-model", web, "forced");
+  await send("deepseek-flash", deep, "auto");
+  await send("fixture-model", web, "off", "off");
+  const plain = { model: "fixture-model", input: "OK", store: false, max_output_tokens: 1200 };
+  const withSources = { ...plain, tools: [{ type: "web_search" }], include: ["web_search_call.action.sources"] };
+  assert.deepEqual(server.requests.map(({ body }) => body), [
+    { ...withSources, tool_choice: "auto" },
+    { ...withSources, tool_choice: { type: "web_search" } },
+    { ...plain, model: "deepseek-flash", tools: [{ type: "deepseek_web_search" }], tool_choice: "auto" },
+    plain,
+  ]);
+});
 
 test("official adapter stays closed without config and does not follow redirects", async () => {
   const eligible = {
@@ -895,7 +957,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal((await executeMonitoringRun(db, owner, manual.id, port, clock)).error, "REAL_CHANNEL_CLOSED");
 
     const protocolDraft = {
-      newSessionRequired: false, searchRequired: true, targetRegion: "CN", timezone: "Asia/Shanghai",
+      newSessionRequired: false, searchRequired: true, searchPolicy: "auto", targetRegion: "CN", timezone: "Asia/Shanghai",
     };
     const created = await createSamplingProtocol(db, owner, { ...protocolDraft, operationId: randomUUID(), brandId: brand }, clock);
     assert.equal(created.error, undefined, created.error);
@@ -905,8 +967,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const linked = await pinSamplingProtocol(db, owner, incompatible.id, {
       protocolId: frozen.protocol.protocolId, version: frozen.protocol.version,
     }, clock);
-    assert.equal(linked.error, undefined, linked.error);
-    assert.equal((await executeMonitoringRun(db, owner, incompatible.id, port, clock)).error, "NETWORK_REQUIRED");
+    assert.equal(linked.error, "PIN_CONFLICT");
     assert.equal(server.requests.length, protocolMark);
 
     const providerPayload = payload("CONTROLS", { network_trigger: "not_triggered", citations: [] });
@@ -928,7 +989,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const compatibleResult = await executeMonitoringRun(db, owner, compatible.id, controlPort, clock);
     assert.equal(compatibleResult.status, "succeeded");
     assert.equal(controlRequests, 3);
-    assert.equal(controlServer.requests.every(({ body }) => Object.keys(body).sort().join(",") === "input,max_output_tokens,model,store,tools"
+    assert.equal(controlServer.requests.every(({ body }) => Object.keys(body).sort().join(",") === "input,max_output_tokens,model,store,tool_choice,tools" && body.tool_choice === "auto"
       && body.max_output_tokens === 1200 && body.store === false && body.tools[0].type === "web_search"
       && content.questions.some((question) => question.text === body.input)), true);
 

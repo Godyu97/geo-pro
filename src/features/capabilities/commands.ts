@@ -1,5 +1,6 @@
 import "server-only";
 
+import { supportsSearch } from "../../lib/ai/native-search.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { parseOfficialSamplingConfig } from "../../lib/ai/official-sampling.ts";
 import { queryWithParameters, type DatabaseConnection } from "../../lib/db/connection.ts";
@@ -28,13 +29,15 @@ type ChangeResult =
 
 function snapshotFrom(command: CapabilityChange, channelId: string, version: number, changedAt: string): CapabilitySnapshot | null {
   const values = capabilityValues.parse(command);
+  if (command.nativeSearch && (command.status !== "verified" || command.kind !== "model_api"
+    || command.reason !== "verification" || !supportsSearch(values.modelVersion, command.nativeSearch, "auto"))) return null;
   if (command.reason === "significant-change" && command.status === "verified") return null;
   if (command.status === "verified") {
     const verifiedAt = values.verifiedAt ?? changedAt;
     const expiresAt = values.expiresAt ?? defaultExpiresAt(verifiedAt);
     if (expiresAt <= changedAt || expiresAt <= verifiedAt) return null;
     return {
-      ...values, channelId, vendorId: command.vendorId, kind: command.kind, version,
+      ...values, nativeSearch: command.nativeSearch, channelId, vendorId: command.vendorId, kind: command.kind, version,
       status: command.status, reason: command.reason, verifiedAt, expiresAt,
       publicVisible: values.publicVisible, changedAt,
     };
@@ -146,7 +149,7 @@ export function verifyOfficialCapability(
     };
     const changedAt = new Date().toISOString();
     const command: CapabilityChange = {
-      ...values, action: "record", actorId, operationId: parsed.operationId, channelId: parsed.channelId,
+      ...values, citationCapability: "unsupported", action: "record", actorId, operationId: parsed.operationId, channelId: parsed.channelId,
       expectedVersion: parsed.expectedVersion, vendorId: before?.vendorId ?? "official-responses", kind: "model_api",
       status: "verified", reason: "verification", verifiedAt: changedAt, expiresAt: null,
     };

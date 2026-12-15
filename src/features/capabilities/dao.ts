@@ -1,5 +1,6 @@
 import "server-only";
 
+import { nativeSearchSchema } from "../../lib/ai/native-search.ts";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import {
@@ -15,6 +16,7 @@ import {
 
 const flag = z.union([z.literal(0), z.literal(1), z.coerce.number().pipe(z.union([z.literal(0), z.literal(1)]))]);
 const snapshotRow = capabilitySnapshotSchema.extend({
+  nativeSearch: z.string().transform((raw) => nativeSearchSchema.parse(JSON.parse(raw))).nullable(),
   searchRequired: flag,
   publicVisible: flag,
 });
@@ -23,7 +25,7 @@ const evidenceRow = answerNetworkRecordSchema.extend({ qualifiesRequiredSearch: 
 
 const versionColumns = `c.id AS "channelId", c.vendor_id AS "vendorId", c.kind, v.version, v.status, v.reason,
   v.display_name AS "displayName", v.product_entry AS "productEntry", v.mode, v.model_version AS "modelVersion",
-  v.availability, v.search_required AS "searchRequired", v.citation_capability AS "citationCapability",
+  v.availability, v.native_search AS "nativeSearch", v.search_required AS "searchRequired", v.citation_capability AS "citationCapability",
   v.region_target AS "regionTarget", v.region_actual AS "regionActual", v.limits_summary AS "limitsSummary",
   v.sop_summary AS "sopSummary", v.verified_at AS "verifiedAt", v.expires_at AS "expiresAt",
   v.public_visible AS "publicVisible", v.changed_at AS "changedAt"`;
@@ -143,14 +145,14 @@ export class CapabilityDao {
       `INSERT INTO capability_version (
         channel_id, version, operation_id, fingerprint, actor_id, reason, status, display_name, product_entry,
         mode, model_version, availability, search_required, citation_capability, region_target, region_actual,
-        limits_summary, sop_summary, verified_at, expires_at, public_visible, changed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        limits_summary, sop_summary, verified_at, expires_at, public_visible, changed_at, native_search
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         snapshot.channelId, snapshot.version, command.operationId, fingerprint, command.actorId, command.reason,
         snapshot.status, snapshot.displayName, snapshot.productEntry, snapshot.mode, snapshot.modelVersion,
         snapshot.availability, snapshot.searchRequired, snapshot.citationCapability, snapshot.regionTarget,
         snapshot.regionActual, snapshot.limitsSummary, snapshot.sopSummary, snapshot.verifiedAt, snapshot.expiresAt,
-        snapshot.publicVisible, snapshot.changedAt,
+        snapshot.publicVisible, snapshot.changedAt, snapshot.nativeSearch ? JSON.stringify(snapshot.nativeSearch) : null,
       ],
     );
   }

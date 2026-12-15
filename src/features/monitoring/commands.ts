@@ -1,5 +1,6 @@
 import "server-only";
 
+import { matchesNetwork, matchesProtocol, searchBlocker } from "../../lib/ai/native-search.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { CapabilityDao } from "../capabilities/dao.ts";
@@ -72,6 +73,7 @@ function sameScope(left: PreviewSnapshot, right: PreviewSnapshot) {
     && left.promptSetVersion === right.promptSetVersion && left.repeats === right.repeats
     && left.samplingProtocol?.protocolId === right.samplingProtocol?.protocolId
     && left.samplingProtocol?.version === right.samplingProtocol?.version
+    && left.searchPolicy === right.searchPolicy
     && left.requestedNetworkMode === right.requestedNetworkMode && channels(left.channels) === channels(right.channels)
     && left.grantVersion === right.grantVersion
     && left.ceiling?.currency === right.ceiling?.currency && left.ceiling?.upperMinor === right.ceiling?.upperMinor
@@ -95,11 +97,17 @@ async function loadScope(
 
   const prompt = await new PromptDao(connection, input.brandId).version(input.promptSetId);
   if (!prompt) return denied("NOT_FOUND");
+  if (input.track === "consumer_ui" && input.searchPolicy) return denied("INVALID_INPUT");
+  const searchPolicy = input.track === "model_api"
+    ? input.searchPolicy ?? (input.requestedNetworkMode === "on" ? "auto" : "off")
+    : undefined;
+  if (searchPolicy && !matchesNetwork(input.requestedNetworkMode, searchPolicy)) return denied("POLICY_MISMATCH", "adjust-scope");
   if (input.samplingProtocol) {
     const { protocolId, version } = input.samplingProtocol;
     const protocol = await new SamplingProtocolDao(connection).versionForOwner(ownerId, protocolId, version);
     if (protocol?.brandId !== input.brandId || protocol.status !== "frozen") return denied("PROTOCOL_UNAVAILABLE");
     if (protocol.targetRegion !== prompt.region) return denied("PROTOCOL_REGION_MISMATCH");
+    if (!matchesProtocol(protocol.searchPolicy, searchPolicy)) return denied("POLICY_MISMATCH", "adjust-scope");
     if (protocol.searchRequired === 1 && input.requestedNetworkMode !== "on") return denied("NETWORK_REQUIRED");
   }
   const confirmed = prompt.content.questions
@@ -114,6 +122,8 @@ async function loadScope(
   if (ordered.some((channel) => channel.kind !== input.track || formalRunEligibility(channel, now) !== "eligible")) {
     return denied("CHANNEL_UNVERIFIED", "verify-channel");
   }
+  const blocker = searchPolicy && searchBlocker(ordered, searchPolicy);
+  if (blocker) return denied(blocker, "adjust-scope");
   const expectedChannels = input.expectedChannelVersions;
   if (expectedChannels && (expectedChannels.length !== ordered.length || ordered.some((channel) =>
     !expectedChannels.some((expected) => expected.channelId === channel.channelId && expected.version === channel.version)))) {
@@ -173,6 +183,7 @@ async function loadScope(
       ...(input.planWindow && { planWindow: input.planWindow }),
       repeats: input.repeats,
       requestedNetworkMode: input.requestedNetworkMode,
+      searchPolicy,
       channels: ordered.map((channel) => ({ channelId: channel.channelId, version: channel.version })),
       grantVersion,
       ceiling: input.ceiling,
@@ -260,7 +271,7 @@ export async function acceptMonitoringRun(
         samplingProtocol: parsed.samplingProtocol,
         planWindow: parsed.planWindow,
         repeats: parsed.repeats,
-        requestedNetworkMode: parsed.requestedNetworkMode,
+        requestedNetworkMode: parsed.requestedNetworkMode, searchPolicy: parsed.searchPolicy,
         channelIds: parsed.channels.map((channel) => channel.channelId),
         ceiling: parsed.ceiling,
       }, time, true);
@@ -293,7 +304,7 @@ export async function acceptMonitoringRun(
         promptSetVersion: parsed.promptSetVersion, repeatCount: parsed.repeats,
         questionCount: parsed.questionCount, naturalCount: parsed.naturalCount,
         channelCount: parsed.channels.length, slotCount: slots.length, region: parsed.region,
-        language: parsed.language, requestedNetworkMode: parsed.requestedNetworkMode,
+        language: parsed.language, requestedNetworkMode: parsed.requestedNetworkMode, searchPolicy: parsed.searchPolicy ?? null,
         currency: parsed.ceiling?.currency ?? null, upperMinor: current.upperMinor,
         estimateHighMinor: current.estimateHighMinor, customerPayableMinor: 0,
         status: "queued", samplingComplete: 0, createdAt: time,

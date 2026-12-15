@@ -1,5 +1,6 @@
 "use client";
 
+import { matchesProtocol, searchBlocker, type NativeSearch } from "@/lib/ai/native-search";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -19,8 +20,8 @@ import type { RetestRegistrationPreset } from "./retest-registration";
 type Copy = Messages["monitoring"];
 type SetOption = { id: string; version: number; region: string; language: string; questionCount: number; naturalCount: number };
 type ProtocolOption = Pick<SamplingProtocolView,
-  "id" | "protocolId" | "version" | "targetRegion" | "timezone" | "newSessionRequired" | "searchRequired">;
-type ChannelOption = { channelId: string; kind: "model_api" | "consumer_ui" | "custom_pipeline"; displayName: string; eligibility: string; version: number };
+  "id" | "protocolId" | "version" | "targetRegion" | "timezone" | "newSessionRequired" | "searchRequired" | "searchPolicy">;
+type ChannelOption = { nativeSearch?: NativeSearch | null; modelVersion: string; searchRequired: number; channelId: string; kind: "model_api" | "consumer_ui" | "custom_pipeline"; displayName: string; eligibility: string; version: number };
 type GrantOption = { version: number; currency: string; countLimit: number; budgetMinor: number; reserved: number; committedMinor: number } | null;
 type RecentRun = {
   id: string; track: "model_api" | "consumer_ui"; questionCount: number; naturalCount: number;
@@ -70,7 +71,10 @@ export function RegistrationForm({
   const [selected, setSelected] = useState<string[]>(planBlocked ? []
     : (retestPreset?.channels.map((channel) => channel.channelId) ?? planPreset?.channelIds ?? []));
   const [repeats, setRepeats] = useState<number>(retestPreset?.repeats ?? planPreset?.repeats ?? 1);
-  const [network, setNetwork] = useState<"on" | "off" | "unknown">(retestPreset?.network ?? "unknown");
+  const [network, setNetwork] = useState<"on" | "off" | "unknown" | "forced">(
+    retestPreset?.searchPolicy === "forced" ? "forced" : retestPreset?.network ?? (track === "model_api" ? "off" : "unknown"),
+  );
+  const searchPolicy = track === "model_api" ? network === "on" ? "auto" : network === "forced" ? "forced" : "off" : undefined;
   const [currency, setCurrency] = useState((planWindow && planPreset?.currency)
     || grant?.currency || retestPreset?.currency || planPreset?.currency || "CNY");
   const planSlotCount = (sets.find((item) => item.id === resolvedInitialSetId)?.questionCount ?? 0) * repeats;
@@ -84,6 +88,14 @@ export function RegistrationForm({
   const visible = channels.filter((item) => item.kind === track);
   const protocol = protocols.find((item) => item.id === protocolVersionId);
 
+  const chosen = visible.filter((item) => selected.includes(item.channelId));
+  const needsSearch = protocol?.searchRequired || chosen.some((item) => item.searchRequired);
+  const blocked = protocol && !matchesProtocol(protocol.searchPolicy, searchPolicy) ? "POLICY_MISMATCH"
+    : !searchPolicy ? null
+    : chosen.some((item) => item.eligibility !== "eligible") ? "CHANNEL_UNVERIFIED"
+    : needsSearch && searchPolicy === "off" ? "NETWORK_REQUIRED"
+    : searchBlocker(chosen, searchPolicy);
+
   function edit(update: () => void) {
     update();
     setPreview(null);
@@ -91,7 +103,7 @@ export function RegistrationForm({
   }
 
   async function submit(action: "preview" | "accept") {
-    if (pending || planBlocked) return;
+    if (pending || Boolean(blocked) || planBlocked) return;
     if (action === "accept" && !preview) return;
     if (action === "preview" && !setId) {
       setStatus(t("promptSetMismatch"));
@@ -105,12 +117,12 @@ export function RegistrationForm({
     setStatus(null);
     const ceiling = track === "model_api" ? { currency, upperMinor: Number(upper) } : null;
     const body = action === "preview" || !preview ? {
-      action: "preview", brandId, track, promptSetId: setId, repeats, requestedNetworkMode: network,
+      action: "preview", brandId, track, promptSetId: setId, repeats, requestedNetworkMode: network === "forced" ? "on" : network, searchPolicy,
       ...(protocol && { samplingProtocol: { protocolId: protocol.protocolId, version: protocol.version } }),
       ...(planWindow && { planWindow: {
         planId: planWindow.planId, version: planWindow.version, windowId: planWindow.windowId, slotId: planWindow.slotId,
       } }),
-      ...(retestPreset && { expectedChannelVersions: retestPreset.channels }),
+      expectedChannelVersions: retestPreset?.channels ?? chosen.map(({ channelId, version }) => ({ channelId, version })),
       channelIds: selected, ceiling,
     } : { action: "accept", ...preview.snapshot, token: preview.token, operationId: preview.operationId };
     try {
@@ -127,7 +139,7 @@ export function RegistrationForm({
         replayed?: boolean;
       };
       if (!response.ok) {
-        if (payload.next === "refresh-preview") setPreview(null);
+        if (payload.next === "refresh-preview" || payload.next === "adjust-scope" || payload.next === "verify-channel") setPreview(null);
         const copy = [payload.error?.message, payload.error?.nextStep].filter(Boolean).join(" ");
         setStatus(copy || t("SERVICE_UNAVAILABLE"));
         return;
@@ -233,7 +245,7 @@ export function RegistrationForm({
             <p id="registration-protocol-conditions" className="text-muted-foreground [overflow-wrap:anywhere]">
               {tp("regionLine", { region: protocol.targetRegion })} · {tp("timezoneLine", { timezone: protocol.timezone })}
               {" · "}{tp(protocol.newSessionRequired ? "sessionOn" : "sessionOff")}{" "}
-              {tp(protocol.searchRequired ? "searchOn" : "searchOff")}
+              {tp(protocol.searchRequired ? "searchOn" : "searchOff")} · {tp(protocol.searchPolicy ?? "unspecified")}
             </p>
           )}
         </div>
@@ -249,7 +261,7 @@ export function RegistrationForm({
                   type="radio"
                   name="monitoring-track"
                   checked={track === item}
-                  onChange={() => edit(() => { setTrack(item); setSelected([]); })}
+                  onChange={() => edit(() => { setTrack(item); setSelected([]); setNetwork(item === "model_api" ? "off" : "unknown"); })}
                   className="size-4 shrink-0 accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                 />
                 <span className="min-w-0 [overflow-wrap:anywhere]">{t(item)}</span>
@@ -278,6 +290,11 @@ export function RegistrationForm({
                   />
                   <span className="min-w-0 flex-1 space-y-1">
                     <span className="block font-medium [overflow-wrap:anywhere]">{item.displayName}</span>
+                    {track === "model_api" && <span className="block text-muted-foreground [overflow-wrap:anywhere]">
+                      {item.modelVersion} · v{item.version} · {item.nativeSearch
+                        ? <>{item.nativeSearch.tool} ({item.nativeSearch.version}) · {tp("auto")}{item.nativeSearch.forced && <> / {tp("forced")}</>}</>
+                        : t("textOnly")}
+                    </span>}
                     <span className="block text-muted-foreground">{t(item.eligibility in messages ? item.eligibility as keyof Copy : "CHANNEL_UNVERIFIED")}</span>
                   </span>
                 </label>
@@ -299,13 +316,18 @@ export function RegistrationForm({
             />
           </label>
           <label className="min-w-0 space-y-1.5 text-sm">
-            <span className="block font-medium">{t("network")}</span>
-            <select className={selectClass} value={network} disabled={Boolean(retestPreset)} onChange={(event) => edit(() => setNetwork(event.target.value as "on" | "off" | "unknown"))}>
-              <option value="on">{t("networkOn")}</option>
-              <option value="off">{t("networkOff")}</option>
-              <option value="unknown">{t("networkUnknown")}</option>
+            <span className="block font-medium">{track === "model_api" ? tp("policy") : t("network")}</span>
+            <select className={selectClass} value={network} disabled={Boolean(retestPreset)} onChange={(event) => edit(() => setNetwork(event.target.value as typeof network))}>
+              <option value="on">{track === "model_api" ? tp("auto") : t("networkOn")}</option>
+              {track === "model_api" && <option value="forced">{tp("forced")}</option>}
+              <option value="off">{track === "model_api" ? tp("off") : t("networkOff")}</option>
+              {(track === "consumer_ui" || network === "unknown") && <option value="unknown">{t("networkUnknown")}</option>}
             </select>
           </label>
+        </div>
+        <div className="space-y-2 text-sm" aria-live="polite">
+          {searchPolicy && <p>{tp(searchPolicy)} · {tp(needsSearch ? "searchOn" : "searchOff")}</p>}
+          {blocked && <p role="alert" className="text-destructive">{t(blocked)}</p>}
         </div>
         {track === "model_api" && (
           <fieldset className="grid min-w-0 gap-3 rounded-xl border bg-muted/20 p-4 sm:grid-cols-2">
@@ -364,6 +386,7 @@ export function RegistrationForm({
               })}</li>
             ))}
           </ul>
+          {snapshot.searchPolicy && <p>{tp(snapshot.searchPolicy)} · {tp(needsSearch ? "searchOn" : "searchOff")}</p>}
           <p>{t("previewMode", {
             track: t(snapshot.track),
             mode: t(snapshot.requestedNetworkMode === "on" ? "networkOn" : snapshot.requestedNetworkMode === "off" ? "networkOff" : "networkUnknown"),
@@ -408,8 +431,8 @@ export function RegistrationForm({
             type="button"
             variant="outline"
             className={actionClass}
-            disabled={pending || planBlocked || !setId || selected.length === 0}
-            aria-disabled={pending || planBlocked || !setId || selected.length === 0}
+            disabled={pending || Boolean(blocked) || planBlocked || !setId || selected.length === 0}
+            aria-disabled={pending || Boolean(blocked) || planBlocked || !setId || selected.length === 0}
             onClick={() => void submit("preview")}
           >
             {t("preview")}
@@ -417,8 +440,8 @@ export function RegistrationForm({
           <Button
             type="button"
             className={actionClass}
-            disabled={pending || planBlocked || !preview}
-            aria-disabled={pending || planBlocked || !preview}
+            disabled={pending || Boolean(blocked) || planBlocked || !preview}
+            aria-disabled={pending || Boolean(blocked) || planBlocked || !preview}
             onClick={() => void submit("accept")}
           >
             {t("accept")}

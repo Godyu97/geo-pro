@@ -1,3 +1,4 @@
+import { searchPolicySchema } from "../../lib/ai/native-search.ts";
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { monitoringTracks, runStatuses, samplingProtocolRefSchema } from "./contracts.ts";
@@ -23,6 +24,7 @@ export const samplingTimezoneSchema = z.string().trim().refine((value) => {
 const protocolFields = {
   newSessionRequired: z.boolean(),
   searchRequired: z.boolean(),
+  searchPolicy: searchPolicySchema.optional(),
   targetRegion: samplingRegionSchema,
   timezone: samplingTimezoneSchema,
 };
@@ -31,12 +33,12 @@ export const createSamplingProtocolSchema = z.strictObject({
   operationId: brandIdSchema,
   brandId: brandIdSchema,
   ...protocolFields,
-});
+}).refine((value) => !value.searchRequired || value.searchPolicy !== "off");
 
 export const freezeSamplingProtocolSchema = z.strictObject({
   operationId: brandIdSchema,
   ...protocolFields,
-});
+}).refine((value) => !value.searchRequired || value.searchPolicy !== "off");
 
 export const pinSamplingProtocolSchema = samplingProtocolRefSchema;
 
@@ -65,6 +67,7 @@ export type SamplingProtocolView = {
   status: SamplingProtocolStatus;
   newSessionRequired: boolean;
   searchRequired: boolean;
+  searchPolicy: z.infer<typeof searchPolicySchema> | null;
   targetRegion: string;
   timezone: string;
   createdAt: string;

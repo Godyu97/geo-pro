@@ -73,6 +73,7 @@ export function createOfficialSamplingPort(
       return requestOfficialSample(ready, {
         questionText: input.questionText ?? "",
         requestedNetworkMode: input.requestedNetworkMode ?? "unknown",
+        searchPolicy: input.searchPolicy, nativeSearch: capability.nativeSearch,
         model: capability.modelVersion,
         citationCapability: capability.citationCapability,
         currency: input.currency ?? null,

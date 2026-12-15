@@ -1,5 +1,6 @@
 import "server-only";
 
+import { searchPolicySchema } from "../../lib/ai/native-search.ts";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
@@ -27,6 +28,7 @@ const protocolRow = z.object({
   version: z.number().int().positive(),
   newSessionRequired: flag,
   searchRequired: flag,
+  searchPolicy: searchPolicySchema.nullable(),
   targetRegion: samplingRegionSchema,
   timezone: samplingTimezoneSchema,
   status: z.enum(["draft", "frozen"]),
@@ -49,6 +51,7 @@ const listedPinRow = pinRow.extend({ track: z.enum(monitoringTracks) });
 const runRow = z.object({
   id: brandIdSchema,
   brandId: brandIdSchema,
+  searchPolicy: searchPolicySchema.nullable(),
   requestedNetworkMode: z.enum(networkModes),
   customerPayableMinor: z.literal(0),
 });
@@ -73,6 +76,7 @@ export type SamplingProtocolInsert = {
   version: number;
   newSessionRequired: 0 | 1;
   searchRequired: 0 | 1;
+  searchPolicy: SamplingProtocolRecord["searchPolicy"];
   targetRegion: string;
   timezone: string;
   status: "draft" | "frozen";
@@ -82,7 +86,7 @@ export type SamplingProtocolInsert = {
 };
 
 const protocolColumns = `id, protocol_id AS "protocolId", brand_id AS "brandId", owner_id AS "ownerId",
-  version, new_session_required AS "newSessionRequired", search_required AS "searchRequired",
+  version, new_session_required AS "newSessionRequired", search_required AS "searchRequired", search_policy AS "searchPolicy",
   target_region AS "targetRegion", timezone, status, fingerprint, operation_id AS "operationId",
   created_at AS "createdAt"`;
 
@@ -229,10 +233,10 @@ export class SamplingProtocolDao {
     await queryWithParameters(
       this.db,
       `INSERT INTO sampling_protocol (
-        id, protocol_id, brand_id, owner_id, version, new_session_required, search_required,
+        id, protocol_id, brand_id, owner_id, version, new_session_required, search_required, search_policy,
         target_region, timezone, status, fingerprint, operation_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [row.id, row.protocolId, row.brandId, row.ownerId, row.version, row.newSessionRequired, row.searchRequired,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [row.id, row.protocolId, row.brandId, row.ownerId, row.version, row.newSessionRequired, row.searchRequired, row.searchPolicy,
         row.targetRegion, row.timezone, row.status, row.fingerprint, row.operationId, row.createdAt],
     );
   }
@@ -253,7 +257,7 @@ export class SamplingProtocolDao {
   async runForOwner(ownerId: string, runId: string) {
     const rows = await queryWithParameters(
       this.db,
-      `SELECT id, brand_id AS "brandId", requested_network_mode AS "requestedNetworkMode",
+      `SELECT id, brand_id AS "brandId", requested_network_mode AS "requestedNetworkMode", search_policy AS "searchPolicy",
         customer_payable_minor AS "customerPayableMinor"
         FROM monitoring_run WHERE id = ? AND owner_id = ? LIMIT 1`,
       [runId, ownerId],

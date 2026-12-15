@@ -69,6 +69,13 @@ export default async function CapabilityMaintenancePage() {
                     : readyIds.has(item.channelId) ? t("officialExecution") : t(item.kind)} · {t(eligible)} · v{item.version}</p>
                   {item.expiresAt && <p>{t("expiresAt")} <time dateTime={item.expiresAt}>{formatDateTime(locale, new Date(item.expiresAt))}</time>
                     {expiring ? ` · ${t("expiringSoon")}` : null}</p>}
+                  {item.kind === "model_api" && <p className="wrap-anywhere">
+                    {item.modelVersion} · {item.nativeSearch
+                      ? <>{item.nativeSearch.tool} ({item.nativeSearch.version}) · {t("autoVerified")}
+                        {item.nativeSearch.forced && <> · {t("forceVerified")}</>}
+                        {item.nativeSearch.includeSources && <> · {t("sourcesVerified")}</>}</>
+                      : t("textOnly")} · {t(`citation_${item.citationCapability}`)}
+                  </p>}
                   <p className="wrap-anywhere text-muted-foreground">{t("sop")}: {item.sopSummary}</p>
                   <p className="wrap-anywhere text-muted-foreground">{t("limits")}: {item.limitsSummary}</p>
                   {quote ? <OfficialVerifyButton input={{

@@ -174,8 +174,8 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
         questionCount: item.content.questions.filter((question) => question.status === "confirmed").length,
         naturalCount: item.content.questions.filter((question) => question.status === "confirmed" && question.primary).length,
       })),
-      protocols: protocols.map(({ id, protocolId, version, targetRegion, timezone, newSessionRequired, searchRequired }) => ({
-        id, protocolId, version, targetRegion, timezone,
+      protocols: protocols.map(({ id, protocolId, version, targetRegion, timezone, newSessionRequired, searchRequired, searchPolicy }) => ({
+        id, protocolId, version, targetRegion, timezone, searchPolicy,
         newSessionRequired: newSessionRequired === 1,
         searchRequired: searchRequired === 1,
       })),
@@ -184,6 +184,7 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
         kind: item.kind,
         displayName: item.displayName,
         eligibility: item.eligibility,
+        nativeSearch: item.nativeSearch, modelVersion: item.modelVersion, searchRequired: item.searchRequired,
         version: item.version,
       })),
       grant: grant && grantState(grant, time) === "active" ? {

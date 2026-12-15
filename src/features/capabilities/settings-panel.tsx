@@ -61,6 +61,15 @@ export async function MonitoringCapabilityPanel({ locale, brandId, capabilities 
               <dt>{t("vendor")}</dt><dd className="wrap-anywhere">{item.vendorId}</dd>
               <dt>{t("productEntry")}</dt><dd className="wrap-anywhere">{item.productEntry}</dd>
               <dt>{t("modelVersion")}</dt><dd className="wrap-anywhere">{item.modelVersion}</dd>
+              {item.kind === "model_api" && <>
+                <dt>{t("nativeVerification")}</dt>
+                <dd className="wrap-anywhere">{item.nativeSearch
+                  ? <>{item.nativeSearch.tool} ({item.nativeSearch.version}) · {t("autoVerified")}
+                    {item.nativeSearch.forced && <> · {t("forceVerified")}</>}
+                    {item.nativeSearch.includeSources && <> · {t("sourcesVerified")}</>}</>
+                  : t("textOnly")}</dd>
+                <dt>{t("citation")}</dt><dd>{t(`citation_${item.citationCapability}`)}</dd>
+              </>}
               <dt>{t("limits")}</dt><dd className="wrap-anywhere">{item.limitsSummary}</dd>
               {item.verifiedAt && <>
                 <dt>{t("verifiedAt")}</dt>

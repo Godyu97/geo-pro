@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { queryWithParameters, type DatabaseConnection, type QueryConnection, type TransactionConnection } from "../../lib/db/connection.ts";
+import { matchesNetwork, matchesProtocol, searchBlocker } from "../../lib/ai/native-search.ts";
 import { officialNetworkFacts, serializeOfficialReceipt, unknownOfficialSample } from "../../lib/ai/official-sampling.ts";
 import { CapabilityDao } from "../capabilities/dao.ts";
 import { formalRunEligibility } from "../capabilities/rules.ts";
@@ -420,6 +421,9 @@ async function claimOfficialSlot(
     if (candidates.some((slot) => channelById.get(slot.channelId)?.version !== slot.channelVersion)) {
       return pause("CHANNEL_UNVERIFIED", "verify-channel");
     }
+    if (!matchesNetwork(run.requestedNetworkMode, run.searchPolicy)) return pause("POLICY_MISMATCH", "adjust-scope");
+    const blocker = searchBlocker(channels, run.searchPolicy ?? "off");
+    if (blocker) return pause(blocker, "verify-channel");
     for (const channel of channels) {
       if (channel.kind !== "model_api" || formalRunEligibility(channel, time) !== "eligible") {
         return pause("CHANNEL_UNVERIFIED", "verify-channel");
@@ -444,6 +448,7 @@ async function claimOfficialSlot(
     if (!prompt || prompt.version !== run.promptSetVersion) return denied("NOT_READY");
     const protocol = pin && await protocolDao.versionForOwner(ownerId, pin.protocolId, pin.version);
     if (pin && (!protocol || protocol.status !== "frozen" || protocol.brandId !== run.brandId)) return denied("NOT_READY");
+    if (protocol && !matchesProtocol(protocol.searchPolicy, run.searchPolicy)) return denied("POLICY_MISMATCH");
     if (protocol?.searchRequired === 1 && run.requestedNetworkMode !== "on") return denied("NETWORK_REQUIRED");
 
     const questionText = new Map(prompt.content.questions.map((question) => [question.id, question.text.trim()]));
@@ -491,7 +496,7 @@ async function claimOfficialSlot(
         searchRequired: protocol?.searchRequired === 1 ? 1 : channel.searchRequired,
         request: {
           slotId: slot.id, questionId: slot.questionId, channelId: slot.channelId, ordinal,
-          questionText: text, requestedNetworkMode: run.requestedNetworkMode, upperMinor, currency, now: time, capability: channel,
+          questionText: text, searchPolicy: run.searchPolicy, requestedNetworkMode: run.requestedNetworkMode, upperMinor, currency, now: time, capability: channel,
         },
       };
     }

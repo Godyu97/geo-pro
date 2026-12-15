@@ -407,7 +407,7 @@ function completedWebSearch(action: SearchAction) {
 
 function inspectSearch(payload: OfficialPayload, requested: "on" | "off" | "unknown", guarantee?: SearchGuarantee) {
   const actions: SearchAction[] = [];
-  const tools = payload.tools?.filter((tool) => tool.type === "web_search" || tool.type === "web_search_preview") ?? [];
+  const tools = payload.tools?.filter((tool) => tool.type === "web_search" || tool.type === "web_search_preview" || tool.type === "deepseek_web_search") ?? [];
   const byId = new Map<string, SearchAction>();
   const toolAccess = searchAccess([payload, payload.geo_sampling ?? {}, ...tools]);
   const searchResults: OfficialCitation[] = [];

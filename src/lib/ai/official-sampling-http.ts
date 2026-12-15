@@ -1,5 +1,6 @@
 import "server-only";
 
+import { matchesNetwork, supportsSearch, type NativeSearch, type SearchPolicy } from "./native-search.ts";
 import {
   interpretOfficialPayload,
   officialResponsesUrl,
@@ -14,6 +15,8 @@ const MAX_BODY = 1_000_000;
 export type OfficialHttpRequest = {
   questionText: string;
   requestedNetworkMode: "on" | "off" | "unknown";
+  searchPolicy?: SearchPolicy | null;
+  nativeSearch?: NativeSearch | null;
   model: string;
   citationCapability: "complete" | "partial" | "unsupported";
   currency: string | null;
@@ -38,7 +41,16 @@ export async function requestOfficialSample(
     input: question,
     store: false,
   };
-  if (request.requestedNetworkMode === "on") body.tools = [{ type: "web_search" }];
+  const { searchPolicy, nativeSearch } = request;
+  if (!matchesNetwork(request.requestedNetworkMode, searchPolicy)) return safeFailureOfficialSample();
+  if (request.requestedNetworkMode === "on") {
+    if (!searchPolicy || !nativeSearch || !supportsSearch(request.model, nativeSearch, searchPolicy)) {
+      return safeFailureOfficialSample();
+    }
+    body.tools = [{ type: nativeSearch.tool }];
+    body.tool_choice = searchPolicy === "forced" ? { type: nativeSearch.tool } : "auto";
+    if (nativeSearch.includeSources) body.include = ["web_search_call.action.sources"];
+  }
   if (request.maxOutputTokens !== undefined) body.max_output_tokens = request.maxOutputTokens;
 
   // Each durable attempt authorizes one POST. A broken connection can occur

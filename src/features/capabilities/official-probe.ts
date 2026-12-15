@@ -19,7 +19,7 @@ export function probeOfficialResponses(
 ) {
   return requestOfficialSample({ ...config, timeoutMs: Math.min(15_000, config.timeoutMs ?? 15_000) }, {
     questionText: "Reply with the word OK.",
-    requestedNetworkMode: "off",
+    requestedNetworkMode: "off", searchPolicy: "off",
     model,
     citationCapability: "unsupported",
     maxOutputTokens: verificationOutputTokens,

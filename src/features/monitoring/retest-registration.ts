@@ -1,5 +1,6 @@
 import "server-only";
 
+import { matchesNetwork, matchesProtocol } from "../../lib/ai/native-search.ts";
 import type { QueryConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { CapabilityDao } from "../capabilities/dao.ts";
@@ -37,7 +38,9 @@ export async function readPublicationRetest(db: QueryConnection, actorId: string
   if (!protocol || protocol.brandId !== brandId || protocol.status !== "frozen") {
     return { runs, selected, issue: "retestMissingProtocol" as const, preset: null };
   }
-  if (!prompt || prompt.version !== selected.promptSetVersion || prompt.region !== selected.region || prompt.language !== selected.language
+  if ((selected.track === "model_api" && !matchesNetwork(selected.requestedNetworkMode, selected.searchPolicy))
+    || !matchesProtocol(protocol.searchPolicy, selected.searchPolicy)
+    || !prompt || prompt.version !== selected.promptSetVersion || prompt.region !== selected.region || prompt.language !== selected.language
     || protocol.targetRegion !== selected.region || (protocol.searchRequired === 1 && selected.requestedNetworkMode !== "on")) {
     return { runs, selected, issue: "retestMissingScope" as const, preset: null };
   }
@@ -55,7 +58,8 @@ export async function readPublicationRetest(db: QueryConnection, actorId: string
     runs, selected, issue: null,
     preset: {
       runId: selected.id, promptSetId: selected.promptSetId, entityVersion: prompt.entityVersion,
-      protocol: { id: protocol.id, protocolId: protocol.protocolId, version: protocol.version, targetRegion: protocol.targetRegion,
+      searchPolicy: selected.searchPolicy,
+      protocol: { searchPolicy: protocol.searchPolicy, id: protocol.id, protocolId: protocol.protocolId, version: protocol.version, targetRegion: protocol.targetRegion,
         timezone: protocol.timezone, newSessionRequired: protocol.newSessionRequired === 1, searchRequired: protocol.searchRequired === 1 },
       channels, repeats: selected.repeatCount, track: selected.track, network: selected.requestedNetworkMode,
       currency: selected.currency, upperMinor: selected.upperMinor,

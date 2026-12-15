@@ -53,8 +53,8 @@ flowchart TD
 
 | 环节与源码定位 | 当前行为 | 后续核验或补齐 |
 | --- | --- | --- |
-| 采样入口 `features/monitoring/official-port.ts`、`features/capabilities/official-probe.ts` | 专用 `GEO_OFFICIAL_SAMPLING_*` 绑定产品入口、模型、价格和通道资格。维护页短请求使用 `off` | 把文本连通、支持工具、实际触发、引用完整度和可核算费用逐项验证。通用 `OPENAI_*` 连接和非联网探测均不足以开通联网 |
-| 请求 `lib/ai/official-sampling-http.ts` | 每个已登记尝试最多发一次 Responses 请求。仅 `on` 时声明 `web_search`，未指定强制选择，也未显式索取完整搜索来源 | 按已验证组合选择工具名、调用策略、来源返回选项和上限。不能假设兼容 Responses 就支持所有字段 |
+| 采样入口 `features/monitoring/official-port.ts`、`features/capabilities/official-probe.ts` | 专用 `GEO_OFFICIAL_SAMPLING_*` 绑定产品入口、模型、价格和通道资格。维护页短请求仅验证文本。原生搜索由维护员按实测组合另行登记，新版本不继承旧工具资格 | 把文本连通、支持工具、实际触发、引用完整度和可核算费用逐项验证。通用 `OPENAI_*` 连接和非联网探测均不足以开通联网 |
+| 请求 `lib/ai/official-sampling-http.ts` | 每个已登记尝试最多发一次 Responses 请求。[#328](../tasks/workspace-readiness.md#official-search-policy) 按冻结通道版本和策略选择工具名、`tool_choice` 和来源参数。非联网请求省略三者 | 核对实际端点透传与工具费用上限 |
 | 解析 `lib/ai/official-sampling.ts` | [#327](../tasks/workspace-readiness.md#official-search-receipts) 按动作 ID 合并事件，校验动作、终态、工具错误、来源、访问方式和回执冲突。现有入口未声明关闭保证，单凭 `off` 无法确认未搜 | 核对具体入口的关闭保证、动作记录完整性及工具配置 |
 | 入证 `features/evidence/rules.ts`、`features/evidence/commands.ts` | 按已采纳尝试回读动作、可见查询和候选，分别保留 `provider_native` 与 `search_candidate`。缺少动作依据的旧回执按未知展示 | 续验含动作的真实回执，补充消费者搜索证据及冲突处理 |
 | 判定 `features/evidence/analysis-drafts.ts`、`lib/ai/responses.ts` | 通用模型接收回答文本和别名，返回三项标签草案 | 仅凭这两项输入无法确认原生引用。采纳官网引用判定时还须核对完整性、来源与页面归属 |

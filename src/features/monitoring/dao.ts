@@ -1,5 +1,6 @@
 import "server-only";
 
+import { searchPolicySchema } from "../../lib/ai/native-search.ts";
 import { z } from "zod";
 import { isEmailVerificationMocked } from "../../lib/auth/verified-email.ts";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
@@ -25,6 +26,7 @@ const runRow = z.object({
   slotCount: z.int().positive(),
   region: z.string(),
   language: z.string(),
+  searchPolicy: searchPolicySchema.nullable(),
   requestedNetworkMode: z.enum(networkModes),
   currency: quotaCurrencySchema.nullable(),
   upperMinor: minorAmountSchema.nullable(),
@@ -77,7 +79,7 @@ export type MonitoringAttemptRow = z.infer<typeof attemptRow>;
 const runColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", operation_id AS "operationId", fingerprint,
   track, prompt_set_id AS "promptSetId", prompt_set_version AS "promptSetVersion", repeat_count AS "repeatCount",
   question_count AS "questionCount", natural_count AS "naturalCount", channel_count AS "channelCount",
-  slot_count AS "slotCount", region, language, requested_network_mode AS "requestedNetworkMode", currency,
+  slot_count AS "slotCount", region, language, search_policy AS "searchPolicy", requested_network_mode AS "requestedNetworkMode", currency,
   upper_minor AS "upperMinor", estimate_high_minor AS "estimateHighMinor",
   customer_payable_minor AS "customerPayableMinor", status, sampling_complete AS "samplingComplete",
   created_at AS "createdAt"`;
@@ -141,12 +143,12 @@ export class MonitoringDao {
   async insertRun(row: MonitoringRunRow) {
     await this.query(`INSERT INTO monitoring_run
       (id, brand_id, owner_id, operation_id, fingerprint, track, prompt_set_id, prompt_set_version, repeat_count,
-       question_count, natural_count, channel_count, slot_count, region, language, requested_network_mode, currency,
+       question_count, natural_count, channel_count, slot_count, region, language, requested_network_mode, search_policy, currency,
        upper_minor, estimate_high_minor, customer_payable_minor, status, sampling_complete, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'queued', 0, ?)`,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'queued', 0, ?)`,
     [row.id, row.brandId, row.ownerId, row.operationId, row.fingerprint, row.track, row.promptSetId,
       row.promptSetVersion, row.repeatCount, row.questionCount, row.naturalCount, row.channelCount, row.slotCount,
-      row.region, row.language, row.requestedNetworkMode, row.currency, row.upperMinor, row.estimateHighMinor, row.createdAt]);
+      row.region, row.language, row.requestedNetworkMode, row.searchPolicy, row.currency, row.upperMinor, row.estimateHighMinor, row.createdAt]);
   }
 
   async insertSlots(rows: MonitoringSlotRow[]) {

@@ -1,3 +1,4 @@
+import { nativeSearchSchema } from "../../lib/ai/native-search.ts";
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { opaqueIdSchema } from "../maintenance/contracts.ts";
@@ -51,6 +52,7 @@ export const capabilityChangeSchema = z.strictObject({
   kind: channelKindSchema,
   reason: z.enum(capabilityReasons),
   status: capabilityStatusSchema,
+  nativeSearch: nativeSearchSchema.optional(),
   ...capabilityValues.shape,
 });
 export type CapabilityChange = z.infer<typeof capabilityChangeSchema>;
@@ -68,6 +70,7 @@ export const officialVerificationSchema = z.strictObject({
 export type OfficialVerification = z.infer<typeof officialVerificationSchema>;
 
 export const capabilitySnapshotSchema = capabilityValues.extend({
+  nativeSearch: nativeSearchSchema.nullish(),
   channelId: z.uuid(),
   vendorId: z.string().min(1).max(80),
   kind: channelKindSchema,
