@@ -32,6 +32,7 @@ import {
   fingerprintAnswer,
   normalizeUrl,
   officialAttemptCapture,
+  officialSearchEvidence,
 } from "./rules.ts";
 
 type Failure = { error: EvidenceError; next?: string | null };
@@ -830,8 +831,13 @@ export async function readObservation(
     ? receipt.reportedModel
     : { state: receipt ? "legacy" : "unavailable" } as const;
   const official = observation.sourceMode === "model_api" && observation.captureMethod === "official_api";
+  const boundReceipt = official && origin?.officialRawText === observation.answerText ? receipt : null;
   return {
-    ...detailPayload(observation, citations, analyses),
+    ...detailPayload(official ? {
+      ...observation,
+      networkTrigger: boundReceipt?.networkTrigger ?? "unknown",
+    } : observation, citations, analyses),
+    searchEvidence: officialSearchEvidence(boundReceipt),
     drafts,
     capture: {
       costState: cost?.costState ?? "none",
@@ -840,8 +846,8 @@ export async function readObservation(
     },
     source: origin?.source ?? null,
     officialModels: official ? { requestedModel: origin?.requestedModel ?? null, reportedModel } : null,
-    citationPassages: official && receipt && origin?.officialRawText === observation.answerText
-      ? citationPassages(observation.answerText, citations, receipt.citations)
+    citationPassages: boundReceipt
+      ? citationPassages(observation.answerText, citations, boundReceipt.citations)
       : {},
   };
 }

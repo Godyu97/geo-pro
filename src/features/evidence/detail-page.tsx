@@ -61,7 +61,7 @@ export default async function EvidenceDetailPage({
   }
   if (!detail) notFound();
 
-  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages } = detail;
+  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages, searchEvidence } = detail;
   const { requestedModel, reportedModel } = officialModels ?? {};
   const isDraft = observation.evidenceState === "draft_evidence";
   const evidenceMessages = getMessages(locale).evidence;
@@ -271,6 +271,28 @@ export default async function EvidenceDetailPage({
             </div>
           ) : null}
         </dl>
+        {officialModels && (
+          <div id="search-evidence" className="space-y-2 border-t pt-3 text-sm wrap-anywhere">
+            <h3 className="font-medium">{t("searchBasis")}</h3>
+            <p>{searchEvidence ? t(`searchReason_${searchEvidence.reason}`) : t("searchLegacy")}</p>
+            {searchEvidence?.actions.map((action, index) => (
+              <div key={index} className="space-y-1 rounded-lg border p-3">
+                <p className="font-medium">
+                  {action.id ?? `#${index + 1}`} · {action.type} · {action.status}
+                </p>
+                <p>{t(`searchAccess_${action.access}`)}{action.error && ` · ${t("searchError")}`}</p>
+                {action.type === "search" && (
+                  <>
+                    <p>{t("searchQueries")} · {action.queries.join(" / ") || t("searchMissing")}</p>
+                    <p>{t("search_candidate")} · {action.sources === null ? t("searchMissing")
+                      : action.sources.length ? action.sources.join(" · ") : t("searchEmpty")}</p>
+                  </>
+                )}
+              </div>
+            ))}
+            {searchEvidence?.truncated && <p>{t("searchTruncated")}</p>}
+          </div>
+        )}
       </section>
       <section className={panelClass}>
         <h2 className="font-semibold">{t("citationPool")}</h2>

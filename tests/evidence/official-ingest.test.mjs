@@ -43,7 +43,7 @@ test("official receipt capture keeps an empty set, a missing set, and unknown ne
   }));
   assert.equal(empty.citationSetState, "complete");
   assert.equal(empty.citations.length, 0);
-  assert.equal(empty.networkTrigger, "not_triggered");
+  assert.equal(empty.networkTrigger, "unknown");
   const missing = officialAttemptCapture(null);
   assert.equal(missing.citationSetState, "missing");
   assert.equal(missing.networkTrigger, "unknown");
@@ -55,6 +55,7 @@ test("historical unanchored receipts remain readable", () => {
     responseId: "resp-historical", modelVersion: "fixture", networkTrigger: "triggered",
     citationSetState: "complete", citations: [{ url: "https://docs.example/guide", title: null, position: 1 }],
   }));
+  assert.equal(captured.networkTrigger, "unknown");
   assert.equal(captured.citationSetState, "complete");
   assert.deepEqual(captured.citations, [{
     rawUrl: "https://docs.example/guide", citationOrigin: "provider_native", positionLabel: "1",
@@ -277,7 +278,7 @@ for (const kind of ["sqlite", "postgresql"]) {
 
     const complete = saved.get("complete");
     assert.equal(complete.observation.requestedNetworkMode, "unknown");
-    assert.equal(complete.observation.networkTrigger, "triggered");
+    assert.equal(complete.observation.networkTrigger, "unknown");
     assert.equal(complete.observation.targetRegion, "CN");
     assert.equal(complete.observation.observedRegion, "unknown");
     assert.equal(complete.observation.newSession, "unknown");
@@ -323,7 +324,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(legacyRead.observation.fingerprint, saved.get("missing").observation.fingerprint);
 
     const empty = saved.get("empty");
-    assert.equal(empty.observation.networkTrigger, "not_triggered");
+    assert.equal(empty.observation.networkTrigger, "unknown");
     assert.equal(empty.observation.citationSetState, "complete");
     assert.equal(empty.citationPool.inC, true);
     assert.equal(empty.citationPool.cited, false);

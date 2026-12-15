@@ -39,6 +39,19 @@ function adoptedLinks(
   return citations;
 }
 
+/** Resolve only candidates saved with this attempt, never later analyst links. */
+export function officialSearchEvidence(receipt: ReturnType<typeof parseOfficialReceipt>) {
+  if (!receipt?.searchEvidence) return null;
+  const candidates = new Map(receipt.searchResults?.map((item) => [item.position, item.url]));
+  return {
+    ...receipt.searchEvidence,
+    actions: receipt.searchEvidence.actions.map((action) => {
+      const sources = action.sources?.flatMap((position) => candidates.get(position) ?? []) ?? null;
+      return { ...action, sources: action.sources?.length && !sources?.length ? null : sources };
+    }),
+  };
+}
+
 /** Vendor receipt is the only citation and trigger source for an official attempt. */
 export function officialAttemptCapture(receiptText: string | null): {
   citationSetState: CitationSetState;

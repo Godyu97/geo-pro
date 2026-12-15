@@ -1,6 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
+import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
@@ -280,6 +281,7 @@ export function scopedObservationQuery(input: ScopedObservationInput) {
   const { sql, filters, values } = observationScope(input);
   return {
     sql: `SELECT ${scopedColumns}
+         , CASE WHEN adopted.raw_text = o.answer_text THEN adopted.receipt END AS "officialReceipt"
          , CASE WHEN r.id IS NOT NULL THEN s.question_id END AS "questionId"
          , r.prompt_set_id AS "promptSetId"
          , r.prompt_set_version AS "promptSetVersion"
@@ -920,7 +922,9 @@ export class EvidenceDao {
     const rows = await this.query(built.sql, built.values);
 
     return rows.map((row) => ({
-      observation: observationRow.parse(row),
+      observation: observationRow.parse(row.captureMethod === "official_api" && row.sourceMode === "model_api"
+        ? { ...row, networkTrigger: parseOfficialReceipt(typeof row.officialReceipt === "string" ? row.officialReceipt : null)?.networkTrigger ?? "unknown" }
+        : row),
       questionId: row.questionId == null ? null : brandIdSchema.parse(row.questionId),
       promptSetId: row.promptSetId == null ? null : brandIdSchema.parse(row.promptSetId),
       promptSetVersion: row.promptSetVersion == null ? null : z.int().positive().parse(row.promptSetVersion),

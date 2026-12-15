@@ -10,7 +10,7 @@ import { analysisRuleVersion } from "./rules.ts";
 import { frozenQuestionSchema } from "./answer-list.ts";
 import { officialChannelScopeSchema, overviewScopeSchema, type OverviewScope } from "./overview-contracts.ts";
 
-export const overviewRuleVersion = "s-m0-07-v7";
+export const overviewRuleVersion = "s-m0-07-v8";
 export const overviewCacheTtlSeconds = 60;
 const chunkChars = 3500;
 const indexLimit = 30;

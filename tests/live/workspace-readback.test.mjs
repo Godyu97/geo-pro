@@ -679,6 +679,25 @@ test("persistent development workspace", async (t) => {
       const evidenceLink = 'href="/dashboard/monitoring/evidence/';
       if (html.split(evidenceLink).length !== 4) continue;
 
+      let withActions = 0;
+      const evidenceIds = [...html.matchAll(/href="\/dashboard\/monitoring\/evidence\/([a-f0-9-]{36})/gi)];
+      assert.equal(evidenceIds.length, 3);
+      for (const [, observationId] of evidenceIds) {
+        const detailPath = `/api/monitoring/answers/${observationId}`;
+        const detail = await readJson(await request(base, detailPath, { cookie: ownerCookie }), 200, "official answer");
+        const attempt = originals.find((item) => item.id === detail.observation.attemptId);
+        assert.ok(attempt && detail.observation.answerText === attempt.rawText);
+        if (detail.searchEvidence?.actions.length) withActions++;
+        if (!JSON.parse(attempt.receipt ?? "null")?.searchEvidence) {
+          assert.ok(detail.searchEvidence === null && detail.observation.networkTrigger === "unknown");
+        }
+        for (const cookie of [readOnlyCookie, outsiderCookie]) {
+          const denied = await readJson(await request(base, detailPath, { cookie }), 404, "restricted official answer");
+          assert.ok(!("observation" in denied) && !("searchEvidence" in denied));
+        }
+      }
+      check.diagnostic(`Official answers with saved search actions: ${withActions}`);
+
       const admin = await readJson(await request(base, path, { cookie: adminCookie }), 200, "administrator run");
       assert.ok(isDeepStrictEqual(admin.run, run), "Administrator must retain the same originals.");
       const summary = await readJson(await request(base, path, { cookie: readOnlyCookie }), 200, "read-only run");

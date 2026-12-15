@@ -55,8 +55,8 @@ flowchart TD
 | --- | --- | --- |
 | 采样入口 `features/monitoring/official-port.ts`、`features/capabilities/official-probe.ts` | 专用 `GEO_OFFICIAL_SAMPLING_*` 绑定产品入口、模型、价格和通道资格。维护页短请求使用 `off` | 把文本连通、支持工具、实际触发、引用完整度和可核算费用逐项验证。通用 `OPENAI_*` 连接和非联网探测均不足以开通联网 |
 | 请求 `lib/ai/official-sampling-http.ts` | 每个已登记尝试最多发一次 Responses 请求。仅 `on` 时声明 `web_search`，未指定强制选择，也未显式索取完整搜索来源 | 按已验证组合选择工具名、调用策略、来源返回选项和上限。不能假设兼容 Responses 就支持所有字段 |
-| 解析 `lib/ai/official-sampling.ts` | 优先读取扩展字段 `geo_sampling.network_trigger`，否则见 `web_search_call` 的 `completed` 或 `in_progress` 即记触发，未区分具体动作。没有调用项且请求为 `off` 时推为未触发 | 校验字段来源、动作、终态与错误。单独的进行中、打开网页、工具失败不能证明完成了搜索。关闭模式能否证明未搜要查该入口保证 |
-| 入证 `features/evidence/rules.ts`、`features/evidence/commands.ts` | 已将回执引用与搜索结果分别映射为 `provider_native` 和 `search_candidate`。手工录入的联网触发目前为未知 | 保留可回查的动作依据与可见查询，补充消费者搜索证据及冲突处理。旧证据缺失的字段维持未知 |
+| 解析 `lib/ai/official-sampling.ts` | [#327](../tasks/workspace-readiness.md#official-search-receipts) 按动作 ID 合并事件，校验动作、终态、工具错误、来源、访问方式和回执冲突。现有入口未声明关闭保证，单凭 `off` 无法确认未搜 | 核对具体入口的关闭保证、动作记录完整性及工具配置 |
+| 入证 `features/evidence/rules.ts`、`features/evidence/commands.ts` | 按已采纳尝试回读动作、可见查询和候选，分别保留 `provider_native` 与 `search_candidate`。缺少动作依据的旧回执按未知展示 | 续验含动作的真实回执，补充消费者搜索证据及冲突处理 |
 | 判定 `features/evidence/analysis-drafts.ts`、`lib/ai/responses.ts` | 通用模型接收回答文本和别名，返回三项标签草案 | 仅凭这两项输入无法确认原生引用。采纳官网引用判定时还须核对完整性、来源与页面归属 |
 | 费用 `lib/ai/official-sampling.ts` 的 `priceMinor` | 依据模型输入、输出 token 及价格表计算，未独立计算搜索工具费 | 有额外工具费、分档或不可观察用量的组合，先解决费用边界与对账，再开放自动执行 |
 | 资格 `features/evidence/metrics.ts`、`features/formal-retest/rules.ts`、`features/sampling-plans/due-window.ts`、`features/reports/snapshot-comparisons.ts` | 概览与正式复测将“协议要求或请求为开”视为必须触发。到期窗口按请求是否开启判断。快照比较此项按协议要求判断 | 对显式选择自主搜索且不要求触发的新协议，概览、计划窗口、报告和复测须按[同一资格表](../07-指标与证据合同.md#search-eligibility)验收。旧范围不可自动放宽 |

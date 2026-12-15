@@ -15,7 +15,8 @@ import { createOfficialSamplingPort, officialSamplingPortFromEnv } from "../../s
 import { PromptDao } from "../../src/features/prompts/dao.ts";
 import { updateQuota } from "../../src/features/quotas/commands.ts";
 import { interpretOfficialPayload, officialSamplingConfigSchema, parseOfficialReceipt, safeFailureOfficialSample, serializeOfficialReceipt } from "../../src/lib/ai/official-sampling.ts";
-import { classifyLabels, fingerprintAnswer, officialAttemptCapture } from "../../src/features/evidence/rules.ts";
+import { answerProtocolQuality } from "../../src/features/evidence/metrics.ts";
+import { classifyLabels, fingerprintAnswer, officialAttemptCapture, officialSearchEvidence } from "../../src/features/evidence/rules.ts";
 import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { migrateThrough, testDatabase } from "../maintenance/helpers.mjs";
@@ -425,6 +426,68 @@ test("invalid or ambiguous offsets preserve the native link and its completeness
   }
 });
 
+test("only completed web searches qualify after receipt capture", () => {
+  const input = {
+    httpStatus: 200, requestedModel: "fixture-model", requestedNetworkMode: "on",
+    citationCapability: "complete", priceTable, currency: "CNY", upperMinor: 100,
+  };
+  const call = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search" } };
+  function check(events, expected, extra = {}, options = {}) {
+    const sample = interpretOfficialPayload({
+      ...input, ...options, payload: payload("URL", {}, {
+        output_text: "已搜索 https://body.example/guess", output: events, ...extra,
+      }),
+    });
+    assert.equal(sample.networkTrigger, expected);
+    const serialized = serializeOfficialReceipt(sample);
+    assert.ok(serialized.length <= 8000);
+    const captured = officialAttemptCapture(serialized);
+    assert.equal(captured.networkTrigger, expected);
+    assert.equal(answerProtocolQuality({
+      evidenceState: "complete", requestedNetworkMode: "on", searchRequired: true,
+      newSession: "true", newSessionRequired: true, networkTrigger: captured.networkTrigger,
+    }).qualified, expected === "triggered");
+    const receipt = parseOfficialReceipt(serialized);
+    assert.ok(receipt.searchEvidence);
+    if (receipt.searchResults?.length) {
+      assert.deepEqual(officialSearchEvidence(receipt).actions.at(-1).sources, [citedUrl]);
+    }
+    return receipt.searchEvidence;
+  }
+
+  assert.equal(check([], "unknown").reason, "noCall");
+  for (const event of [
+    { status: "in_progress" }, { status: "failed" }, { error: { message: "error" } },
+    { action: { type: "open_page" } }, { action: { type: "find_in_page" } },
+    { action: { type: "search", external_web_access: false } },
+    { action: { type: "search", source: "private" } }, { action: null },
+  ]) assert.equal(check([{ ...call, ...event }], "unknown").actions.length, 1);
+  check([call], "unknown", { tools: [{ type: "web_search", external_web_access: false }] });
+  check([call, { ...call, status: "failed" }], "unknown");
+  check([call], "unknown", { geo_sampling: { network_trigger: "not_triggered" } });
+  check([], "unknown", { geo_sampling: { network_trigger: "triggered" } });
+  check([], "unknown", { geo_sampling: { network_trigger: "not_triggered" } }, { requestedNetworkMode: "off" });
+  const off = { requestedNetworkMode: "off", searchGuarantee: "offGuaranteed" };
+  check([], "not_triggered", {}, off);
+  check([call], "unknown", {}, off);
+  check([], "not_triggered", {}, { searchGuarantee: "exhaustive" });
+  assert.equal(check([call], "triggered").actions[0].sources, null);
+  const zero = check([{ ...call, action: { type: "search", sources: [] } }], "triggered");
+  assert.deepEqual(zero.actions[0].sources, []);
+  assert.deepEqual(zero.actions[0].queries, []);
+  const queries = ["web search", "网页搜索"];
+  const action = { type: "search", queries, sources: [{ url: citedUrl }] };
+  const events = [{ ...call, status: "in_progress", action }, { ...call, action }];
+  const merged = check(events, "triggered");
+  assert.equal(merged.actions.length, 1);
+  assert.deepEqual(merged.actions[0].queries, queries);
+  assert.deepEqual(merged.actions[0].sources, [1]);
+  const longQueries = ["v", "w", "x", "y", "z"].map((q) => q.repeat(2000));
+  assert.equal(check([{ ...call, action: { ...action, queries: longQueries } }], "triggered").truncated, true);
+  const progress = Array.from({ length: 100 }, (_, i) => ({ ...call, id: String(i), status: "in_progress" }));
+  assert.equal(check([...progress, call], "triggered").truncated, true);
+});
+
 test("an explicit search list does not complete or fill native citations", () => {
   const base = {
     httpStatus: 200,
@@ -469,8 +532,9 @@ test("an explicit search list does not complete or fill native citations", () =>
   });
   assert.equal(listed.citationSetState, "complete");
   assert.equal(listed.citations.length, 0);
-  assert.equal(listed.searchResults.length, 1);
-  assert.equal(listed.searchResults[0].url, "https://search.example/explicit?fbclid=2");
+  assert.deepEqual(listed.searchResults.map((item) => item.url), [
+    "https://search.example/a?utm_source=1", "https://search.example/explicit?fbclid=2",
+  ]);
   const fromTool = interpretOfficialPayload({
     ...base,
     payload: {
@@ -489,8 +553,7 @@ test("an explicit search list does not complete or fill native citations", () =>
   assert.deepEqual(fromTool.searchResults.map((item) => item.url), ["https://search.example/tool"]);
   const captured = officialAttemptCapture(serializeOfficialReceipt(listed));
   assert.equal(captured.citationSetState, "complete");
-  assert.equal(captured.citations.length, 1);
-  assert.equal(captured.citations[0].citationOrigin, "search_candidate");
+  assert.deepEqual(captured.citations.map((item) => item.citationOrigin), ["search_candidate", "search_candidate"]);
   const labels = classifyLabels({
     answerText: "没有把搜索结果写成引用。",
     brandName: "乙品牌",
@@ -615,7 +678,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(errors.some((line) => line.includes(apiKey)), false);
     const codeByQuestion = new Map(content.questions.map((question) => [question.id, question.text.slice(0, 3)]));
     const samplesFor = (code) => seen.filter((item) => codeByQuestion.get(item.questionId) === code).map((item) => item.sample);
-    assert.equal(samplesFor("Q01").every((sample) => sample.disposition === "adopted" && sample.citationSetState === "complete" && sample.citations.length === 1 && sample.networkTrigger === "triggered" && sample.actualMinor === 11), true);
+    assert.equal(samplesFor("Q01").every((sample) => sample.disposition === "adopted" && sample.citationSetState === "complete" && sample.citations.length === 1 && sample.networkTrigger === "unknown" && sample.actualMinor === 11), true);
     assert.equal(samplesFor("Q02").every((sample) => sample.disposition === "adopted" && sample.citationSetState === "complete" && sample.citations.length === 0 && sample.actualMinor === 11), true);
     assert.equal(samplesFor("Q03").every((sample) => sample.citationSetState === "missing" && sample.disposition === "adopted" && sample.actualMinor === 11), true);
     assert.equal(samplesFor("Q04").every((sample) => sample.citationSetState === "unsupported" && sample.disposition === "adopted"), true);
@@ -647,7 +710,8 @@ for (const kind of ["sqlite", "postgresql"]) {
       return { code: slotCode.get(attempt.slotId), receipt };
     });
     assert.deepEqual(receipts.filter(({ code }) => code === "Q01").map(({ receipt }) => receipt), Array(2).fill({
-      responseId: "resp-Q01", reportedModel: { state: "reported", value: "fixture-model" }, networkTrigger: "triggered", citationSetState: "complete",
+      responseId: "resp-Q01", reportedModel: { state: "reported", value: "fixture-model" }, networkTrigger: "unknown", citationSetState: "complete",
+      searchEvidence: { reason: "conflict", actions: [], truncated: false },
       citations: [{ url: citedUrl, title: "来源", position: 1, anchors: citedAnchors }],
     }));
     const cache = memoryCache();
@@ -684,9 +748,9 @@ for (const kind of ["sqlite", "postgresql"]) {
       responseId: null, reportedModel: { state: "unavailable" }, networkTrigger: "unknown", citationSetState: "missing", citations: [],
     }));
     const networks = await queryWithParameters(db, "SELECT actual_network AS \"actualNetwork\", qualifies_required_search AS \"qualifies\" FROM sampling_answer_network WHERE brand_id = ?", [brand]);
-    assert.equal(networks.filter((row) => row.actualNetwork === "unknown").length, 6);
+    assert.equal(networks.filter((row) => row.actualNetwork === "unknown").length, 20);
     assert.equal(networks.filter((row) => row.actualNetwork === "unknown").every((row) => Number(row.qualifies) === 0), true);
-    assert.equal(networks.filter((row) => row.actualNetwork === "true").length, 14);
+    assert.equal(networks.filter((row) => row.actualNetwork === "true").length, 0);
     const reserved = await queryWithParameters(db, `SELECT s.id FROM monitoring_slot s JOIN quota_reservation r ON r.id = s.reservation_id
       WHERE s.run_id = ? AND s.status = 'reconciliation_required' AND r.state = 'reserved'`, [accepted.id]);
     assert.equal(reserved.length, 8);
@@ -963,7 +1027,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(receipt.responseId, "resp-hold");
     assert.equal(receipt.citationSetState, "complete");
     assert.equal(receipt.citations[0].url, "https://example.com/hold");
-    assert.equal(receipt.networkTrigger, "not_triggered");
+    assert.equal(receipt.networkTrigger, "unknown");
     assert.equal(server.requests.every((item) => item.body.model === "fixture-model" && item.body.store === false && !("brand" in item.body)), true);
 
     const retried = await acceptSmall();

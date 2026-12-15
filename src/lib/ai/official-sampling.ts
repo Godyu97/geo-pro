@@ -37,6 +37,7 @@ type OfficialSampleBase = {
   networkTrigger: OfficialNetworkTrigger;
   citations: OfficialCitation[];
   searchResults: OfficialCitation[];
+  searchEvidence?: SearchEvidence;
   citationSetState: OfficialCitationState;
 };
 
@@ -145,8 +146,8 @@ const outputItemSchema = z.looseObject({
       type: z.string().optional(),
       url: z.string().optional(),
       title: z.string().optional(),
-    })).max(50).optional(),
-  }).optional(),
+    })).nullish(),
+  }).nullish(),
 });
 
 const officialPayloadSchema = z.looseObject({
@@ -155,6 +156,7 @@ const officialPayloadSchema = z.looseObject({
   model: z.string().optional(),
   output_text: z.string().nullish(),
   output: z.array(outputItemSchema).optional(),
+  tools: z.array(z.looseObject({ type: z.string() })).optional().catch(undefined),
   usage: z.looseObject({
     input_tokens: z.number().int().nonnegative(),
     output_tokens: z.number().int().nonnegative(),
@@ -364,25 +366,125 @@ function classifyCitations(
   return { citationSetState, citations };
 }
 
-/** Explicit search lists stay out of the native citation completeness decision. */
-function explicitSearchResults(payload: OfficialPayload): OfficialCitation[] {
-  const geo = payload.geo_sampling;
-  if (geo && Object.hasOwn(geo, "search_results")) return citationsFrom(geo.search_results).citations;
-  const items: Array<{ url?: string; title?: string }> = [];
-  for (const output of payload.output ?? []) {
-    if (output.type !== "web_search_call" || output.action?.type !== "search" || !output.action.sources) continue;
-    for (const source of output.action.sources) items.push({ url: source.url, title: source.title });
+const searchActionSchema = z.strictObject({
+  id: z.string().max(200).nullable(),
+  type: z.enum(["search", "open_page", "find_in_page", "unknown"]),
+  status: z.enum(["completed", "in_progress", "searching", "failed", "incomplete", "cancelled", "unknown"]),
+  access: z.enum(["web", "cache", "unsupported", "unspecified"]),
+  error: z.boolean(),
+  queries: z.array(z.string().min(1).max(2000)),
+  // Positions in searchResults. A missing list is different from an observed empty list.
+  sources: z.array(z.int().positive()).nullable(),
+});
+
+const searchEvidenceSchema = z.strictObject({
+  reason: z.enum(["completed", "offGuaranteed", "exhaustive", "conflict", "unverified", "noCall"]),
+  actions: z.array(searchActionSchema),
+  truncated: z.boolean(),
+});
+type SearchEvidence = z.infer<typeof searchEvidenceSchema>;
+type SearchAction = z.infer<typeof searchActionSchema>;
+
+// These guarantees belong to the selected adapter, never to a response extension.
+type SearchGuarantee = "offGuaranteed" | "exhaustive";
+
+function searchAccess(fields: Record<string, unknown>[]): SearchAction["access"] {
+  let access: SearchAction["access"] = "unspecified";
+  for (const field of fields) {
+    if (field.external_web_access === false || field.access_mode === "cache") return "cache";
+    if ((field.external_web_access !== undefined && field.external_web_access !== true)
+      || (field.access_mode !== undefined && field.access_mode !== "live" && field.access_mode !== "web")
+      || (field.source !== undefined && field.source !== "web")) return "unsupported";
+    if (field.external_web_access === true || field.access_mode === "live") access = "web";
   }
-  return citationsFrom(items).citations;
+  return access;
 }
 
-function networkTrigger(payload: OfficialPayload, requested: "on" | "off" | "unknown"): OfficialNetworkTrigger {
+function completedWebSearch(action: SearchAction) {
+  return action.type === "search" && action.status === "completed" && !action.error
+    && action.access !== "cache" && action.access !== "unsupported";
+}
+
+function inspectSearch(payload: OfficialPayload, requested: "on" | "off" | "unknown", guarantee?: SearchGuarantee) {
+  const actions: SearchAction[] = [];
+  const tools = payload.tools?.filter((tool) => tool.type === "web_search" || tool.type === "web_search_preview") ?? [];
+  const byId = new Map<string, SearchAction>();
+  const toolAccess = searchAccess([payload, payload.geo_sampling ?? {}, ...tools]);
+  const searchResults: OfficialCitation[] = [];
+  const positions = new Map<string, number>();
+  let truncated = false;
+  function addCandidate(source: { url?: string; title?: string }) {
+    const url = citationUrl(source.url);
+    if (!url) {
+      truncated = true;
+      return null;
+    }
+    const existing = positions.get(url);
+    if (existing) return existing;
+    const position = searchResults.length + 1;
+    searchResults.push({ url, title: source.title?.trim().slice(0, 200) || null, position });
+    positions.set(url, position);
+    return position;
+  }
+  for (const item of payload.output ?? []) {
+    if (item.type !== "web_search_call") continue;
+    const raw = item.action;
+    const id = responseLocator(typeof item.id === "string" ? item.id : undefined);
+    const type = searchActionSchema.shape.type.catch("unknown").parse(raw?.type);
+    const status = searchActionSchema.shape.status.catch("unknown").parse(item.status);
+    const localAccess = searchAccess([item, raw ?? {}]);
+    const access = toolAccess === "cache" || toolAccess === "unsupported" || localAccess === "unspecified"
+      ? toolAccess : localAccess;
+    let action = id ? byId.get(id) : undefined;
+    if (!action) {
+      action = { id, type, status, access, error: false, queries: [], sources: null };
+      actions.push(action);
+      if (id) byId.set(id, action);
+    }
+    // Keep terminal failures and access restrictions even if a later event omits them.
+    if (action.type === "unknown") action.type = type;
+    if (type !== "unknown" && type !== action.type) action.error = true;
+    const failed = ["failed", "incomplete", "cancelled"].includes(status);
+    if (failed || (!action.error && action.status !== "completed")) action.status = status;
+    if (access !== "unspecified" && action.access !== "cache" && action.access !== "unsupported") action.access = access;
+    if (item.error != null || raw?.error != null || item.tool_error != null || raw?.tool_error != null
+      || failed) action.error = true;
+    if (action.type !== "search") continue;
+    const queries = raw?.queries ?? (raw?.query ? [raw.query] : []);
+    if (Array.isArray(queries)) {
+      for (const query of queries) {
+        if (typeof query !== "string" || !query.trim() || query.length > 2000 || query.includes("\0")) {
+          truncated = true;
+        } else if (action.queries.length >= 2000) {
+          truncated = true;
+        } else if (!action.queries.includes(query)) action.queries.push(query);
+      }
+    }
+    for (const source of raw?.sources ?? []) {
+      if (source.type !== undefined && source.type !== "url") {
+        action.access = "unsupported";
+        continue;
+      }
+      const position = addCandidate(source);
+      if (position && position <= 40 && !action.sources?.includes(position)) (action.sources ??= []).push(position);
+      if (position && position > 40) truncated = true;
+    }
+    if (raw?.sources?.length === 0 && status === "completed" && !truncated) action.sources ??= [];
+  }
+  for (const source of payload.geo_sampling?.search_results ?? []) addCandidate(source);
+
+  const completed = actions.some(completedWebSearch);
   const explicit = payload.geo_sampling?.network_trigger;
-  if (explicit) return explicit;
-  const calls = (payload.output ?? []).filter((item) => item.type === "web_search_call");
-  if (calls.some((item) => item.status === "completed" || item.status === "in_progress")) return "triggered";
-  if (calls.length > 0) return "unknown";
-  return requested === "off" ? "not_triggered" : "unknown";
+  const negative = !actions.length && !payload.geo_sampling?.search_results?.length && !payload.error && payload.status === "completed"
+    && ((guarantee === "offGuaranteed" && requested === "off") || (guarantee === "exhaustive" && payload.output !== undefined));
+  let reason: SearchEvidence["reason"] = actions.length ? "unverified" : "noCall";
+  if (payload.error || payload.tool_error || payload.geo_sampling?.tool_error || (completed && (requested === "off" || explicit === "not_triggered"))
+    || (!completed && explicit === "triggered")) reason = "conflict";
+  else if (completed) reason = "completed";
+  else if (negative) reason = guarantee;
+  const networkTrigger: OfficialNetworkTrigger = reason === "completed" ? "triggered"
+    : reason === "offGuaranteed" || reason === "exhaustive" ? "not_triggered" : "unknown";
+  return { networkTrigger, searchEvidence: { reason, actions, truncated }, searchResults };
 }
 
 export function priceMinor(usage: { input_tokens: number; output_tokens: number } | null | undefined, model: string, table: OfficialPriceTable) {
@@ -396,6 +498,7 @@ export function priceMinor(usage: { input_tokens: number; output_tokens: number 
 export function interpretOfficialPayload(input: {
   httpStatus: number;
   payload: unknown;
+  searchGuarantee?: SearchGuarantee;
   requestedModel: string;
   requestedNetworkMode: "on" | "off" | "unknown";
   citationCapability: "complete" | "partial" | "unsupported";
@@ -421,8 +524,7 @@ export function interpretOfficialPayload(input: {
   const currencyMatches = Boolean(input.currency) && input.priceTable.currency === input.currency;
   const withinCeiling = amount !== null && (input.upperMinor === null || amount <= input.upperMinor);
   const citations = classifyCitations(parts, payload.geo_sampling, input.citationCapability);
-  const searchResults = explicitSearchResults(payload);
-  const trigger = networkTrigger(payload, input.requestedNetworkMode);
+  const search = inspectSearch(payload, input.requestedNetworkMode, input.searchGuarantee);
   if (successful && (!payload.status || payload.status === "completed")
     && text.length >= 2 && text.length <= MAX_TEXT && !text.includes("\0")
     && amount !== null && currencyMatches && withinCeiling && !payload.error) {
@@ -436,18 +538,16 @@ export function interpretOfficialPayload(input: {
       costState: "known",
       reconciliationRequired: false,
       reportedModel,
-      networkTrigger: trigger,
+      ...search,
       ...citations,
-      searchResults,
     };
   }
   return {
     ...unknownOfficialSample(text),
     responseId,
     reportedModel,
-    networkTrigger: trigger,
+    ...search,
     ...citations,
-    searchResults,
   };
 }
 
@@ -462,6 +562,7 @@ const receiptFields = z.strictObject({
     anchors: z.array(citationAnchorSchema.optional().catch(undefined)).max(40)
       .transform((anchors) => anchors.filter((anchor) => anchor !== undefined)).optional().catch(undefined),
   })).max(40),
+  searchEvidence: searchEvidenceSchema.optional().catch(undefined),
   searchResults: z.array(z.strictObject({
     url: z.string().min(1).max(2000),
     title: z.string().min(1).max(200).nullable(),
@@ -479,13 +580,26 @@ export function parseOfficialReceipt(value: string | null) {
   if (!value) return null;
   try {
     const parsed = officialReceiptSchema.safeParse(JSON.parse(value));
-    return parsed.success ? parsed.data : null;
+    if (!parsed.success) return null;
+    const receipt = parsed.data;
+    const evidence = receipt.searchEvidence;
+    const confirmed = evidence?.reason === "completed" && evidence.actions.some(completedWebSearch);
+    const excluded = (evidence?.reason === "offGuaranteed" || evidence?.reason === "exhaustive")
+      && !evidence.actions.length && !receipt.searchResults?.length;
+    const trigger = confirmed ? "triggered" : excluded ? "not_triggered" : "unknown";
+    if (receipt.networkTrigger !== trigger) {
+      receipt.networkTrigger = "unknown";
+      if (evidence) evidence.reason = "conflict";
+    }
+    return receipt;
   } catch {
     return null;
   }
 }
 
-export function serializeOfficialReceipt(sample: Pick<OfficialSample, "responseId" | "reportedModel" | "networkTrigger" | "citationSetState" | "citations"> & { searchResults?: OfficialCitation[] }) {
+export function serializeOfficialReceipt(sample: Pick<OfficialSample,
+  "responseId" | "reportedModel" | "networkTrigger" | "citationSetState" | "citations" | "searchEvidence"
+> & { searchResults?: OfficialCitation[] }) {
   const citations: OfficialCitation[] = [];
   const body: z.infer<typeof currentReceiptSchema> = {
     responseId: responseLocator(sample.responseId ?? undefined),
@@ -494,6 +608,14 @@ export function serializeOfficialReceipt(sample: Pick<OfficialSample, "responseI
     citationSetState: sample.citationSetState,
     citations,
   };
+  const proof = sample.searchEvidence?.actions.find(completedWebSearch);
+  if (sample.searchEvidence) {
+    const { reason, truncated } = sample.searchEvidence;
+    const saved: SearchEvidence = { reason, actions: [], truncated };
+    body.searchEvidence = saved;
+    // Reserve the decisive action even if the event stream is longer than the receipt.
+    if (proof) saved.actions.push({ ...proof, queries: [], sources: proof.sources?.slice(0, 40) ?? null });
+  }
   // Keep the URLs intact and mark any loss of completeness when hitting the storage limit.
   const anchoredCitations: Array<{ saved: OfficialCitation; anchors: CitationAnchor[] }> = [];
   for (const item of sample.citations) {
@@ -511,6 +633,34 @@ export function serializeOfficialReceipt(sample: Pick<OfficialSample, "responseI
   if (citations.length !== sample.citations.length && body.citationSetState === "complete") {
     body.citationSetState = citations.length ? "partial" : "missing";
   }
+  if (body.searchEvidence && sample.searchEvidence) {
+    const saved = body.searchEvidence;
+    const proofRecord = saved.actions[0];
+    const retained = new Map<SearchAction, SearchAction>();
+    if (proof) retained.set(proof, proofRecord);
+    for (const action of sample.searchEvidence.actions) {
+      if (action === proof) continue;
+      const record = { ...action, queries: [], sources: action.sources?.slice(0, 40) ?? null };
+      saved.actions.push(record);
+      if (JSON.stringify(body).length > 8000) {
+        saved.actions.pop();
+        saved.truncated = true;
+        break;
+      }
+      retained.set(action, record);
+    }
+    saved.actions = sample.searchEvidence.actions.flatMap((action) => retained.get(action) ?? []);
+    for (const [original, action] of retained) {
+      for (const query of original.queries) {
+        action.queries.push(query);
+        if (JSON.stringify(body).length > 8000) {
+          action.queries.pop();
+          body.searchEvidence.truncated = true;
+          break;
+        }
+      }
+    }
+  }
   const searchResults: OfficialCitation[] = [];
   for (const item of sample.searchResults ?? []) {
     if (searchResults.length === 40) break;
@@ -524,6 +674,14 @@ export function serializeOfficialReceipt(sample: Pick<OfficialSample, "responseI
     }
   }
   if (searchResults.length === 0) delete body.searchResults;
+  if (body.searchEvidence && searchResults.length !== sample.searchResults?.length) {
+    body.searchEvidence.truncated = true;
+    for (const action of body.searchEvidence.actions) {
+      if (!action.sources?.length) continue;
+      const kept = action.sources.filter((position) => position <= searchResults.length);
+      action.sources = kept.length ? kept : null;
+    }
+  }
   // Optional anchors use the remaining space after native URLs and search results.
   for (const { saved, anchors } of anchoredCitations) {
     saved.anchors = [];
