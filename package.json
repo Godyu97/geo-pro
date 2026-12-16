@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node --conditions=react-server scripts/check-dev-env.mjs --config-only && next dev",
+    "dev": "node --conditions=react-server scripts/check-dev-env.mjs --config-only && next dev --hostname 127.0.0.1",
     "build": "next build",
-    "start": "node --conditions=react-server scripts/check-dev-env.mjs --config-only --production && next start",
+    "start": "node --conditions=react-server scripts/check-dev-env.mjs --config-only --production && next start --hostname 127.0.0.1",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test:live": "node --test tests/live/workspace-readback.test.mjs",
