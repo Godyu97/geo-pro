@@ -232,8 +232,70 @@ export const analysisDraftCommandSchema = z.discriminatedUnion("action", [
 ]);
 export type AnalysisDraftCommand = z.infer<typeof analysisDraftCommandSchema>;
 
+export const ingestRunSchema = z.strictObject({
+  action: z.literal("ingest-run"),
+  brandId: brandIdSchema,
+  runId: brandIdSchema,
+  operationId: brandIdSchema,
+  brandName: z.string().min(1).max(80).optional(),
+  aliases: z.array(z.string().min(1).max(80)).max(20).optional(),
+  officialWebsite: z.string().url().max(500).nullable().optional(),
+});
+export type IngestRunInput = z.infer<typeof ingestRunSchema>;
+
+export const batchIngestSlotOutcomes = ["ingested", "reused", "skipped", "failed"] as const;
+export type BatchIngestSlotOutcome = (typeof batchIngestSlotOutcomes)[number];
+
+export const batchIngestSlotReasons = [
+  "slot_queued",
+  "slot_running",
+  "slot_paused",
+  "slot_failed",
+  "slot_cancelled",
+  "slot_reconciliation_required",
+  "already_ingested",
+  "entity_version_missing",
+  "adopted_answer_missing",
+  "invalid_sampling_conditions",
+  "brand_not_entitled",
+  "ingest_failed",
+] as const;
+export type BatchIngestSlotReason = (typeof batchIngestSlotReasons)[number];
+
+export type BatchIngestSlotResult = {
+  slotId: string;
+  questionId: string;
+  questionText: string;
+  channelId: string;
+  channelVersion: number;
+  repeatIndex: 1 | 2 | 3;
+  slotStatus: string;
+  outcome: BatchIngestSlotOutcome;
+  reason: BatchIngestSlotReason | null;
+  observationId: string | null;
+  analysisVersion: number | null;
+};
+
+export type BatchIngestSummary = {
+  totalSlots: number;
+  adoptedSlots: number;
+  ingestedCount: number;
+  reusedCount: number;
+  skippedCount: number;
+  failedCount: number;
+};
+
+export type BatchIngestResult = {
+  runId: string;
+  brandId: string;
+  replayed: boolean;
+  summary: BatchIngestSummary;
+  slots: BatchIngestSlotResult[];
+};
+
 export const evidenceWriteSchema = z.discriminatedUnion("action", [
   ingestAdoptedSchema,
+  ingestRunSchema,
   submitManualSchema,
   completeManualSchema,
   reviseAnalysisSchema,

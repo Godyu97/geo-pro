@@ -162,7 +162,7 @@ const nullableMinor = z.preprocess(
 const adoptedAttemptRow = z.object({
   attemptId: brandIdSchema,
   slotId: brandIdSchema,
-  rawText: z.string(),
+  rawText: z.string().nullable(),
   transport: z.enum(["isolated", "official_api"]),
   receipt: z.string().nullable(),
   costState: z.enum(["none", "pending", "known", "unknown"]),
@@ -691,6 +691,24 @@ export class EvidenceDao {
       [ownerId, brandId, slotId],
     );
     return row ? observationRow.parse(row) : null;
+  }
+
+  async observationsBySlots(ownerId: string, brandId: string, slotIds: readonly string[]) {
+    const found = new Map<string, ObservationRow>();
+    for (const ids of chunkIds([...slotIds])) {
+      const rows = await this.query(
+        `SELECT ${observationColumns} FROM answer_observation
+         WHERE owner_id = ? AND brand_id = ? AND slot_id IN (${ids.map(() => "?").join(", ")})
+           AND evidence_state <> 'draft_evidence'
+         ORDER BY created_at DESC, id DESC`,
+        [ownerId, brandId, ...ids],
+      );
+      for (const row of rows) {
+        const parsed = observationRow.parse(row);
+        if (parsed.slotId && !found.has(parsed.slotId)) found.set(parsed.slotId, parsed);
+      }
+    }
+    return found;
   }
 
   async citationsFor(observationId: string) {

@@ -11,6 +11,7 @@ import { executeAnalysisDraft } from "./analysis-drafts";
 import {
   appendReferenceLink,
   ingestAdoptedObservation,
+  ingestAdoptedRunObservations,
   readObservation,
   completeManualEvidence,
   reviseAnalysis,
@@ -95,15 +96,17 @@ export async function evidenceWriteResponse(request: Request) {
     const connection = getConnection();
     const result = parsed.data.action === "ingest-adopted"
       ? await ingestAdoptedObservation(connection, ownerId, parsed.data)
-      : parsed.data.action === "submit-manual"
-        ? await submitManualEvidence(connection, ownerId, parsed.data)
-        : parsed.data.action === "complete-manual"
-          ? await completeManualEvidence(connection, ownerId, parsed.data)
-          : parsed.data.action === "revise-analysis"
-            ? await reviseAnalysis(connection, ownerId, parsed.data)
-            : parsed.data.action === "update-citation"
-              ? await updateCitationOwnership(connection, ownerId, parsed.data)
-              : await appendReferenceLink(connection, ownerId, parsed.data);
+      : parsed.data.action === "ingest-run"
+        ? await ingestAdoptedRunObservations(connection, ownerId, parsed.data)
+        : parsed.data.action === "submit-manual"
+          ? await submitManualEvidence(connection, ownerId, parsed.data)
+          : parsed.data.action === "complete-manual"
+            ? await completeManualEvidence(connection, ownerId, parsed.data)
+            : parsed.data.action === "revise-analysis"
+              ? await reviseAnalysis(connection, ownerId, parsed.data)
+              : parsed.data.action === "update-citation"
+                ? await updateCitationOwnership(connection, ownerId, parsed.data)
+                : await appendReferenceLink(connection, ownerId, parsed.data);
     if (result && "error" in result && !("observation" in result)) {
       return failure(result.error, undefined, result.next);
     }

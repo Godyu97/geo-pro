@@ -6,14 +6,19 @@ import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { MonitoringDao, type MonitoringSlotRow } from "../monitoring/dao.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import {
   type AppendReferenceInput,
+  type BatchIngestResult,
+  type BatchIngestSlotReason,
+  type BatchIngestSlotResult,
   type CompleteManualInput,
   type EvidenceError,
   type IngestAdoptedInput,
+  type IngestRunInput,
   type ReviseAnalysisInput,
   type SubmitManualInput,
   type UpdateCitationInput,
@@ -222,6 +227,169 @@ function detailPayload(
   };
 }
 
+type AdoptedSlotInput = {
+  brandId: string;
+  slotId: string;
+  brandName?: string;
+  aliases?: string[];
+  officialWebsite?: string | null;
+  mentioned?: IngestAdoptedInput["mentioned"];
+  recommended?: IngestAdoptedInput["recommended"];
+  officialSiteCited?: IngestAdoptedInput["officialSiteCited"];
+  evidenceSpan?: string | null;
+  citations?: IngestAdoptedInput["citations"];
+  citationSetState?: IngestAdoptedInput["citationSetState"];
+  targetRegion?: string;
+  observedRegion?: string;
+  newSession?: IngestAdoptedInput["newSession"];
+  productMode?: IngestAdoptedInput["productMode"];
+};
+
+async function persistAdoptedSlot(
+  tx: TransactionConnection,
+  dao: EvidenceDao,
+  ownerId: string,
+  input: AdoptedSlotInput,
+  now: string,
+): Promise<Failure | (ReturnType<typeof detailPayload> & { replayed: boolean })> {
+  const prior = await dao.observationBySlot(ownerId, input.brandId, input.slotId);
+  if (prior && prior.evidenceState !== "draft_evidence") {
+    const [priorCitations, priorAnalyses] = await Promise.all([
+      dao.citationsFor(prior.id),
+      dao.analysesFor(prior.id),
+    ]);
+    return { ...detailPayload(prior, priorCitations, priorAnalyses), replayed: true as const };
+  }
+
+  const adopted = await dao.adoptedAttempt(ownerId, input.brandId, input.slotId);
+  if (!adopted?.rawText || adopted.rawText.trim().length === 0) return denied("NOT_FOUND");
+
+  const prompt = await new PromptDao(tx, input.brandId).version(adopted.promptSetId);
+  const questionText = prompt?.content.questions.find((item) => item.id === adopted.questionId)?.text
+    ?? adopted.questionId;
+  const targetEntityVersion = prompt?.entityVersion ?? adopted.entityVersion;
+
+  const historicalBrand = await new BrandDao(tx).version(ownerId, input.brandId, targetEntityVersion);
+  if (!historicalBrand) return denied("ENTITY_VERSION_MISSING");
+
+  const official = adopted.transport === "official_api";
+  const captured = official ? officialAttemptCapture(adopted.receipt) : null;
+  const conditions = resolveSamplingConditions(official ? {
+    region: adopted.region,
+    targetRegion: adopted.region,
+    observedRegion: "unknown",
+    newSession: "unknown",
+    productMode: "unknown",
+  } : {
+    region: adopted.region,
+    targetRegion: input.targetRegion,
+    observedRegion: input.observedRegion,
+    newSession: input.newSession,
+    productMode: input.productMode,
+  });
+  if (!conditions) return denied("INVALID_INPUT");
+
+  const brandName = input.brandName ?? historicalBrand.fields.name;
+  const aliases = input.aliases ?? historicalBrand.fields.aliases;
+  const officialWebsite = input.officialWebsite !== undefined
+    ? input.officialWebsite
+    : (historicalBrand.fields.website || null);
+
+  const observationId = randomUUID();
+  const citationSetState = captured?.citationSetState
+    ?? input.citationSetState
+    ?? (input.citations ? "complete" : "missing");
+  const citations = buildCitations(observationId, input.brandId, now, captured?.citations ?? input.citations ?? []);
+  const labels = classifyLabels({
+    answerText: adopted.rawText,
+    brandName,
+    aliases,
+    officialWebsite,
+    citationSetState,
+    citations,
+    mentioned: input.mentioned,
+    recommended: input.recommended,
+    officialSiteCited: input.officialSiteCited,
+  });
+
+  const observation: ObservationRow = {
+    id: observationId,
+    brandId: input.brandId,
+    ownerId,
+    slotId: input.slotId,
+    attemptId: adopted.attemptId,
+    sourceMode: adopted.track,
+    captureMethod: adopted.transport === "isolated" ? "isolated" : "official_api",
+    questionText,
+    answerText: adopted.rawText,
+    fingerprint: fingerprintAnswer(questionText, adopted.rawText),
+    capturedAt: now,
+    region: conditions.region,
+    targetRegion: conditions.targetRegion,
+    observedRegion: conditions.observedRegion,
+    newSession: conditions.newSession,
+    productMode: conditions.productMode,
+    networkTrigger: captured?.networkTrigger ?? "unknown",
+    language: adopted.language,
+    requestedNetworkMode: adopted.requestedNetworkMode,
+    entityVersion: targetEntityVersion,
+    citationSetState,
+    evidenceState: "complete",
+    locatorRef: null,
+    collectorId: null,
+    missingReason: citationSetState === "missing" ? "citation-fields-missing" : null,
+    createdAt: now,
+  };
+
+  const analysis: AnalysisRow = {
+    id: randomUUID(),
+    observationId,
+    brandId: input.brandId,
+    version: 1,
+    entityVersion: targetEntityVersion,
+    ruleVersion: analysisRuleVersion,
+    mentioned: labels.mentioned,
+    recommended: labels.recommended,
+    officialSiteCited: labels.officialSiteCited,
+    evidenceSpan: input.evidenceSpan ?? labels.evidenceSpan,
+    status: labels.status,
+    revisedFrom: null,
+    reason: null,
+    reviewerId: null,
+    createdAt: now,
+  };
+
+  await dao.insertObservation(observation);
+  await dao.insertCitations(citations);
+  await dao.insertAnalysis(analysis);
+  return { ...detailPayload(observation, citations, [analysis]), replayed: false as const };
+}
+
+function slotStatusSkipReason(status: MonitoringSlotRow["status"]): BatchIngestSlotReason {
+  switch (status) {
+    case "queued": return "slot_queued";
+    case "running": return "slot_running";
+    case "paused": return "slot_paused";
+    case "failed": return "slot_failed";
+    case "cancelled": return "slot_cancelled";
+    case "reconciliation_required": return "slot_reconciliation_required";
+    default: return "ingest_failed";
+  }
+}
+
+function mapSlotPersistError(error: EvidenceError): BatchIngestSlotReason {
+  switch (error) {
+    case "ENTITY_VERSION_MISSING": return "entity_version_missing";
+    case "NOT_FOUND": return "adopted_answer_missing";
+    case "INVALID_INPUT": return "invalid_sampling_conditions";
+    case "NOT_ENTITLED":
+    case "FORBIDDEN":
+      return "brand_not_entitled";
+    default:
+      return "ingest_failed";
+  }
+}
+
 export async function ingestAdoptedObservation(
   db: DatabaseConnection,
   actorId: string,
@@ -232,120 +400,23 @@ export async function ingestAdoptedObservation(
   let result: Awaited<ReturnType<typeof replayAdoptedSlot>> | Failure | (ReturnType<typeof detailPayload> & { replayed: boolean });
   try {
     result = await db.transaction(async (tx) => {
-    const now = clock();
-    const access = await authorizeEvidenceWrite(tx, actorId, input.brandId, now);
-    if ("error" in access) return access;
+      const now = clock();
+      const access = await authorizeEvidenceWrite(tx, actorId, input.brandId, now);
+      if ("error" in access) return access;
 
-    const dao = new EvidenceDao(tx);
-    const existing = await dao.operation(actorId, input.operationId);
-    if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
+      const dao = new EvidenceDao(tx);
+      const existing = await dao.operation(actorId, input.operationId);
+      if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
 
-    const brand = await owned(dao, access.ownerId, input.brandId);
-    if ("error" in brand) return brand;
+      const brand = await owned(dao, access.ownerId, input.brandId);
+      if ("error" in brand) return brand;
 
-    const adopted = await dao.adoptedAttempt(access.ownerId, input.brandId, input.slotId);
-    if (!adopted?.rawText) return denied("NOT_FOUND");
+      const persisted = await persistAdoptedSlot(tx, dao, access.ownerId, input, now);
+      if ("error" in persisted) return persisted;
+      if (persisted.replayed) return persisted;
 
-    const prior = await dao.observationBySlot(access.ownerId, input.brandId, input.slotId);
-    if (prior && prior.evidenceState !== "draft_evidence") {
-      const [priorCitations, priorAnalyses] = await Promise.all([
-        dao.citationsFor(prior.id),
-        dao.analysesFor(prior.id),
-      ]);
-      return { ...detailPayload(prior, priorCitations, priorAnalyses), replayed: true as const };
-    }
-
-    const prompt = await new PromptDao(tx, input.brandId).version(adopted.promptSetId);
-    const questionText = prompt?.content.questions.find((item) => item.id === adopted.questionId)?.text
-      ?? adopted.questionId;
-
-    const official = adopted.transport === "official_api";
-    const captured = official ? officialAttemptCapture(adopted.receipt) : null;
-    const conditions = resolveSamplingConditions(official ? {
-      region: adopted.region,
-      targetRegion: adopted.region,
-      observedRegion: "unknown",
-      newSession: "unknown",
-      productMode: "unknown",
-    } : {
-      region: adopted.region,
-      targetRegion: input.targetRegion,
-      observedRegion: input.observedRegion,
-      newSession: input.newSession,
-      productMode: input.productMode,
-    });
-    if (!conditions) return denied("INVALID_INPUT");
-
-    const observationId = randomUUID();
-    const citationSetState = captured?.citationSetState
-      ?? input.citationSetState
-      ?? (input.citations ? "complete" : "missing");
-    const citations = buildCitations(observationId, input.brandId, now, captured?.citations ?? input.citations ?? []);
-    const labels = classifyLabels({
-      answerText: adopted.rawText,
-      brandName: input.brandName,
-      aliases: input.aliases,
-      officialWebsite: input.officialWebsite,
-      citationSetState,
-      citations,
-      mentioned: input.mentioned,
-      recommended: input.recommended,
-      officialSiteCited: input.officialSiteCited,
-    });
-
-    const observation: ObservationRow = {
-      id: observationId,
-      brandId: input.brandId,
-      ownerId: access.ownerId,
-      slotId: input.slotId,
-      attemptId: adopted.attemptId,
-      sourceMode: adopted.track,
-      captureMethod: adopted.transport === "isolated" ? "isolated" : "official_api",
-      questionText,
-      answerText: adopted.rawText,
-      fingerprint: fingerprintAnswer(questionText, adopted.rawText),
-      capturedAt: now,
-      region: conditions.region,
-      targetRegion: conditions.targetRegion,
-      observedRegion: conditions.observedRegion,
-      newSession: conditions.newSession,
-      productMode: conditions.productMode,
-      networkTrigger: captured?.networkTrigger ?? "unknown",
-      language: adopted.language,
-      requestedNetworkMode: adopted.requestedNetworkMode,
-      entityVersion: adopted.entityVersion,
-      citationSetState,
-      evidenceState: "complete",
-      locatorRef: null,
-      collectorId: null,
-      missingReason: citationSetState === "missing" ? "citation-fields-missing" : null,
-      createdAt: now,
-    };
-
-    const analysis: AnalysisRow = {
-      id: randomUUID(),
-      observationId,
-      brandId: input.brandId,
-      version: 1,
-      entityVersion: adopted.entityVersion,
-      ruleVersion: analysisRuleVersion,
-      mentioned: labels.mentioned,
-      recommended: labels.recommended,
-      officialSiteCited: labels.officialSiteCited,
-      evidenceSpan: input.evidenceSpan ?? labels.evidenceSpan,
-      status: labels.status,
-      revisedFrom: null,
-      reason: null,
-      reviewerId: null,
-      createdAt: now,
-    };
-
-    await dao.insertObservation(observation);
-    await dao.insertCitations(citations);
-    await dao.insertAnalysis(analysis);
-    const payload = { ...detailPayload(observation, citations, [analysis]), replayed: false as const };
-    await dao.recordOperation(actorId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
-    return payload;
+      await dao.recordOperation(actorId, input.operationId, operationFingerprint(input), persisted, now, input.brandId);
+      return persisted;
     });
   } catch (error) {
     if (!isUniqueViolation(error)) throw error;
@@ -355,6 +426,206 @@ export async function ingestAdoptedObservation(
     if (!result) throw error;
   }
   return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
+}
+
+export async function ingestAdoptedRunObservations(
+  db: DatabaseConnection,
+  actorId: string,
+  input: IngestRunInput,
+  clock: Clock = () => new Date().toISOString(),
+  cache?: CacheStore,
+): Promise<Failure | BatchIngestResult> {
+  const startedAt = clock();
+  const access = await authorizeEvidenceWrite(db, actorId, input.brandId, startedAt);
+  if ("error" in access) return access;
+
+  const operationKey = `ingest-run:${input.operationId}`;
+  const fingerprint = operationFingerprint({
+    action: input.action,
+    brandId: input.brandId,
+    runId: input.runId,
+  });
+
+  const dao = new EvidenceDao(db);
+  const existing = await dao.operationRecord(actorId, operationKey);
+  if (existing) {
+    if (existing.fingerprint !== fingerprint) return denied("OPERATION_CONFLICT");
+    const stored = JSON.parse(existing.result) as BatchIngestResult;
+    return { ...stored, replayed: true };
+  }
+
+  const brand = await owned(dao, access.ownerId, input.brandId);
+  if ("error" in brand) return brand;
+
+  const monitoringDao = new MonitoringDao(db);
+  const run = await monitoringDao.runForOwner(access.ownerId, input.runId);
+  if (!run || run.brandId !== input.brandId) return denied("NOT_FOUND");
+
+  const slots = await monitoringDao.slots([run.id]);
+  const runPrompt = await new PromptDao(db, input.brandId).version(run.promptSetId);
+  const questionTextById = new Map((runPrompt?.content.questions ?? []).map((item) => [item.id, item.text]));
+
+  const results: BatchIngestSlotResult[] = [];
+  let adoptedSlots = 0;
+  let ingestedCount = 0;
+  let reusedCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+
+  for (const slot of slots) {
+    const base = {
+      slotId: slot.id,
+      questionId: slot.questionId,
+      questionText: questionTextById.get(slot.questionId) ?? slot.questionId,
+      channelId: slot.channelId,
+      channelVersion: slot.channelVersion,
+      repeatIndex: slot.repeatIndex,
+      slotStatus: slot.status,
+    };
+
+    if (slot.status !== "succeeded") {
+      skippedCount += 1;
+      results.push({
+        ...base,
+        outcome: "skipped",
+        reason: slotStatusSkipReason(slot.status),
+        observationId: null,
+        analysisVersion: null,
+      });
+      continue;
+    }
+
+    adoptedSlots += 1;
+    let slotResult: Pick<BatchIngestSlotResult, "outcome" | "reason" | "observationId" | "analysisVersion">;
+    try {
+      slotResult = await db.transaction(async (tx) => {
+        const now = clock();
+        const txAccess = await authorizeEvidenceWrite(tx, actorId, input.brandId, now);
+        if ("error" in txAccess) {
+          return {
+            outcome: "failed" as const,
+            reason: "brand_not_entitled" as const,
+            observationId: null,
+            analysisVersion: null,
+          };
+        }
+        const txDao = new EvidenceDao(tx);
+        const txBrand = await owned(txDao, txAccess.ownerId, input.brandId);
+        if ("error" in txBrand) {
+          return {
+            outcome: "failed" as const,
+            reason: "brand_not_entitled" as const,
+            observationId: null,
+            analysisVersion: null,
+          };
+        }
+        const persisted = await persistAdoptedSlot(tx, txDao, txAccess.ownerId, {
+          brandId: input.brandId,
+          slotId: slot.id,
+          brandName: input.brandName,
+          aliases: input.aliases,
+          officialWebsite: input.officialWebsite,
+        }, now);
+        if ("error" in persisted) {
+          return {
+            outcome: "failed" as const,
+            reason: mapSlotPersistError(persisted.error),
+            observationId: null,
+            analysisVersion: null,
+          };
+        }
+        if (persisted.replayed) {
+          return {
+            outcome: "reused" as const,
+            reason: "already_ingested" as const,
+            observationId: persisted.observation.id,
+            analysisVersion: persisted.latestAnalysis?.version ?? null,
+          };
+        }
+        return {
+          outcome: "ingested" as const,
+          reason: null,
+          observationId: persisted.observation.id,
+          analysisVersion: persisted.latestAnalysis?.version ?? 1,
+        };
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        const replayed = await replayAdoptedSlot(db, access.ownerId, input.brandId, slot.id);
+        if (replayed) {
+          slotResult = {
+            outcome: "reused",
+            reason: "already_ingested",
+            observationId: replayed.observation.id,
+            analysisVersion: replayed.latestAnalysis?.version ?? null,
+          };
+        } else {
+          console.error("batch-ingest-slot-failed", {
+            brandId: input.brandId,
+            runId: input.runId,
+            slotId: slot.id,
+            errorName: error instanceof Error ? error.name : "unknown",
+          });
+          slotResult = {
+            outcome: "failed",
+            reason: "ingest_failed",
+            observationId: null,
+            analysisVersion: null,
+          };
+        }
+      } else {
+        console.error("batch-ingest-slot-failed", {
+          brandId: input.brandId,
+          runId: input.runId,
+          slotId: slot.id,
+          errorName: error instanceof Error ? error.name : "unknown",
+        });
+        slotResult = {
+          outcome: "failed",
+          reason: "ingest_failed",
+          observationId: null,
+          analysisVersion: null,
+        };
+      }
+    }
+
+    if (slotResult.outcome === "ingested") ingestedCount += 1;
+    else if (slotResult.outcome === "reused") reusedCount += 1;
+    else failedCount += 1;
+    results.push({ ...base, ...slotResult });
+  }
+
+  if (ingestedCount > 0) {
+    await invalidateEvidenceOverview(access.ownerId, input.brandId, cache ?? openCache());
+  }
+
+  const payload: BatchIngestResult = {
+    runId: run.id,
+    brandId: input.brandId,
+    replayed: false,
+    summary: {
+      totalSlots: slots.length,
+      adoptedSlots,
+      ingestedCount,
+      reusedCount,
+      skippedCount,
+      failedCount,
+    },
+    slots: results,
+  };
+
+  try {
+    await dao.recordOperation(actorId, operationKey, fingerprint, payload, clock(), input.brandId);
+  } catch (error) {
+    if (!isUniqueViolation(error)) throw error;
+    const race = await dao.operationRecord(actorId, operationKey);
+    if (!race) throw error;
+    if (race.fingerprint !== fingerprint) return denied("OPERATION_CONFLICT");
+    const stored = JSON.parse(race.result) as BatchIngestResult;
+    return { ...stored, replayed: true };
+  }
+
+  return payload;
 }
 
 export async function submitManualEvidence(

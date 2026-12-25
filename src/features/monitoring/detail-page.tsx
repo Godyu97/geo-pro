@@ -9,6 +9,7 @@ import { getConnection } from "@/lib/db/connection";
 import { formatDateTime, formatNumber } from "@/lib/i18n/format";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { BrandDao } from "../brands/dao";
+import { BatchIngestEvidenceButton } from "../evidence/batch-ingest-button";
 import { IngestEvidenceButton } from "../evidence/ingest-button";
 import { EvidenceDao } from "../evidence/dao";
 import { brandIntakeOrigin } from "@/features/brands/intake";
@@ -96,23 +97,27 @@ export default async function MonitoringRunPage({ params, searchParams }: {
   const official = result.track === "model_api" && !mockRun;
   const canWrite = result.role !== null && result.role !== "read_only";
   let brand = null;
+  const succeededSlotIds = result.slots.filter((slot) => slot.status === "succeeded").map((slot) => slot.id);
   const evidenceBySlot = new Map<string, string>();
   try {
     const connection = getConnection();
     if (result.entityVersion !== null) {
       brand = await new BrandDao(connection).version(result.ownerId, result.brandId, result.entityVersion);
     }
-    const evidenceDao = new EvidenceDao(connection);
-    for (const slot of result.slots) {
-      if (slot.status !== "succeeded") continue;
-      const observation = await evidenceDao.observationBySlot(result.ownerId, result.brandId, slot.id);
-      if (observation) evidenceBySlot.set(slot.id, observation.id);
+    if (succeededSlotIds.length > 0) {
+      const observations = await new EvidenceDao(connection).observationsBySlots(result.ownerId, result.brandId, succeededSlotIds);
+      for (const [slotId, observation] of observations) {
+        evidenceBySlot.set(slotId, observation.id);
+      }
     }
   } catch {
     const traceId = randomUUID();
     console.error("monitoring-run-references-unavailable", { traceId });
     return <RunDetailStatus state="failed" traceId={traceId} />;
   }
+  const reusedEvidenceCount = succeededSlotIds.filter((id) => evidenceBySlot.has(id)).length;
+  const pendingEvidenceCount = succeededSlotIds.length - reusedEvidenceCount;
+  const skippedEvidenceCount = result.slots.length - succeededSlotIds.length;
   const slotLabel = {
     queued: "slotQueued", running: "slotRunning", paused: "slotPaused", succeeded: "slotSucceeded",
     failed: "slotFailed", cancelled: "slotCancelled", reconciliation_required: "slotReconciliation",
@@ -190,6 +195,16 @@ export default async function MonitoringRunPage({ params, searchParams }: {
           mockRun={mockRun}
           canWrite={canWrite}
         />
+        {canWrite && counts.succeeded > 0 && (
+          <BatchIngestEvidenceButton
+            brandId={result.brandId}
+            runId={result.id}
+            pendingCount={pendingEvidenceCount}
+            reusedCount={reusedEvidenceCount}
+            skippedCount={skippedEvidenceCount}
+            messages={getMessages(locale).evidence}
+          />
+        )}
       </section>
       <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <section className={panelClass} aria-labelledby="run-scope">
