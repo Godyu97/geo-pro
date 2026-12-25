@@ -28,7 +28,6 @@ DEFAULT_MODELS = {
 }
 DEFAULT_BINS = {"codex": "codex", "cursor": "cursor-agent", "agy": "agy"}
 DEFAULT_CODEX_REASONING_EFFORT = "high"
-DEFAULT_AGY_REASONING_EFFORT = "high"
 DEFAULT_ROUND_TIMEOUT = 0
 DEFAULT_MIN_BACKLOG = 1
 DEFAULT_REPLENISH_COUNT = 12
@@ -756,7 +755,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--reasoning-effort",
-        help=f"推理强度（Codex 与 AGY 默认 {DEFAULT_CODEX_REASONING_EFFORT}；仅支持 --agent codex 或 agy）",
+        help=f"推理强度（Codex 默认 {DEFAULT_CODEX_REASONING_EFFORT}；AGY 默认联合器不支持，仅在选用支持的模型时指定）",
     )
     parser.add_argument(
         "--round-timeout",
@@ -860,10 +859,7 @@ def parse_args() -> argparse.Namespace:
         parser.error("--approve-mcps 仅支持 --agent cursor")
     if args.agent == "codex":
         args.reasoning_effort = args.reasoning_effort or DEFAULT_CODEX_REASONING_EFFORT
-    elif args.agent == "agy":
-        if args.reasoning_effort is None and args.model == DEFAULT_MODELS["agy"]:
-            args.reasoning_effort = DEFAULT_AGY_REASONING_EFFORT
-    elif args.reasoning_effort is not None:
+    elif args.agent != "agy" and args.reasoning_effort is not None:
         parser.error("--reasoning-effort 仅支持 --agent codex 或 agy")
     for option in ("max-rounds", "replenish-count", "max-consecutive-failures",
                    "max-consecutive-noop", "max-same-issue-rounds"):
