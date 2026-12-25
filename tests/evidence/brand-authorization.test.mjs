@@ -387,7 +387,7 @@ for (const kind of ["sqlite", "postgresql"]) {
 
     assert.equal((await executeAnalysisDraft(db, readOnly.id, ingested.observation.id, { action: "generate" }, {
       clock, env: aiEnv, fetchImpl, cache,
-    })).error, "FORBIDDEN");
+    })).error, "NOT_FOUND");
     assert.equal((await executeAnalysisDraft(db, outsider.id, ingested.observation.id, { action: "generate" }, {
       clock, env: aiEnv, fetchImpl, cache,
     })).error, "NOT_FOUND");
@@ -403,7 +403,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal((await executeAnalysisDraft(db, readOnly.id, ingested.observation.id, {
       action: "dismiss",
       draftId: draft1.draft.id,
-    }, { clock, env: aiEnv, fetchImpl, cache })).error, "FORBIDDEN");
+    }, { clock, env: aiEnv, fetchImpl, cache })).error, "NOT_FOUND");
     assert.equal((await executeAnalysisDraft(db, outsider.id, ingested.observation.id, {
       action: "dismiss",
       draftId: draft1.draft.id,
@@ -417,7 +417,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       recommended: "false",
       officialSiteCited: "unknown",
       reason: "readonly should fail",
-    }, { clock, env: aiEnv, fetchImpl, cache })).error, "FORBIDDEN");
+    }, { clock, env: aiEnv, fetchImpl, cache })).error, "NOT_FOUND");
     assert.equal((await executeAnalysisDraft(db, outsider.id, ingested.observation.id, {
       action: "apply",
       draftId: draft1.draft.id,
@@ -439,6 +439,9 @@ for (const kind of ["sqlite", "postgresql"]) {
     const draft2 = await executeAnalysisDraft(db, member.id, ingested.observation.id, { action: "generate" }, {
       clock, env: aiEnv, fetchImpl, cache,
     });
+    assert.equal(draft2.officialSiteCitation.conflict, true);
+    assert.equal(draft2.officialSiteCitation.value, "false");
+    assert.equal(draft2.draft.officialSiteCited, "false");
     const applied = await executeAnalysisDraft(db, member.id, ingested.observation.id, {
       action: "apply",
       draftId: draft2.draft.id,
@@ -452,7 +455,11 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(applied.error, undefined);
     assert.equal(applied.draft.status, "applied");
     assert.equal(applied.latestAnalysis.version, 3);
-    assert.equal(applied.latestAnalysis.officialSiteCited, "true");
+    assert.equal(applied.latestAnalysis.officialSiteCited, "false");
+    assert.equal(applied.latestAnalysis.recommended, "false");
+    assert.equal(applied.officialSiteCitation.conflict, true);
+    assert.equal(applied.officialSiteCitation.requestedValue, "true");
+    assert.equal(applied.officialSiteCitation.value, "false");
     assert.equal(applied.latestAnalysis.reviewerId, member.id);
     assert.equal(applied.observation.answerText, originalOfficialAnswer);
 
@@ -460,7 +467,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       brandId: brandA,
       sourceMode: "model_api",
     }, cache, clock);
-    assert.equal(modelOverviewAfterApply.answers[0].officialSiteCited, "true");
+    assert.equal(modelOverviewAfterApply.answers[0].officialSiteCited, "false");
 
     // Consumer manual entry + draft completion by member; overview cache invalidated on consumer_ui.
     const consumerBefore = await readEvidenceOverview(db, readOnly.id, {

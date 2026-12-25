@@ -15,6 +15,7 @@ import {
   type EvidenceError,
 } from "./contracts.ts";
 import { EvidenceDao, type AnalysisDraftRow } from "./dao.ts";
+import { evaluateOfficialSiteCitation, type OfficialSiteCitationNotice } from "./rules.ts";
 
 const analysisDraftInstructions = [
   "You draft mention, recommendation, and official-site citation labels for one saved answer.",
@@ -26,7 +27,7 @@ const analysisDraftInstructions = [
   "If an alias is unsuitable, not recommended, or should be avoided, recommended is false.",
   "If an alias only appears and the answer does not clearly say it meets the need, recommended must be false or unknown.",
   "Never set recommended to true only because a name appears.",
-  "officialSiteCited is independent. Use true only when the answer cites that alias's official site, false when it does not, and unknown when the citation is unclear.",
+  "officialSiteCited is strictly verified server-side from native citation completeness and confirmed official-site ownership. Do not infer it from plain URLs in answerText or search candidates; return unknown when native citation evidence is not provided.",
   "Return JSON only, with the shape {\"mentioned\":\"true\",\"recommended\":\"false\",\"officialSiteCited\":\"unknown\"}.",
   "Each value must be true, false, or unknown.",
 ].join(" ");
@@ -60,6 +61,17 @@ function failed(error: EvidenceError, traceId?: string): DraftFailure {
   return traceId ? { error, traceId } : { error };
 }
 
+async function authorizeDraftWrite(
+  connection: Parameters<typeof authorizeEvidenceWrite>[0],
+  actorId: string,
+  brandId: string,
+  now: string,
+) {
+  const access = await authorizeEvidenceWrite(connection, actorId, brandId, now);
+  if ("error" in access && access.error === "FORBIDDEN") return failed("NOT_FOUND");
+  return access;
+}
+
 async function generate(
   db: DatabaseConnection,
   actorId: string,
@@ -70,7 +82,7 @@ async function generate(
   const preview = new EvidenceDao(db);
   const identity = await preview.observationIdentity(observationId);
   if (!identity) return failed("NOT_FOUND");
-  const access = await authorizeEvidenceWrite(db, actorId, identity.brandId, now);
+  const access = await authorizeDraftWrite(db, actorId, identity.brandId, now);
   if ("error" in access) return access;
   if (access.ownerId !== identity.ownerId) return failed("NOT_FOUND");
 
@@ -116,7 +128,7 @@ async function generate(
       const brands = new BrandDao(tx);
       if (!await brands.lockOwner(access.ownerId)) return failed("NOT_FOUND");
       await new TeamAccessDao(tx).lockBrandActor(actorId, observation.brandId);
-      const currentAccess = await authorizeEvidenceWrite(tx, actorId, observation.brandId, savedAt);
+      const currentAccess = await authorizeDraftWrite(tx, actorId, observation.brandId, savedAt);
       if ("error" in currentAccess) return currentAccess;
       if (currentAccess.ownerId !== access.ownerId) return failed("NOT_FOUND");
 
@@ -131,6 +143,18 @@ async function generate(
       if (JSON.stringify(boundBrand.fields.aliases) !== JSON.stringify(aliases)) return failed("OPERATION_CONFLICT");
       const judgment = modelJudgment.safeParse(parsedPayload);
       if (!judgment.success) throw new DraftAbort(failed("INVALID_MODEL_OUTPUT"));
+      const citations = await dao.citationsFor(fresh.id);
+      const officialEvaluation = evaluateOfficialSiteCitation({
+        citationSetState: fresh.citationSetState,
+        officialWebsite: boundBrand.fields.website || null,
+        citations,
+      });
+      const conflict = judgment.data.officialSiteCited !== officialEvaluation.value;
+      const officialSiteCitation: OfficialSiteCitationNotice = {
+        ...officialEvaluation,
+        conflict,
+        requestedValue: conflict ? judgment.data.officialSiteCited : null,
+      };
       const row: AnalysisDraftRow = {
         id: randomUUID(),
         observationId: fresh.id,
@@ -138,7 +162,7 @@ async function generate(
         ownerId: currentAccess.ownerId,
         mentioned: judgment.data.mentioned,
         recommended: judgment.data.recommended,
-        officialSiteCited: judgment.data.officialSiteCited,
+        officialSiteCited: officialEvaluation.value,
         status: "draft",
         modelName,
         createdAt: savedAt,
@@ -146,7 +170,7 @@ async function generate(
       await dao.insertAnalysisDraft(row);
       const stored = await dao.analysisDraftForOwner(currentAccess.ownerId, fresh.id, row.id);
       if (!stored) throw new DraftAbort(failed("INVALID_MODEL_OUTPUT"));
-      return { draft: stored };
+      return { draft: stored, officialSiteCitation };
     });
   } catch (error) {
     if (error instanceof DraftAbort) return error.failure;
@@ -166,7 +190,7 @@ async function dismiss(
     const dao = new EvidenceDao(tx);
     const identity = await dao.observationIdentity(observationId);
     if (!identity) return failed("NOT_FOUND");
-    const access = await authorizeEvidenceWrite(tx, actorId, identity.brandId, now);
+    const access = await authorizeDraftWrite(tx, actorId, identity.brandId, now);
     if ("error" in access) return access;
     if (access.ownerId !== identity.ownerId) return failed("NOT_FOUND");
 
@@ -196,16 +220,38 @@ async function apply(
     const dao = new EvidenceDao(tx);
     const identity = await dao.observationIdentity(observationId);
     if (!identity) return failed("NOT_FOUND");
-    const access = await authorizeEvidenceWrite(tx, actorId, identity.brandId, now);
+    const access = await authorizeDraftWrite(tx, actorId, identity.brandId, now);
     if ("error" in access) return access;
     if (access.ownerId !== identity.ownerId) return failed("NOT_FOUND");
 
-    if (!await new BrandDao(tx).lockOwner(access.ownerId)) return failed("NOT_FOUND");
-    const observation = await dao.observationForOwner(access.ownerId, observationId);
+    const brands = new BrandDao(tx);
+    if (!await brands.lockOwner(access.ownerId)) return failed("NOT_FOUND");
+    const observation = await dao.lockObservation(access.ownerId, observationId);
     if (!observation) return failed("NOT_FOUND");
     const draft = await dao.analysisDraftForOwner(access.ownerId, observation.id, input.draftId);
     if (!draft) return failed("NOT_FOUND");
     if (draft.status !== "draft") return failed("DRAFT_CONFLICT");
+    const boundBrand = await brands.version(access.ownerId, observation.brandId, observation.entityVersion);
+    if (!boundBrand) return failed("ENTITY_VERSION_MISSING");
+    const citations = await dao.citationsFor(observation.id);
+    const officialEvaluation = evaluateOfficialSiteCitation({
+      citationSetState: observation.citationSetState,
+      officialWebsite: boundBrand.fields.website || null,
+      citations,
+    });
+    const callerConflict = input.officialSiteCited !== officialEvaluation.value;
+    const draftConflict = draft.officialSiteCited !== officialEvaluation.value;
+    const conflict = callerConflict || draftConflict;
+    const requestedValue = callerConflict
+      ? input.officialSiteCited
+      : draftConflict
+        ? draft.officialSiteCited
+        : null;
+    const officialSiteCitation: OfficialSiteCitationNotice = {
+      ...officialEvaluation,
+      conflict,
+      requestedValue,
+    };
     const revised = await appendAnalysisRevision(tx, actorId, {
       action: "revise-analysis",
       brandId: observation.brandId,
@@ -214,14 +260,14 @@ async function apply(
       operationId: input.operationId,
       mentioned: input.mentioned,
       recommended: input.recommended,
-      officialSiteCited: input.officialSiteCited,
+      officialSiteCited: officialEvaluation.value,
       reason: input.reason,
     }, () => now);
     if (!("observation" in revised)) return revised;
     if (!await dao.markAnalysisDraft(draft.id, access.ownerId, observation.id, "applied")) {
       throw new Error("analysis draft status changed");
     }
-    return { ...revised, draft: { id: draft.id, status: "applied" as const } };
+    return { ...revised, draft: { id: draft.id, status: "applied" as const }, officialSiteCitation };
   });
   if (!("observation" in result)) return result;
   return releaseOverview(result.observation.ownerId, result.observation.brandId, result, options.cache);

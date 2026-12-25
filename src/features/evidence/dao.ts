@@ -100,6 +100,14 @@ const observationColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", sl
   target_region AS "targetRegion", observed_region AS "observedRegion", new_session AS "newSession",
   product_mode AS "productMode", network_trigger AS "networkTrigger"`;
 
+const qualifiedObservationColumns = `o.id, o.brand_id AS "brandId", o.owner_id AS "ownerId", o.slot_id AS "slotId", o.attempt_id AS "attemptId",
+  o.source_mode AS "sourceMode", o.capture_method AS "captureMethod", o.question_text AS "questionText", o.answer_text AS "answerText",
+  o.fingerprint, o.captured_at AS "capturedAt", o.region, o.language, o.requested_network_mode AS "requestedNetworkMode",
+  o.entity_version AS "entityVersion", o.citation_set_state AS "citationSetState", o.evidence_state AS "evidenceState",
+  o.locator_ref AS "locatorRef", o.collector_id AS "collectorId", o.missing_reason AS "missingReason", o.created_at AS "createdAt",
+  o.target_region AS "targetRegion", o.observed_region AS "observedRegion", o.new_session AS "newSession",
+  o.product_mode AS "productMode", o.network_trigger AS "networkTrigger"`;
+
 const citationColumns = `id, observation_id AS "observationId", brand_id AS "brandId", raw_url AS "rawUrl",
   normalized_url AS "normalizedUrl", citation_origin AS "citationOrigin", position_label AS "positionLabel",
   ownership, page_status AS "pageStatus", created_at AS "createdAt"`;
@@ -649,6 +657,21 @@ export class EvidenceDao {
       [observationId, ownerId],
     );
     return row ? observationRow.parse(row) : null;
+  }
+
+  async observationWithBrandForOwner(ownerId: string, observationId: string) {
+    const [row] = await this.query(
+      `SELECT ${qualifiedObservationColumns}, bv.content AS "brandContent"
+       FROM answer_observation o
+       LEFT JOIN brand_version bv ON bv.brand_id = o.brand_id AND bv.version = o.entity_version
+       WHERE o.id = ? AND o.owner_id = ?`,
+      [observationId, ownerId],
+    );
+    if (!row) return null;
+    return {
+      observation: observationRow.parse(row),
+      brandContent: typeof row.brandContent === "string" ? row.brandContent : null,
+    };
   }
 
   async lockObservation(ownerId: string, observationId: string) {

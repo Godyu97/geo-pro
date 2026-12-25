@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
-import { citationSetStates, isNativeCitationOrigin, nativeCited, networkTriggers, type TriState } from "./contracts.ts";
+import { citationSetStates, isNativeCitationOrigin, networkTriggers, type TriState } from "./contracts.ts";
 
 export { normalizeUrl } from "./normalize-url.ts";
 
@@ -145,53 +145,130 @@ function hostOf(url: string) {
   }
 }
 
+export type OfficialSiteCitationBasis =
+  | "incomplete_citation_set"
+  | "no_official_website"
+  | "complete_empty_native"
+  | "native_official_confirmed"
+  | "native_ownership_unknown"
+  | "native_non_official_only";
+
+export type OfficialSiteCitationEvaluation = {
+  value: TriState;
+  basis: OfficialSiteCitationBasis;
+  citationSetState: CitationSetState;
+  nativeCitationCount: number;
+};
+
+export type OfficialSiteCitationNotice = OfficialSiteCitationEvaluation & {
+  conflict: boolean;
+  requestedValue: TriState | null;
+};
+
+type OfficialCitationCandidate = {
+  rawUrl: string;
+  normalizedUrl?: string;
+  citationOrigin: string;
+  ownership?: string;
+};
+
+/**
+ * Evaluate official-site citation strictly from citation_set_state,
+ * native citations (provider_native / consumer_visible), and confirmed ownership.
+ * Answer-body URLs, search_candidate, analyst_found, and custom_pipeline never qualify.
+ */
+export function evaluateOfficialSiteCitation(input: {
+  citationSetState: CitationSetState;
+  officialWebsite?: string | null;
+  citations?: ReadonlyArray<OfficialCitationCandidate>;
+}): OfficialSiteCitationEvaluation {
+  const native = (input.citations ?? []).filter((item) => isNativeCitationOrigin(item.citationOrigin));
+  if (input.citationSetState !== "complete") {
+    return {
+      value: "unknown",
+      basis: "incomplete_citation_set",
+      citationSetState: input.citationSetState,
+      nativeCitationCount: native.length,
+    };
+  }
+  const officialHost = input.officialWebsite ? hostOf(input.officialWebsite) : "";
+  if (!officialHost) {
+    return {
+      value: "unknown",
+      basis: "no_official_website",
+      citationSetState: "complete",
+      nativeCitationCount: native.length,
+    };
+  }
+  if (native.length === 0) {
+    return {
+      value: "false",
+      basis: "complete_empty_native",
+      citationSetState: "complete",
+      nativeCitationCount: 0,
+    };
+  }
+  const hit = native.some((item) => {
+    if (item.ownership === "owned_domain") return true;
+    if (item.ownership && item.ownership !== "unknown") return false;
+    const host = hostOf(item.normalizedUrl ?? item.rawUrl);
+    return Boolean(host) && (host === officialHost || host.endsWith(`.${officialHost}`));
+  });
+  if (hit) {
+    return {
+      value: "true",
+      basis: "native_official_confirmed",
+      citationSetState: "complete",
+      nativeCitationCount: native.length,
+    };
+  }
+  if (native.some((item) => !item.ownership || item.ownership === "unknown")) {
+    return {
+      value: "unknown",
+      basis: "native_ownership_unknown",
+      citationSetState: "complete",
+      nativeCitationCount: native.length,
+    };
+  }
+  return {
+    value: "false",
+    basis: "native_non_official_only",
+    citationSetState: "complete",
+    nativeCitationCount: native.length,
+  };
+}
+
 export function classifyLabels(input: {
   answerText: string;
   brandName: string;
   aliases?: string[];
   officialWebsite?: string | null;
-  citations?: Array<{ rawUrl: string; normalizedUrl?: string; citationOrigin: string; ownership?: string }>;
+  citationSetState?: CitationSetState;
+  citations?: ReadonlyArray<OfficialCitationCandidate>;
   mentioned?: TriState;
   recommended?: TriState;
   officialSiteCited?: TriState;
 }): { mentioned: TriState; recommended: TriState; officialSiteCited: TriState; status: "classified" | "needs_review"; evidenceSpan: string | null } {
-  if (input.mentioned && input.recommended && input.officialSiteCited) {
-    const status = input.recommended === "true" && input.mentioned === "false" ? "needs_review" : "classified";
-    return {
-      mentioned: input.mentioned,
-      recommended: input.recommended,
-      officialSiteCited: input.officialSiteCited,
-      status,
-      evidenceSpan: null,
-    };
-  }
-
   const names = [input.brandName, ...(input.aliases ?? [])].filter(Boolean);
   const mentioned = input.mentioned ?? (includesAny(input.answerText, names) ? "true" : "false");
   const inferred = input.recommended === undefined ? localRecommendation(input.answerText, names) : null;
   const recommended = input.recommended ?? inferred?.recommended ?? "unknown";
-
-  const officialHost = input.officialWebsite ? hostOf(input.officialWebsite) : "";
-  const citations = input.citations ?? [];
-  const native = citations.filter((item) => isNativeCitationOrigin(item.citationOrigin));
-  let officialSiteCited: TriState = "unknown";
-  if (!officialHost) officialSiteCited = "false";
-  else if (native.length === 0 && !nativeCited(citations)) officialSiteCited = "false";
-  else {
-    const hit = native.some((item) => {
-      const host = hostOf(item.normalizedUrl ?? item.rawUrl);
-      return host === officialHost || host.endsWith(`.${officialHost}`);
-    });
-    officialSiteCited = hit ? "true" : native.length ? "unknown" : "false";
-  }
+  const officialSiteCited = evaluateOfficialSiteCitation({
+    citationSetState: input.citationSetState ?? "complete",
+    officialWebsite: input.officialWebsite,
+    citations: input.citations,
+  }).value;
 
   const status = recommended === "true" && mentioned === "false" ? "needs_review" : "classified";
+  const evidenceSpan = input.mentioned && input.recommended
+    ? null
+    : inferred?.span ?? (mentioned === "true" ? input.answerText.slice(0, 240) : null);
   return {
     mentioned,
     recommended,
-    officialSiteCited: input.officialSiteCited ?? officialSiteCited,
+    officialSiteCited,
     status,
-    evidenceSpan: inferred?.span ?? (mentioned === "true" ? input.answerText.slice(0, 240) : null),
+    evidenceSpan,
   };
 }
 

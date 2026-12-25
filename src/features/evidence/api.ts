@@ -18,6 +18,40 @@ import {
   updateCitationOwnership,
 } from "./commands";
 import { evidenceErrors, evidenceWriteSchema, type EvidenceError } from "./contracts";
+import type { OfficialSiteCitationNotice } from "./rules";
+
+type Translator = Awaited<ReturnType<typeof getTranslator<"evidence">>>;
+
+function citationStateLabel(t: Translator, state: OfficialSiteCitationNotice["citationSetState"]) {
+  if (state === "complete") return t("complete");
+  if (state === "partial") return t("citationPartial");
+  if (state === "unsupported") return t("citationUnsupported");
+  return t("citationMissing");
+}
+
+async function withOfficialCitationNotice<T extends object>(result: T) {
+  if (!("officialSiteCitation" in result)) return result;
+  const info = result.officialSiteCitation as OfficialSiteCitationNotice | undefined;
+  if (!info) return result;
+  const t = await getTranslator("evidence");
+  const basisMessage = info.basis === "incomplete_citation_set"
+    ? t("officialCitationBasis_incomplete_citation_set", { state: citationStateLabel(t, info.citationSetState) })
+    : t(`officialCitationBasis_${info.basis}`);
+  const notice = info.conflict && info.requestedValue
+    ? t("officialCitationConflictNotice", {
+      requested: t(info.requestedValue),
+      enforced: t(info.value),
+    })
+    : null;
+  return {
+    ...result,
+    officialSiteCitation: {
+      ...info,
+      basisMessage,
+      notice,
+    },
+  };
+}
 
 const privateHeaders = {
   "Cache-Control": "private, no-store",
@@ -76,7 +110,7 @@ export async function evidenceWriteResponse(request: Request) {
     if (result && "error" in result && result.error === "EVIDENCE_INCOMPLETE") {
       return Response.json(result, { status: evidenceErrors.EVIDENCE_INCOMPLETE, headers: privateHeaders });
     }
-    return Response.json(result, { headers: privateHeaders });
+    return Response.json(await withOfficialCitationNotice(result), { headers: privateHeaders });
   } catch {
     const traceId = randomUUID();
     console.error("evidence-write-unavailable", { traceId });
@@ -104,7 +138,7 @@ export async function analysisDraftResponse(request: Request, observationId: str
       const traceId = "traceId" in result && typeof result.traceId === "string" ? result.traceId : undefined;
       return failure(result.error, traceId);
     }
-    return Response.json(result, { headers: privateHeaders });
+    return Response.json(await withOfficialCitationNotice(result), { headers: privateHeaders });
   } catch {
     const traceId = randomUUID();
     console.error("analysis-draft-unavailable", { traceId });

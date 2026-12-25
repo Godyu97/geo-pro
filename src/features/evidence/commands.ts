@@ -29,10 +29,12 @@ import {
   analysisRuleVersion,
   citationPoolEligibility,
   classifyLabels,
+  evaluateOfficialSiteCitation,
   fingerprintAnswer,
   normalizeUrl,
   officialAttemptCapture,
   officialSearchEvidence,
+  type OfficialSiteCitationNotice,
 } from "./rules.ts";
 
 type Failure = { error: EvidenceError; next?: string | null };
@@ -284,6 +286,7 @@ export async function ingestAdoptedObservation(
       brandName: input.brandName,
       aliases: input.aliases,
       officialWebsite: input.officialWebsite,
+      citationSetState,
       citations,
       mentioned: input.mentioned,
       recommended: input.recommended,
@@ -386,6 +389,7 @@ export async function submitManualEvidence(
       brandName: input.brandName,
       aliases: input.aliases,
       officialWebsite: input.officialWebsite,
+      citationSetState: input.citationSetState,
       citations,
       mentioned: input.mentioned,
       recommended: input.recommended,
@@ -494,6 +498,7 @@ export async function completeManualEvidence(
       brandName: input.brandName,
       aliases: input.aliases,
       officialWebsite: input.officialWebsite,
+      citationSetState: input.citationSetState,
       citations,
       mentioned: input.mentioned,
       recommended: input.recommended,
@@ -711,6 +716,20 @@ export async function readManualEvidenceContext(
   };
 }
 
+function parseOfficialWebsite(brandContent: string | null): string | null {
+  if (!brandContent) return null;
+  try {
+    const parsed = JSON.parse(brandContent);
+    if (parsed && typeof parsed === "object" && "website" in parsed && typeof parsed.website === "string") {
+      const trimmed = parsed.website.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function appendAnalysisRevision(
   tx: TransactionConnection,
   actorId: string,
@@ -723,7 +742,10 @@ export async function appendAnalysisRevision(
 
   const dao = new EvidenceDao(tx);
   const existing = await dao.operation(actorId, input.operationId);
-  if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
+  if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & {
+    replayed: true;
+    officialSiteCitation: OfficialSiteCitationNotice;
+  };
 
   const brand = await owned(dao, access.ownerId, input.brandId);
   if ("error" in brand) return brand;
@@ -735,6 +757,21 @@ export async function appendAnalysisRevision(
   if (!latest) return denied("NOT_FOUND");
   if (latest.version !== input.expectedVersion) return denied("VERSION_CONFLICT");
 
+  const historicalBrand = await new BrandDao(tx).version(access.ownerId, observation.brandId, observation.entityVersion);
+  if (!historicalBrand) return denied("ENTITY_VERSION_MISSING");
+  const citations = await dao.citationsFor(observation.id);
+  const officialEvaluation = evaluateOfficialSiteCitation({
+    citationSetState: observation.citationSetState,
+    officialWebsite: historicalBrand.fields.website || null,
+    citations,
+  });
+  const conflict = input.officialSiteCited !== officialEvaluation.value;
+  const officialSiteCitation: OfficialSiteCitationNotice = {
+    ...officialEvaluation,
+    conflict,
+    requestedValue: conflict ? input.officialSiteCited : null,
+  };
+
   await dao.markAnalysisRevised(latest.id, input.brandId);
   const analysis: AnalysisRow = {
     id: randomUUID(),
@@ -745,7 +782,7 @@ export async function appendAnalysisRevision(
     ruleVersion: analysisRuleVersion,
     mentioned: input.mentioned,
     recommended: input.recommended,
-    officialSiteCited: input.officialSiteCited,
+    officialSiteCited: officialEvaluation.value,
     evidenceSpan: input.evidenceSpan ?? latest.evidenceSpan,
     status: input.recommended === "true" && input.mentioned === "false" ? "needs_review" : "classified",
     revisedFrom: latest.id,
@@ -754,12 +791,12 @@ export async function appendAnalysisRevision(
     createdAt: now,
   };
   await dao.insertAnalysis(analysis);
-  const citations = await dao.citationsFor(observation.id);
   const analyses = await dao.analysesFor(observation.id);
   const payload = {
     ...detailPayload(observation, citations, analyses),
     replayed: false as const,
     previousAnalysisId: latest.id,
+    officialSiteCitation,
   };
   await dao.recordOperation(actorId, input.operationId, operationFingerprint(input), payload, now, input.brandId);
   return payload;
@@ -808,8 +845,9 @@ export async function readObservation(
   const adopted = await authorizeBrandViewer(db, ownerId, identity.brandId);
   if (!adopted || !canReadOriginalAnswer(adopted.role, adopted.isPlatformAdmin) || adopted.ownerId !== identity.ownerId) return null;
   ownerId = adopted.ownerId;
-  const observation = await dao.observationForOwner(ownerId, observationId);
-  if (!observation) return null;
+  const found = await dao.observationWithBrandForOwner(ownerId, observationId);
+  if (!found) return null;
+  const { observation, brandContent } = found;
   const [citations, analyses, drafts, cost, origin] = await Promise.all([
     dao.citationsFor(observation.id),
     dao.analysesFor(observation.id),
@@ -832,11 +870,17 @@ export async function readObservation(
     : { state: receipt ? "legacy" : "unavailable" } as const;
   const official = observation.sourceMode === "model_api" && observation.captureMethod === "official_api";
   const boundReceipt = official && origin?.officialRawText === observation.answerText ? receipt : null;
+  const officialSiteCitation = evaluateOfficialSiteCitation({
+    citationSetState: observation.citationSetState,
+    officialWebsite: parseOfficialWebsite(brandContent),
+    citations,
+  });
   return {
     ...detailPayload(official ? {
       ...observation,
       networkTrigger: boundReceipt?.networkTrigger ?? "unknown",
     } : observation, citations, analyses),
+    officialSiteCitation,
     searchEvidence: officialSearchEvidence(boundReceipt),
     drafts,
     capture: {

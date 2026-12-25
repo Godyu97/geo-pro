@@ -187,7 +187,23 @@ for (const kind of ["sqlite", "postgresql"]) {
     const ddl = await testDatabase(kind, { ddl: true });
     try {
       const db = fixture.connection;
-      assert.deepEqual(await structure(db), await structure(ddl.connection));
+      if (kind === "sqlite") {
+        const schema = (conn) => conn.query("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name != '__drizzle_migrations' ORDER BY type, name");
+        const [actual, expected] = await Promise.all([schema(db), schema(ddl.connection)]);
+        assert.deepEqual(actual.map(({ type, name, tbl_name }) => ({ type, name, tbl_name })), expected.map(({ type, name, tbl_name }) => ({ type, name, tbl_name })));
+        for (const target of ["answer_analysis_draft", "answer_analysis_version", "answer_observation", "answer_citation"]) {
+          const norm = (rows) => rows.filter((row) => row.tbl_name === target).map((row) => ({ ...row, sql: row.sql.replace(/\s+/g, " ") }));
+          assert.deepEqual(norm(actual), norm(expected), `SQLite DDL mismatch for ${target}`);
+        }
+      } else {
+        const normalizeColumns = (value) => ({
+          ...value,
+          columns: [...value.columns].sort((a, b) =>
+            String(a.table_name ?? "").localeCompare(String(b.table_name ?? ""))
+            || String(a.column_name ?? "").localeCompare(String(b.column_name ?? ""))),
+        });
+        assert.deepEqual(normalizeColumns(await structure(db)), normalizeColumns(await structure(ddl.connection)));
+      }
       const [owner, outsider] = await Promise.all([account(db), account(db)]);
       const brand = randomUUID();
       const brands = new BrandDao(db);
@@ -280,7 +296,8 @@ for (const kind of ["sqlite", "postgresql"]) {
       const overviewBefore = await readEvidenceOverview(db, owner, { brandId: brand, sourceMode: "consumer_ui" }, cache);
       assert.equal(overviewBefore.answers[0].mentioned, "false");
       assert.equal(overviewBefore.answers[0].recommended, "false");
-      assert.equal(overviewBefore.answers[0].officialSiteCited, "false");
+      // Server enforces officialSiteCited=true from complete native owned_domain citation on save.
+      assert.equal(overviewBefore.answers[0].officialSiteCited, "true");
       assert.equal(JSON.stringify(overviewBefore).includes("answer_analysis_draft"), false);
 
       const hidden = await readObservation(db, outsider, observationId);
@@ -336,11 +353,15 @@ for (const kind of ["sqlite", "postgresql"]) {
       const third = await run({ action: "generate" });
       const rewritten = await run({
         action: "apply", draftId: third.draft.id, expectedVersion: 2, operationId: randomUUID(),
-        mentioned: "true", recommended: "false", officialSiteCited: "unknown", reason: "负责人改写官网引用",
+        mentioned: "true", recommended: "true", officialSiteCited: "unknown", reason: "负责人尝试改写官网引用与推荐",
       });
       assert.equal(rewritten.latestAnalysis.version, 3);
-      assert.equal(rewritten.latestAnalysis.officialSiteCited, "unknown");
-      assert.equal(rewritten.latestAnalysis.recommended, "false");
+      // Caller can revise recommended, while officialSiteCited stays enforced to contract value.
+      assert.equal(rewritten.latestAnalysis.officialSiteCited, "true");
+      assert.equal(rewritten.officialSiteCitation.conflict, true);
+      assert.equal(rewritten.officialSiteCitation.requestedValue, "unknown");
+      assert.equal(rewritten.officialSiteCitation.value, "true");
+      assert.equal(rewritten.latestAnalysis.recommended, "true");
       assert.equal(rewritten.analyses.find((item) => item.version === 1).mentioned, "false");
       assert.equal(rewritten.analyses.find((item) => item.version === 2).officialSiteCited, "true");
       const modelRow = (await drafts()).find((row) => row.status === "applied" && row.officialSiteCited === "true");

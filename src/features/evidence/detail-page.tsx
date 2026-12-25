@@ -61,7 +61,7 @@ export default async function EvidenceDetailPage({
   }
   if (!detail) notFound();
 
-  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages, searchEvidence } = detail;
+  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages, searchEvidence, officialSiteCitation } = detail;
   const { requestedModel, reportedModel } = officialModels ?? {};
   const isDraft = observation.evidenceState === "draft_evidence";
   const evidenceMessages = getMessages(locale).evidence;
@@ -383,6 +383,7 @@ export default async function EvidenceDetailPage({
           observationId={observation.id}
           expectedVersion={latestAnalysis?.version ?? null}
           drafts={drafts}
+          officialSiteCitation={officialSiteCitation}
           messages={getMessages(locale).evidence}
         />
       )}
@@ -408,8 +409,9 @@ export default async function EvidenceDetailPage({
               initial={{
                 mentioned: latestAnalysis.mentioned,
                 recommended: latestAnalysis.recommended,
-                officialSiteCited: latestAnalysis.officialSiteCited,
+                officialSiteCited: officialSiteCitation.value,
               }}
+              officialSiteCitation={officialSiteCitation}
               messages={getMessages(locale).evidence}
             />
           )}

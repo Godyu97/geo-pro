@@ -552,6 +552,7 @@ export async function confirmCaptureAttempt(
             brandName: brand.fields.name,
             aliases: brand.fields.aliases,
             officialWebsite: brand.fields.website || null,
+            citationSetState,
             citations,
           });
           const analysis: AnalysisRow = {
