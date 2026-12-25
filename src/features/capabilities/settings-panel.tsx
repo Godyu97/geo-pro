@@ -69,6 +69,17 @@ export async function MonitoringCapabilityPanel({ locale, brandId, capabilities 
                     {item.nativeSearch.includeSources && <> · {t("sourcesVerified")}</>}</>
                   : t("textOnly")}</dd>
                 <dt>{t("citation")}</dt><dd>{t(`citation_${item.citationCapability}`)}</dd>
+                {item.searchPricing && <>
+                  <dt>{t("searchPricingHeading")}</dt>
+                  <dd className="wrap-anywhere">{t("searchPricingSummary", {
+                    version: item.searchPricing.priceVersion,
+                    mode: t(`billingMode_${item.searchPricing.billingMode}`),
+                    unit: `${item.searchPricing.currency} ${item.searchPricing.unitMinor}`,
+                    retrieval: item.searchPricing.retrievalIncluded ? t("retrievalIncludedShort") : t("retrievalExtraShort", { amount: `${item.searchPricing.currency} ${item.searchPricing.retrievalMinorPerCall ?? 0}` }),
+                    calls: item.searchPricing.maxToolCalls == null ? t("unboundedShort") : String(item.searchPricing.maxToolCalls),
+                    units: item.searchPricing.maxBilledUnitsPerRequest == null ? t("unboundedShort") : String(item.searchPricing.maxBilledUnitsPerRequest),
+                  })}</dd>
+                </>}
               </>}
               <dt>{t("limits")}</dt><dd className="wrap-anywhere">{item.limitsSummary}</dd>
               {item.verifiedAt && <>

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { nativeSearchSchema } from "../../lib/ai/native-search.ts";
+import { searchToolPricingSchema } from "../../lib/ai/search-pricing.ts";
 import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import {
@@ -17,6 +18,7 @@ import {
 const flag = z.union([z.literal(0), z.literal(1), z.coerce.number().pipe(z.union([z.literal(0), z.literal(1)]))]);
 const snapshotRow = capabilitySnapshotSchema.extend({
   nativeSearch: z.string().transform((raw) => nativeSearchSchema.parse(JSON.parse(raw))).nullable(),
+  searchPricing: z.string().transform((raw) => searchToolPricingSchema.parse(JSON.parse(raw))).nullable(),
   searchRequired: flag,
   publicVisible: flag,
 });
@@ -28,7 +30,7 @@ const versionColumns = `c.id AS "channelId", c.vendor_id AS "vendorId", c.kind, 
   v.availability, v.native_search AS "nativeSearch", v.search_required AS "searchRequired", v.citation_capability AS "citationCapability",
   v.region_target AS "regionTarget", v.region_actual AS "regionActual", v.limits_summary AS "limitsSummary",
   v.sop_summary AS "sopSummary", v.verified_at AS "verifiedAt", v.expires_at AS "expiresAt",
-  v.public_visible AS "publicVisible", v.changed_at AS "changedAt"`;
+  v.public_visible AS "publicVisible", v.changed_at AS "changedAt", v.search_pricing AS "searchPricing"`;
 
 const latestJoin = `FROM capability_channel c
   JOIN capability_version v ON v.channel_id = c.id AND v.version = (
@@ -145,14 +147,15 @@ export class CapabilityDao {
       `INSERT INTO capability_version (
         channel_id, version, operation_id, fingerprint, actor_id, reason, status, display_name, product_entry,
         mode, model_version, availability, search_required, citation_capability, region_target, region_actual,
-        limits_summary, sop_summary, verified_at, expires_at, public_visible, changed_at, native_search
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        limits_summary, sop_summary, verified_at, expires_at, public_visible, changed_at, native_search, search_pricing
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         snapshot.channelId, snapshot.version, command.operationId, fingerprint, command.actorId, command.reason,
         snapshot.status, snapshot.displayName, snapshot.productEntry, snapshot.mode, snapshot.modelVersion,
         snapshot.availability, snapshot.searchRequired, snapshot.citationCapability, snapshot.regionTarget,
         snapshot.regionActual, snapshot.limitsSummary, snapshot.sopSummary, snapshot.verifiedAt, snapshot.expiresAt,
         snapshot.publicVisible, snapshot.changedAt, snapshot.nativeSearch ? JSON.stringify(snapshot.nativeSearch) : null,
+        snapshot.searchPricing ? JSON.stringify(snapshot.searchPricing) : null,
       ],
     );
   }

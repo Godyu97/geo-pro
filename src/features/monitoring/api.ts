@@ -1,6 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import { parseOfficialSamplingConfig } from "@/lib/ai/official-sampling";
 import { getAuthEnvironment } from "@/lib/auth/env";
 import { getSessionState } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
@@ -89,10 +90,14 @@ export async function monitoringRunResponse(request: Request) {
     const preview = previewRequestSchema.safeParse(body);
     const accept = acceptRequestSchema.safeParse(body);
     const ownerId = gate.session.session.user.id;
+    const officialConfig = parseOfficialSamplingConfig(process.env);
+    const officialPricing = officialConfig.success
+      ? { productEntry: officialConfig.data.productEntry, priceTable: officialConfig.data.priceTable }
+      : null;
     const result = preview.success
-      ? await previewMonitoringRun(getConnection(), ownerId, preview.data, gate.secret)
+      ? await previewMonitoringRun(getConnection(), ownerId, preview.data, gate.secret, undefined, officialPricing)
       : accept.success
-        ? await acceptMonitoringRun(getConnection(), ownerId, accept.data, gate.secret)
+        ? await acceptMonitoringRun(getConnection(), ownerId, accept.data, gate.secret, undefined, officialPricing)
         : null;
     if (!result) return failure("INVALID_INPUT");
     if ("error" in result) return failure(result.error, undefined, result.next);

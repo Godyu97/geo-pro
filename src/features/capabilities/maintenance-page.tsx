@@ -76,6 +76,18 @@ export default async function CapabilityMaintenancePage() {
                         {item.nativeSearch.includeSources && <> · {t("sourcesVerified")}</>}</>
                       : t("textOnly")} · {t(`citation_${item.citationCapability}`)}
                   </p>}
+                  {item.kind === "model_api" && item.searchPricing && (
+                    <p className="wrap-anywhere text-muted-foreground">
+                      {t("searchPricingSummary", {
+                        version: item.searchPricing.priceVersion,
+                        mode: t(`billingMode_${item.searchPricing.billingMode}`),
+                        unit: `${item.searchPricing.currency} ${item.searchPricing.unitMinor}`,
+                        retrieval: item.searchPricing.retrievalIncluded ? t("retrievalIncludedShort") : t("retrievalExtraShort", { amount: `${item.searchPricing.currency} ${item.searchPricing.retrievalMinorPerCall ?? 0}` }),
+                        calls: item.searchPricing.maxToolCalls == null ? t("unboundedShort") : String(item.searchPricing.maxToolCalls),
+                        units: item.searchPricing.maxBilledUnitsPerRequest == null ? t("unboundedShort") : String(item.searchPricing.maxBilledUnitsPerRequest),
+                      })}
+                    </p>
+                  )}
                   <p className="wrap-anywhere text-muted-foreground">{t("sop")}: {item.sopSummary}</p>
                   <p className="wrap-anywhere text-muted-foreground">{t("limits")}: {item.limitsSummary}</p>
                   {quote ? <OfficialVerifyButton input={{

@@ -2,6 +2,11 @@ import "server-only";
 
 import { matchesNetwork, supportsSearch, type NativeSearch, type SearchPolicy } from "./native-search.ts";
 import {
+  evaluateSearchToolCeiling,
+  resolveEffectiveSearchPricing,
+  type SearchToolPricing,
+} from "./search-pricing.ts";
+import {
   interpretOfficialPayload,
   officialResponsesUrl,
   safeFailureOfficialSample,
@@ -17,6 +22,7 @@ export type OfficialHttpRequest = {
   requestedNetworkMode: "on" | "off" | "unknown";
   searchPolicy?: SearchPolicy | null;
   nativeSearch?: NativeSearch | null;
+  searchPricing?: SearchToolPricing | null;
   model: string;
   citationCapability: "complete" | "partial" | "unsupported";
   currency: string | null;
@@ -43,6 +49,16 @@ export async function requestOfficialSample(
   };
   const { searchPolicy, nativeSearch } = request;
   if (!matchesNetwork(request.requestedNetworkMode, searchPolicy)) return safeFailureOfficialSample();
+  const tablePricing = config.priceTable.models[request.model]?.searchTool;
+  const resolvedPricing = resolveEffectiveSearchPricing(request.searchPricing, tablePricing);
+  if (resolvedPricing.conflict) return safeFailureOfficialSample();
+  const effectivePricing = resolvedPricing.pricing;
+  const ceilingCheck = evaluateSearchToolCeiling({
+    searchPolicy,
+    pricing: effectivePricing,
+    ceiling: { currency: request.currency, upperMinor: request.upperMinor },
+  });
+  if (!ceilingCheck.trusted) return safeFailureOfficialSample();
   if (request.requestedNetworkMode === "on") {
     if (!searchPolicy || !nativeSearch || !supportsSearch(request.model, nativeSearch, searchPolicy)) {
       return safeFailureOfficialSample();
@@ -50,6 +66,7 @@ export async function requestOfficialSample(
     body.tools = [{ type: nativeSearch.tool }];
     body.tool_choice = searchPolicy === "forced" ? { type: nativeSearch.tool } : "auto";
     if (nativeSearch.includeSources) body.include = ["web_search_call.action.sources"];
+    if (effectivePricing?.maxToolCalls != null) body.max_tool_calls = effectivePricing.maxToolCalls;
   }
   if (request.maxOutputTokens !== undefined) body.max_output_tokens = request.maxOutputTokens;
 
@@ -81,6 +98,8 @@ export async function requestOfficialSample(
     return interpretOfficialPayload({
       httpStatus: response.status,
       payload,
+      searchPolicy: searchPolicy ?? null,
+      searchPricing: effectivePricing,
       requestedModel: request.model,
       requestedNetworkMode: request.requestedNetworkMode,
       citationCapability: request.citationCapability,

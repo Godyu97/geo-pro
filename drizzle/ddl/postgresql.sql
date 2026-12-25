@@ -391,6 +391,7 @@ CREATE TABLE "capability_version" (
 	"expires_at" text,
 	"public_visible" integer NOT NULL,
 	"changed_at" text NOT NULL,
+	"search_pricing" text,
 	CONSTRAINT "capability_version_channel_id_version_pk" PRIMARY KEY("channel_id","version"),
 	CONSTRAINT "capability_version_operation_unique" UNIQUE("operation_id"),
 	CONSTRAINT "capability_version_values_check" CHECK ("capability_version"."version" > 0
@@ -530,6 +531,12 @@ CREATE TABLE "monitoring_attempt" (
 	"late" integer DEFAULT 0 NOT NULL,
 	"created_at" text NOT NULL,
 	"receipt" text,
+	"model_cost_minor" integer,
+	"tool_cost_minor" integer,
+	"tool_billed_units" integer,
+	"visible_query_count" integer,
+	"native_citation_count" integer,
+	"price_version" text,
 	CONSTRAINT "monitoring_attempt_state_check" CHECK ("monitoring_attempt"."ordinal" between 1 and 20 and "monitoring_attempt"."synthetic" in (0, 1) and "monitoring_attempt"."late" in (0, 1)
     and "monitoring_attempt"."transport" in ('isolated', 'official_api')
     and (("monitoring_attempt"."transport" = 'isolated' and "monitoring_attempt"."synthetic" = 1) or ("monitoring_attempt"."transport" = 'official_api' and "monitoring_attempt"."synthetic" = 0))

@@ -1,4 +1,11 @@
 import { z } from "zod";
+import type { SearchPolicy } from "./native-search.ts";
+import {
+  evaluateSearchToolCeiling,
+  resolveEffectiveSearchPricing,
+  searchToolPricingSchema,
+  type SearchToolPricing,
+} from "./search-pricing.ts";
 
 export const officialNetworkTriggers = ["triggered", "not_triggered", "unknown"] as const;
 export const officialCitationStates = ["complete", "partial", "missing", "unsupported"] as const;
@@ -30,6 +37,19 @@ const reportedModelSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("unavailable") }),
 ]);
 
+export type ToolUsageSource = "usage" | "actions" | "verified_zero" | "missing" | "not_applicable";
+
+export type OfficialCostBreakdown = {
+  priceVersion: string | null;
+  modelCostMinor: number | null;
+  toolCostMinor: number | null;
+  retrievalCostMinor: number | null;
+  toolBilledUnits: number | null;
+  visibleQueryCount: number;
+  nativeCitationCount: number;
+  toolUsageSource: ToolUsageSource;
+};
+
 type OfficialSampleBase = {
   synthetic: false;
   responseId: string | null;
@@ -39,6 +59,7 @@ type OfficialSampleBase = {
   searchResults: OfficialCitation[];
   searchEvidence?: SearchEvidence;
   citationSetState: OfficialCitationState;
+  costBreakdown: OfficialCostBreakdown;
 };
 
 export type OfficialSample =
@@ -68,9 +89,11 @@ export type OfficialSample =
 export type OfficialPriceRate = {
   inputMinorPerMillion: number;
   outputMinorPerMillion: number;
+  searchTool?: SearchToolPricing;
 };
 
 export type OfficialPriceTable = {
+  version?: string;
   currency: string;
   models: Record<string, OfficialPriceRate>;
 };
@@ -94,9 +117,11 @@ function parseCredentialFreeHttpUrl(value: string) {
 const rateSchema = z.strictObject({
   inputMinorPerMillion: z.number().int().nonnegative(),
   outputMinorPerMillion: z.number().int().nonnegative(),
+  searchTool: searchToolPricingSchema.optional(),
 });
 
 export const officialPriceTableSchema = z.strictObject({
+  version: z.string().trim().min(1).max(80).optional(),
   currency: z.string().regex(/^[A-Z]{3}$/),
   models: z.record(z.string().trim().min(1).max(80), rateSchema),
 });
@@ -162,6 +187,9 @@ const officialPayloadSchema = z.looseObject({
     input_tokens: z.number().int().nonnegative(),
     output_tokens: z.number().int().nonnegative(),
     total_tokens: z.number().int().nonnegative(),
+    tool_usage: z.unknown().optional(),
+    web_search_calls: z.unknown().optional(),
+    billed_search_queries: z.unknown().optional(),
   }).nullish(),
   error: z.looseObject({ message: z.string().optional() }).nullish(),
   geo_sampling: geoSamplingSchema.optional(),
@@ -198,6 +226,19 @@ export function officialResponsesUrl(baseUrl: string) {
   return `${baseUrl.replace(/\/+$/, "")}/responses`;
 }
 
+function emptyCostBreakdown(toolUsageSource: ToolUsageSource): OfficialCostBreakdown {
+  return {
+    priceVersion: null,
+    modelCostMinor: null,
+    toolCostMinor: null,
+    retrievalCostMinor: null,
+    toolBilledUnits: null,
+    visibleQueryCount: 0,
+    nativeCitationCount: 0,
+    toolUsageSource,
+  };
+}
+
 export function unknownOfficialSample(rawText: string | null = null): OfficialSample {
   return {
     disposition: "unknown",
@@ -212,6 +253,7 @@ export function unknownOfficialSample(rawText: string | null = null): OfficialSa
     actualMinor: null,
     costState: "unknown",
     reconciliationRequired: true,
+    costBreakdown: emptyCostBreakdown("missing"),
   };
 }
 
@@ -229,6 +271,7 @@ export function safeFailureOfficialSample(): OfficialSample {
     actualMinor: null,
     costState: "known",
     reconciliationRequired: false,
+    costBreakdown: emptyCostBreakdown("not_applicable"),
   };
 }
 
@@ -512,10 +555,363 @@ export function priceMinor(usage: { input_tokens: number; output_tokens: number 
   return Math.ceil(numerator / MILLION);
 }
 
+type ParsedCount =
+  | { present: false }
+  | { present: true; valid: true; value: number }
+  | { present: true; valid: false };
+
+function parseNonNegSafeInt(value: unknown): ParsedCount {
+  if (value === undefined || value === null) return { present: false };
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+    return { present: true, valid: true, value };
+  }
+  return { present: true, valid: false };
+}
+
+function combineUsageCounts(values: unknown[]): ParsedCount {
+  let agreed: number | null = null;
+  for (const raw of values) {
+    const parsed = parseNonNegSafeInt(raw);
+    if (!parsed.present) continue;
+    if (!parsed.valid) return { present: true, valid: false };
+    if (agreed !== null && agreed !== parsed.value) return { present: true, valid: false };
+    agreed = parsed.value;
+  }
+  return agreed === null ? { present: false } : { present: true, valid: true, value: agreed };
+}
+
+function readToolUsageObject(raw: unknown): { ok: true; record: Record<string, unknown> } | { ok: false } {
+  if (raw === undefined || raw === null) return { ok: true, record: {} };
+  if (typeof raw !== "object" || Array.isArray(raw)) return { ok: false };
+  return { ok: true, record: raw as Record<string, unknown> };
+}
+
+function extractToolUsage(input: {
+  usage: OfficialPayload["usage"];
+  requestedNetworkMode: "on" | "off" | "unknown";
+  networkTrigger: OfficialNetworkTrigger;
+  searchEvidence: SearchEvidence;
+  citationCount: number;
+  billingMode: SearchToolPricing["billingMode"] | null;
+}): {
+  toolBilledUnits: number | null;
+  callCount: number | null;
+  visibleQueryCount: number;
+  nativeCitationCount: number;
+  toolUsageSource: ToolUsageSource;
+  unexpectedOnOff: boolean;
+  invalidUsageField: boolean;
+} {
+  const actions = input.searchEvidence.actions;
+  const visibleQueryCount = actions.reduce((sum, action) => sum + action.queries.length, 0);
+  const nativeCitationCount = input.citationCount;
+  const completedCallCount = actions.filter(completedWebSearch).length;
+  const allActionsComplete = actions.length > 0 && !input.searchEvidence.truncated
+    && actions.every((action) => action.status === "completed" && !action.error);
+
+  const toolUsageObj = readToolUsageObject(input.usage?.tool_usage);
+  const invalidToolObj = !toolUsageObj.ok;
+  const tu = toolUsageObj.ok ? toolUsageObj.record : {};
+
+  const callUsage = invalidToolObj
+    ? ({ present: true, valid: false } as const)
+    : combineUsageCounts([
+      tu.web_search,
+      tu.deepseek_web_search,
+      tu.search_calls,
+      input.usage?.web_search_calls,
+    ]);
+  const explicitQueryUsage = invalidToolObj
+    ? ({ present: true, valid: false } as const)
+    : combineUsageCounts([
+      input.usage?.billed_search_queries,
+      tu.billed_search_queries,
+      tu.search_queries,
+    ]);
+  const queryUsage = explicitQueryUsage.present
+    ? explicitQueryUsage
+    : invalidToolObj
+      ? ({ present: true, valid: false } as const)
+      : parseNonNegSafeInt(tu.web_search);
+  const invalidUsageField = (callUsage.present && !callUsage.valid) || (queryUsage.present && !queryUsage.valid);
+
+  if (input.requestedNetworkMode === "off") {
+    const positiveCall = callUsage.present && callUsage.valid && callUsage.value > 0;
+    const positiveQuery = queryUsage.present && queryUsage.valid && queryUsage.value > 0;
+    const unexpectedOnOff = actions.length > 0 || positiveCall || positiveQuery || invalidUsageField;
+    if (!unexpectedOnOff) {
+      return {
+        toolBilledUnits: 0,
+        callCount: 0,
+        visibleQueryCount,
+        nativeCitationCount,
+        toolUsageSource: "not_applicable",
+        unexpectedOnOff: false,
+        invalidUsageField: false,
+      };
+    }
+    const observedUnits = input.billingMode === "per_query"
+      ? (queryUsage.present && queryUsage.valid ? queryUsage.value : null)
+      : (callUsage.present && callUsage.valid ? callUsage.value : (allActionsComplete ? actions.length : null));
+    const callCount = callUsage.present && callUsage.valid
+      ? callUsage.value
+      : (allActionsComplete ? actions.length : null);
+    return {
+      toolBilledUnits: observedUnits,
+      callCount,
+      visibleQueryCount,
+      nativeCitationCount,
+      toolUsageSource: observedUnits === null
+        ? "missing"
+        : (input.billingMode === "per_query" ? "usage" : (callUsage.present && callUsage.valid ? "usage" : "actions")),
+      unexpectedOnOff: true,
+      invalidUsageField,
+    };
+  }
+
+  // Resolve call count for retrieval fees and max_tool_calls enforcement.
+  let callCount: number | null = null;
+  if (callUsage.present) {
+    if (callUsage.valid && callUsage.value >= completedCallCount) {
+      callCount = callUsage.value;
+    }
+  } else if (allActionsComplete) {
+    callCount = actions.length;
+  } else if (input.networkTrigger === "not_triggered" && actions.length === 0) {
+    callCount = 0;
+  }
+
+  // For per_query billing, ONLY explicit billed query usage is trusted (never visible queries or citations).
+  if (input.billingMode === "per_query") {
+    if (queryUsage.present) {
+      if (queryUsage.valid && !invalidToolObj && queryUsage.value >= completedCallCount) {
+        return {
+          toolBilledUnits: queryUsage.value,
+          callCount,
+          visibleQueryCount,
+          nativeCitationCount,
+          toolUsageSource: "usage",
+          unexpectedOnOff: false,
+          invalidUsageField: false,
+        };
+      }
+      return {
+        toolBilledUnits: null,
+        callCount,
+        visibleQueryCount,
+        nativeCitationCount,
+        toolUsageSource: "missing",
+        unexpectedOnOff: false,
+        invalidUsageField: true,
+      };
+    }
+    if (input.networkTrigger === "not_triggered" && actions.length === 0) {
+      return {
+        toolBilledUnits: 0,
+        callCount: 0,
+        visibleQueryCount,
+        nativeCitationCount,
+        toolUsageSource: "verified_zero",
+        unexpectedOnOff: false,
+        invalidUsageField: false,
+      };
+    }
+    return {
+      toolBilledUnits: null,
+      callCount,
+      visibleQueryCount,
+      nativeCitationCount,
+      toolUsageSource: "missing",
+      unexpectedOnOff: false,
+      invalidUsageField,
+    };
+  }
+
+  // per_call / included / null pricing: prefer explicit usage, else complete deduplicated actions, else verified zero.
+  if (callUsage.present) {
+    if (callUsage.valid && !invalidToolObj && callUsage.value >= completedCallCount) {
+      return {
+        toolBilledUnits: callUsage.value,
+        callCount: callUsage.value,
+        visibleQueryCount,
+        nativeCitationCount,
+        toolUsageSource: "usage",
+        unexpectedOnOff: false,
+        invalidUsageField: false,
+      };
+    }
+    return {
+      toolBilledUnits: null,
+      callCount: null,
+      visibleQueryCount,
+      nativeCitationCount,
+      toolUsageSource: "missing",
+      unexpectedOnOff: false,
+      invalidUsageField: true,
+    };
+  }
+  if (allActionsComplete) {
+    return {
+      toolBilledUnits: actions.length,
+      callCount: actions.length,
+      visibleQueryCount,
+      nativeCitationCount,
+      toolUsageSource: "actions",
+      unexpectedOnOff: false,
+      invalidUsageField: false,
+    };
+  }
+  if (input.networkTrigger === "not_triggered" && actions.length === 0) {
+    return {
+      toolBilledUnits: 0,
+      callCount: 0,
+      visibleQueryCount,
+      nativeCitationCount,
+      toolUsageSource: "verified_zero",
+      unexpectedOnOff: false,
+      invalidUsageField: false,
+    };
+  }
+  return {
+    toolBilledUnits: null,
+    callCount: null,
+    visibleQueryCount,
+    nativeCitationCount,
+    toolUsageSource: "missing",
+    unexpectedOnOff: false,
+    invalidUsageField,
+  };
+}
+
+function priceOfficialSample(input: {
+  usage: OfficialPayload["usage"];
+  model: string | null;
+  table: OfficialPriceTable;
+  searchPolicy: SearchPolicy | null;
+  requestedNetworkMode: "on" | "off" | "unknown";
+  searchPricing: SearchToolPricing | null | undefined;
+  networkTrigger: OfficialNetworkTrigger;
+  searchEvidence: SearchEvidence;
+  citationCount: number;
+  upperMinor: number | null;
+}): { totalMinor: number | null; costBreakdown: OfficialCostBreakdown } {
+  const rate = input.model && Object.hasOwn(input.table.models, input.model) ? input.table.models[input.model] : undefined;
+  const resolved = resolveEffectiveSearchPricing(input.searchPricing, rate?.searchTool);
+  const pricing = resolved.pricing;
+  const modelCostMinor = input.model ? priceMinor(input.usage, input.model, input.table) : null;
+  const priceVersion = pricing?.priceVersion ?? input.table.version ?? null;
+  const extracted = extractToolUsage({
+    usage: input.usage,
+    requestedNetworkMode: input.requestedNetworkMode,
+    networkTrigger: input.networkTrigger,
+    searchEvidence: input.searchEvidence,
+    citationCount: input.citationCount,
+    billingMode: pricing?.billingMode ?? null,
+  });
+  const baseBreakdown: OfficialCostBreakdown = {
+    priceVersion,
+    modelCostMinor,
+    toolCostMinor: null,
+    retrievalCostMinor: null,
+    toolBilledUnits: extracted.toolBilledUnits,
+    visibleQueryCount: extracted.visibleQueryCount,
+    nativeCitationCount: extracted.nativeCitationCount,
+    toolUsageSource: extracted.toolUsageSource,
+  };
+
+  if (resolved.conflict) {
+    return { totalMinor: null, costBreakdown: baseBreakdown };
+  }
+  if (pricing && pricing.currency !== input.table.currency) {
+    return { totalMinor: null, costBreakdown: baseBreakdown };
+  }
+
+  const hasExtraToolFee = Boolean(pricing && pricing.billingMode !== "included"
+    && (pricing.billingMode === "tiered" || pricing.billingMode === "unobservable" || pricing.unitMinor > 0));
+  const hasExtraRetrievalFee = Boolean(pricing && !pricing.retrievalIncluded);
+
+  // If unexpected tool activity appears while off and extra search charges apply, reconcile instead of billing 0.
+  if (input.requestedNetworkMode === "off" && extracted.unexpectedOnOff && (hasExtraToolFee || hasExtraRetrievalFee)) {
+    return { totalMinor: null, costBreakdown: baseBreakdown };
+  }
+
+  // When no extra search tool or retrieval fee applies, total equals modelCostMinor (still enforce maxToolCalls if set).
+  if (!pricing || (!hasExtraToolFee && !hasExtraRetrievalFee)) {
+    if (pricing?.maxToolCalls != null && input.requestedNetworkMode === "on"
+      && ((extracted.callCount !== null && extracted.callCount > pricing.maxToolCalls)
+        || input.searchEvidence.actions.length > pricing.maxToolCalls)) {
+      return { totalMinor: null, costBreakdown: { ...baseBreakdown, toolCostMinor: 0, retrievalCostMinor: 0 } };
+    }
+    const costBreakdown: OfficialCostBreakdown = {
+      ...baseBreakdown,
+      toolCostMinor: 0,
+      retrievalCostMinor: 0,
+    };
+    return { totalMinor: modelCostMinor, costBreakdown };
+  }
+
+  const effectivePolicy: SearchPolicy = input.searchPolicy ?? (input.requestedNetworkMode === "on" ? "auto" : "off");
+  const ceilingCheck = evaluateSearchToolCeiling({
+    searchPolicy: effectivePolicy,
+    pricing,
+    ceiling: input.upperMinor === null ? null : { currency: input.table.currency, upperMinor: input.upperMinor },
+  });
+  if (!ceilingCheck.trusted) {
+    return { totalMinor: null, costBreakdown: baseBreakdown };
+  }
+
+  if (extracted.toolBilledUnits === null || extracted.invalidUsageField) {
+    return { totalMinor: null, costBreakdown: baseBreakdown };
+  }
+
+  if (pricing.maxToolCalls != null
+    && (input.searchEvidence.actions.length > pricing.maxToolCalls
+      || (extracted.callCount !== null && extracted.callCount > pricing.maxToolCalls)
+      || (pricing.billingMode === "per_call" && extracted.toolBilledUnits > pricing.maxToolCalls))) {
+    return { totalMinor: null, costBreakdown: baseBreakdown };
+  }
+  if (pricing.billingMode === "per_query" && pricing.maxBilledUnitsPerRequest != null
+    && extracted.toolBilledUnits > pricing.maxBilledUnitsPerRequest) {
+    return { totalMinor: null, costBreakdown: baseBreakdown };
+  }
+
+  const toolCostMinor = pricing.billingMode === "included" ? 0 : extracted.toolBilledUnits * pricing.unitMinor;
+  if (!Number.isSafeInteger(toolCostMinor) || toolCostMinor < 0) {
+    return { totalMinor: null, costBreakdown: baseBreakdown };
+  }
+
+  let retrievalCostMinor: number | null = 0;
+  if (hasExtraRetrievalFee) {
+    if (extracted.callCount === null) {
+      return { totalMinor: null, costBreakdown: { ...baseBreakdown, toolCostMinor } };
+    }
+    if (pricing.maxToolCalls != null && extracted.callCount > pricing.maxToolCalls) {
+      return { totalMinor: null, costBreakdown: { ...baseBreakdown, toolCostMinor } };
+    }
+    retrievalCostMinor = extracted.callCount * (pricing.retrievalMinorPerCall ?? 0);
+    if (!Number.isSafeInteger(retrievalCostMinor) || retrievalCostMinor < 0) {
+      return { totalMinor: null, costBreakdown: { ...baseBreakdown, toolCostMinor } };
+    }
+  }
+
+  const totalMinor = modelCostMinor === null ? null : modelCostMinor + toolCostMinor + retrievalCostMinor;
+  const safeTotal = totalMinor !== null && Number.isSafeInteger(totalMinor) && totalMinor >= 0 ? totalMinor : null;
+  return {
+    totalMinor: safeTotal,
+    costBreakdown: {
+      ...baseBreakdown,
+      toolCostMinor,
+      retrievalCostMinor,
+    },
+  };
+}
+
 export function interpretOfficialPayload(input: {
   httpStatus: number;
   payload: unknown;
   searchGuarantee?: SearchGuarantee;
+  searchPolicy?: SearchPolicy | null;
+  searchPricing?: SearchToolPricing | null;
   requestedModel: string;
   requestedNetworkMode: "on" | "off" | "unknown";
   citationCapability: "complete" | "partial" | "unsupported";
@@ -537,11 +933,22 @@ export function interpretOfficialPayload(input: {
     ? { state: "reported", value: model.data }
     : { state: payload.model === undefined ? "not_provided" : "unavailable" };
   const priced = payload.model === undefined || payload.model === input.requestedModel ? input.requestedModel : null;
-  const amount = priced ? priceMinor(payload.usage, priced, input.priceTable) : null;
-  const currencyMatches = Boolean(input.currency) && input.priceTable.currency === input.currency;
-  const withinCeiling = amount !== null && (input.upperMinor === null || amount <= input.upperMinor);
   const citations = classifyCitations(parts, payload.geo_sampling, input.citationCapability);
   const search = inspectSearch(payload, input.requestedNetworkMode, input.searchGuarantee);
+  const { totalMinor: amount, costBreakdown } = priceOfficialSample({
+    usage: payload.usage,
+    model: priced,
+    table: input.priceTable,
+    searchPolicy: input.searchPolicy ?? null,
+    requestedNetworkMode: input.requestedNetworkMode,
+    searchPricing: input.searchPricing,
+    networkTrigger: search.networkTrigger,
+    searchEvidence: search.searchEvidence,
+    citationCount: citations.citations.length,
+    upperMinor: input.upperMinor,
+  });
+  const currencyMatches = Boolean(input.currency) && input.priceTable.currency === input.currency;
+  const withinCeiling = amount !== null && (input.upperMinor === null || amount <= input.upperMinor);
   if (successful && (!payload.status || payload.status === "completed")
     && text.length >= 2 && text.length <= MAX_TEXT && !text.includes("\0")
     && amount !== null && currencyMatches && withinCeiling && !payload.error) {
@@ -555,6 +962,7 @@ export function interpretOfficialPayload(input: {
       costState: "known",
       reconciliationRequired: false,
       reportedModel,
+      costBreakdown,
       ...search,
       ...citations,
     };
@@ -563,6 +971,7 @@ export function interpretOfficialPayload(input: {
     ...unknownOfficialSample(text),
     responseId,
     reportedModel,
+    costBreakdown,
     ...search,
     ...citations,
   };

@@ -1,6 +1,13 @@
 import "server-only";
 
 import { matchesNetwork, matchesProtocol, searchBlocker } from "../../lib/ai/native-search.ts";
+import type { OfficialPriceTable } from "../../lib/ai/official-sampling.ts";
+import {
+  evaluateSearchToolCeiling,
+  resolveEffectiveSearchPricing,
+  searchPricingBlocker,
+  type SearchToolPricing,
+} from "../../lib/ai/search-pricing.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { CapabilityDao } from "../capabilities/dao.ts";
@@ -28,12 +35,32 @@ import { MonitoringDao, type MonitoringAttemptRow, type MonitoringRunRow, type M
 import { SamplingProtocolDao } from "./protocol-dao.ts";
 import { expiresAtFor, previewToken, previewTokenMatches, runFingerprint, scaleMinor } from "./rules.ts";
 
+export type OfficialPricingSource = {
+  productEntry: string;
+  priceTable: OfficialPriceTable;
+};
+
+export type SearchCostPreviewItem = {
+  channelId: string;
+  version: number;
+  priceVersion: string | null;
+  billingMode: SearchToolPricing["billingMode"] | null;
+  currency: string | null;
+  unitMinor: number;
+  retrievalIncluded: boolean;
+  retrievalMinorPerCall: number;
+  maxToolCalls: number | null;
+  maxBilledUnits: number | null;
+  extraSearchUpperMinor: number;
+};
+
 type Denied = { error: MonitoringError; next: MonitoringNextStep | null };
 type Prepared = {
   snapshot: PreviewSnapshot;
   questions: Array<{ id: string; natural: 0 | 1 }>;
   upperMinor: number | null;
   estimateHighMinor: number | null;
+  searchCostPreview: SearchCostPreviewItem[];
   planWindow: { timezone: string; replace: { id: string; runId: string } | null } | null;
 };
 
@@ -88,6 +115,7 @@ async function loadScope(
   input: PreviewRequest,
   now: string,
   requireQuota: boolean,
+  officialPricing: OfficialPricingSource | null = null,
 ): Promise<Prepared | Denied> {
   const monitoring = new MonitoringDao(connection);
   if (input.track === "model_api" && !(await monitoring.emailVerified(actorId))) return denied("EMAIL_UNVERIFIED", "verify-email");
@@ -124,6 +152,44 @@ async function loadScope(
   }
   const blocker = searchPolicy && searchBlocker(ordered, searchPolicy);
   if (blocker) return denied(blocker, "adjust-scope");
+  const searchCostPreview: SearchCostPreviewItem[] = [];
+  if (input.track === "model_api" && searchPolicy) {
+    const pricingEntries = ordered.map((channel) => {
+      const tablePricing = officialPricing && channel.productEntry === officialPricing.productEntry
+        ? officialPricing.priceTable.models[channel.modelVersion]?.searchTool
+        : undefined;
+      const resolved = resolveEffectiveSearchPricing(channel.searchPricing ?? null, tablePricing);
+      return { channel, pricing: resolved.pricing, pricingConflict: resolved.conflict };
+    });
+    const pricingBlocked = searchPricingBlocker(
+      pricingEntries.map((entry) => ({ searchPricing: entry.pricing, pricingConflict: entry.pricingConflict })),
+      searchPolicy,
+      input.ceiling,
+    );
+    if (pricingBlocked) return denied(pricingBlocked.error, "confirm-ceiling");
+    for (const entry of pricingEntries) {
+      const evaluation = evaluateSearchToolCeiling({
+        searchPolicy,
+        pricing: entry.pricing,
+        ceiling: input.ceiling,
+      });
+      searchCostPreview.push({
+        channelId: entry.channel.channelId,
+        version: entry.channel.version,
+        priceVersion: entry.pricing?.priceVersion ?? (officialPricing && entry.channel.productEntry === officialPricing.productEntry
+          ? officialPricing.priceTable.version ?? null
+          : null),
+        billingMode: entry.pricing?.billingMode ?? null,
+        currency: entry.pricing?.currency ?? null,
+        unitMinor: entry.pricing?.unitMinor ?? 0,
+        retrievalIncluded: entry.pricing?.retrievalIncluded ?? true,
+        retrievalMinorPerCall: entry.pricing?.retrievalMinorPerCall ?? 0,
+        maxToolCalls: evaluation.maxToolCalls,
+        maxBilledUnits: evaluation.maxBilledUnits,
+        extraSearchUpperMinor: evaluation.extraSearchUpperMinor,
+      });
+    }
+  }
   const expectedChannels = input.expectedChannelVersions;
   if (expectedChannels && (expectedChannels.length !== ordered.length || ordered.some((channel) =>
     !expectedChannels.some((expected) => expected.channelId === channel.channelId && expected.version === channel.version)))) {
@@ -197,6 +263,7 @@ async function loadScope(
     questions: confirmed.map((question) => ({ id: question.id, natural: question.primary ? 1 as const : 0 as const })),
     upperMinor,
     estimateHighMinor,
+    searchCostPreview,
     planWindow,
   };
 }
@@ -207,6 +274,7 @@ export async function previewMonitoringRun(
   input: PreviewRequest,
   secret: string,
   now = () => new Date().toISOString(),
+  officialPricing: OfficialPricingSource | null = null,
 ) {
   const parsed = previewRequestSchema.parse(input);
   try {
@@ -217,10 +285,14 @@ export async function previewMonitoringRun(
       const brand = await new QuotaDao(transaction).lockBrand(parsed.brandId, access.ownerId);
       if (!brand) return denied("NOT_FOUND");
       if (brand !== "active") return denied("NOT_ENTITLED");
-      return loadScope(transaction, actorId, access.ownerId, parsed, time, false);
+      return loadScope(transaction, actorId, access.ownerId, parsed, time, false, officialPricing);
     });
     if (isDenied(result)) return result;
-    return { snapshot: result.snapshot, token: previewToken(result.snapshot, secret) };
+    return {
+      snapshot: result.snapshot,
+      token: previewToken(result.snapshot, secret),
+      searchCostPreview: result.searchCostPreview,
+    };
   } catch {
     return denied("SERVICE_UNAVAILABLE");
   }
@@ -237,6 +309,7 @@ export async function acceptMonitoringRun(
   input: AcceptRequest,
   secret: string,
   now = () => new Date().toISOString(),
+  officialPricing: OfficialPricingSource | null = null,
 ) {
   const parsed = acceptRequestSchema.parse(input);
   const time = now();
@@ -274,7 +347,7 @@ export async function acceptMonitoringRun(
         requestedNetworkMode: parsed.requestedNetworkMode, searchPolicy: parsed.searchPolicy,
         channelIds: parsed.channels.map((channel) => channel.channelId),
         ceiling: parsed.ceiling,
-      }, time, true);
+      }, time, true, officialPricing);
       if (isDenied(current)) return current;
       if (!sameScope(current.snapshot, parsed)) return denied("VERSION_CONFLICT", "refresh-preview");
 

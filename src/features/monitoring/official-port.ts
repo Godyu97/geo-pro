@@ -2,6 +2,7 @@ import "server-only";
 
 import { formalRunEligibility } from "../capabilities/rules.ts";
 import { requestOfficialSample } from "../../lib/ai/official-sampling-http.ts";
+import { evaluateSearchToolCeiling, resolveEffectiveSearchPricing } from "../../lib/ai/search-pricing.ts";
 import {
   officialSamplingConfigSchema,
   parseOfficialSamplingConfig,
@@ -60,8 +61,17 @@ export function createOfficialSamplingPort(
     probe(channel, now) {
       return probeChannel(ready, channel, now);
     },
-    priced(model, currency) {
-      return currency === ready.priceTable.currency && Object.hasOwn(ready.priceTable.models, model);
+    priced(model, currency, options) {
+      if (currency !== ready.priceTable.currency || !Object.hasOwn(ready.priceTable.models, model)) return false;
+      if (!options) return true;
+      const resolved = resolveEffectiveSearchPricing(options.searchPricing, ready.priceTable.models[model]?.searchTool);
+      if (resolved.conflict) return false;
+      const check = evaluateSearchToolCeiling({
+        searchPolicy: options.searchPolicy ?? null,
+        pricing: resolved.pricing,
+        ceiling: options.upperMinor == null ? null : { currency, upperMinor: options.upperMinor },
+      });
+      return check.trusted;
     },
     sample(input) {
       const channel = gateFromRequest(input);
@@ -74,6 +84,7 @@ export function createOfficialSamplingPort(
         questionText: input.questionText ?? "",
         requestedNetworkMode: input.requestedNetworkMode ?? "unknown",
         searchPolicy: input.searchPolicy, nativeSearch: capability.nativeSearch,
+        searchPricing: capability.searchPricing ?? null,
         model: capability.modelVersion,
         citationCapability: capability.citationCapability,
         currency: input.currency ?? null,

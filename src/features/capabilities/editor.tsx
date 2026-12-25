@@ -10,6 +10,7 @@ import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
 import { createOperationId } from "@/lib/operation-id";
 import { capabilityChangeSchema, channelKinds, capabilityStatuses, capabilityReasons, citationCapabilities } from "./contracts";
+import { searchBillingModes, type SearchToolPricing } from "@/lib/ai/search-pricing";
 
 type Snapshot = {
   channelId: string;
@@ -31,6 +32,7 @@ type Snapshot = {
   verifiedAt: string | null;
   expiresAt: string | null;
   publicVisible: 0 | 1;
+  searchPricing?: SearchToolPricing | null;
 };
 
 export function CapabilityEditor({
@@ -45,16 +47,41 @@ export function CapabilityEditor({
   const router = useRouter();
   const [channelId, setChannelId] = useState("");
   const [tool, setTool] = useState("");
+  const [kind, setKind] = useState("model_api");
+  const [billingMode, setBillingMode] = useState("");
+  const [retrievalIncluded, setRetrievalIncluded] = useState(true);
   const [status, setStatus] = useState("candidate");
   const [feedback, setFeedback] = useState<"recorded" | "recordFailed" | "error" | null>(null);
   const [error, setError] = useState("");
   const selected = channels.find((item) => item.channelId === channelId);
+  const selectedPricing = selected?.searchPricing ?? null;
+
+  function parseOptionalInt(value: FormDataEntryValue | null) {
+    const text = String(value ?? "").trim();
+    if (!text) return null;
+    if (!/^\d+$/.test(text)) return Number.NaN;
+    return Number(text);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFeedback(null);
     setError("");
     const data = new FormData(event.currentTarget);
+    const chosenBillingMode = String(data.get("billingMode") ?? "").trim();
+    const chosenKind = String(data.get("kind") ?? "");
+    const searchPricingPayload = chosenKind === "model_api" && chosenBillingMode
+      ? {
+        priceVersion: String(data.get("priceVersion") ?? "").trim(),
+        currency: String(data.get("pricingCurrency") ?? "").trim().toUpperCase(),
+        billingMode: chosenBillingMode,
+        unitMinor: parseOptionalInt(data.get("unitMinor")) ?? Number.NaN,
+        retrievalIncluded: data.has("retrievalIncluded"),
+        retrievalMinorPerCall: data.has("retrievalIncluded") ? 0 : (parseOptionalInt(data.get("retrievalMinorPerCall")) ?? 0),
+        maxToolCalls: parseOptionalInt(data.get("maxToolCalls")),
+        maxBilledUnitsPerRequest: parseOptionalInt(data.get("maxBilledUnitsPerRequest")),
+      }
+      : undefined;
     const payload = {
       action: "record" as const,
       actorId,
@@ -62,7 +89,7 @@ export function CapabilityEditor({
       expectedVersion: selected ? selected.version : null,
       channelId: selected?.channelId ?? null,
       vendorId: String(data.get("vendorId") ?? ""),
-      kind: String(data.get("kind") ?? ""),
+      kind: chosenKind,
       reason: String(data.get("reason") ?? ""),
       status: String(data.get("status") ?? ""),
       displayName: String(data.get("displayName") ?? ""),
@@ -73,6 +100,7 @@ export function CapabilityEditor({
         tool: data.get("tool"), version: data.get("toolVersion"),
         forced: data.has("forced"), includeSources: data.has("includeSources"),
       } }),
+      ...(searchPricingPayload && { searchPricing: searchPricingPayload }),
       availability: String(data.get("availability") ?? ""),
       searchRequired: data.get("searchRequired") === "1" ? 1 : 0,
       citationCapability: String(data.get("citationCapability") ?? ""),
@@ -129,7 +157,15 @@ export function CapabilityEditor({
       <div className="min-w-0 space-y-1">
         <Label htmlFor="channel">{t("existingChannel")}</Label>
         <select id="channel" className="h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2 text-sm"
-          value={channelId} onChange={(event) => { setChannelId(event.target.value); setTool(""); }}>
+          value={channelId} onChange={(event) => {
+            const nextId = event.target.value;
+            const next = channels.find((item) => item.channelId === nextId);
+            setChannelId(nextId);
+            setTool("");
+            setKind(next?.kind ?? "model_api");
+            setBillingMode(next?.searchPricing?.billingMode ?? "");
+            setRetrievalIncluded(next?.searchPricing?.retrievalIncluded ?? true);
+          }}>
           <option value="">{t("newChannel")}</option>
           {channels.map((item) => (
             <option key={item.channelId} value={item.channelId}>{item.displayName} · v{item.version}</option>
@@ -139,9 +175,12 @@ export function CapabilityEditor({
       {field("vendorId", t("vendor"), selected?.vendorId ?? "")}
       <div className="min-w-0 space-y-1">
         <Label htmlFor="kind">{t("kind")}</Label>
-        <select id="kind" name="kind" defaultValue={selected?.kind ?? "model_api"}
+        <select id="kind" name="kind" value={kind} onChange={(event) => {
+          setKind(event.target.value);
+          if (event.target.value !== "model_api") setBillingMode("");
+        }}
           className="h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm">
-          {channelKinds.map((kind) => <option key={kind} value={kind}>{t(kind)}</option>)}
+          {channelKinds.map((item) => <option key={item} value={item}>{t(item)}</option>)}
         </select>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -178,6 +217,79 @@ export function CapabilityEditor({
           <label><input type="checkbox" name="includeSources" /> {t("sourcesVerified")}</label>
         </>}
       </fieldset>
+      {kind === "model_api" && (
+        <fieldset className="grid min-w-0 gap-3 rounded-lg border p-3 text-sm">
+          <legend>{t("searchPricingHeading")}</legend>
+          <p className="text-muted-foreground">{t("searchPricingHint")}</p>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="billingMode">{t("billingMode")}</Label>
+            <select
+              id="billingMode"
+              name="billingMode"
+              value={billingMode}
+              onChange={(event) => setBillingMode(event.target.value)}
+              className="h-8 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm"
+            >
+              <option value="">{t("searchPricingNone")}</option>
+              {searchBillingModes.map((mode) => (
+                <option key={mode} value={mode}>{t(`billingMode_${mode}`)}</option>
+              ))}
+            </select>
+          </div>
+          {billingMode && (
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="priceVersion">{t("priceVersion")}</Label>
+                <Input id="priceVersion" name="priceVersion" maxLength={80} defaultValue={selectedPricing?.priceVersion ?? "v1"} required />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="pricingCurrency">{t("pricingCurrency")}</Label>
+                <Input id="pricingCurrency" name="pricingCurrency" maxLength={3} className="uppercase" defaultValue={selectedPricing?.currency ?? "CNY"} required />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="unitMinor">{t("unitMinor")}</Label>
+                <Input id="unitMinor" name="unitMinor" inputMode="numeric" defaultValue={String(selectedPricing?.unitMinor ?? 0)} required />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="maxToolCalls">{t("maxToolCalls")}</Label>
+                <Input id="maxToolCalls" name="maxToolCalls" inputMode="numeric" defaultValue={selectedPricing?.maxToolCalls == null ? "" : String(selectedPricing.maxToolCalls)} />
+              </div>
+              {billingMode === "per_query" && (
+                <div className="min-w-0 space-y-1 sm:col-span-2">
+                  <Label htmlFor="maxBilledUnitsPerRequest">{t("maxBilledUnitsPerRequest")}</Label>
+                  <Input
+                    id="maxBilledUnitsPerRequest"
+                    name="maxBilledUnitsPerRequest"
+                    inputMode="numeric"
+                    defaultValue={selectedPricing?.maxBilledUnitsPerRequest == null ? "" : String(selectedPricing.maxBilledUnitsPerRequest)}
+                  />
+                </div>
+              )}
+              <label className="flex items-center gap-2 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  name="retrievalIncluded"
+                  checked={retrievalIncluded}
+                  onChange={(event) => setRetrievalIncluded(event.target.checked)}
+                />
+                {t("retrievalIncluded")}
+              </label>
+              {!retrievalIncluded && (
+                <div className="min-w-0 space-y-1 sm:col-span-2">
+                  <Label htmlFor="retrievalMinorPerCall">{t("retrievalMinorPerCall")}</Label>
+                  <Input
+                    id="retrievalMinorPerCall"
+                    name="retrievalMinorPerCall"
+                    inputMode="numeric"
+                    defaultValue={String(selectedPricing?.retrievalMinorPerCall ?? 0)}
+                    required
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </fieldset>
+      )}
       {field("availability", t("availability"), selected?.availability ?? "")}
       {field("regionTarget", t("regionTarget"), selected?.regionTarget ?? "")}
       {field("regionActual", t("regionActual"), selected?.regionActual ?? "unknown")}

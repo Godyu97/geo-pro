@@ -94,6 +94,12 @@ export const monitoringAttempt = sqliteTable("monitoring_attempt", {
   late: integer("late").notNull().default(0),
   createdAt: text("created_at").notNull(),
   receipt: text("receipt"),
+  modelCostMinor: integer("model_cost_minor"),
+  toolCostMinor: integer("tool_cost_minor"),
+  toolBilledUnits: integer("tool_billed_units"),
+  visibleQueryCount: integer("visible_query_count"),
+  nativeCitationCount: integer("native_citation_count"),
+  priceVersion: text("price_version"),
 }, (table) => [
   foreignKey({ name: "monitoring_attempt_slot_fk", columns: [table.slotId], foreignColumns: [monitoringSlot.id] }).onDelete("cascade"),
   uniqueIndex("monitoring_attempt_ordinal_uidx").on(table.slotId, table.kind, table.ordinal),

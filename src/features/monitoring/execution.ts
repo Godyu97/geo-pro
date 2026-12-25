@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { queryWithParameters, type DatabaseConnection, type QueryConnection, type TransactionConnection } from "../../lib/db/connection.ts";
 import { matchesNetwork, matchesProtocol, searchBlocker } from "../../lib/ai/native-search.ts";
+import { searchPricingBlocker } from "../../lib/ai/search-pricing.ts";
 import { officialNetworkFacts, serializeOfficialReceipt, unknownOfficialSample } from "../../lib/ai/official-sampling.ts";
 import { CapabilityDao } from "../capabilities/dao.ts";
 import { formalRunEligibility } from "../capabilities/rules.ts";
@@ -131,10 +132,11 @@ async function applySample(
 ) {
   const upper = run.upperMinor ?? 0;
   const paid = Boolean(slot.reservationId && run.currency);
+  const metering = meteringFields(sample);
   if (canAdopt(sample, run) && sample.disposition === "adopted") {
     await monitoring.updateAttempt({
       id: attempt.id, disposition: "adopted", rawText: sample.rawText, actualMinor: paid ? sample.actualMinor : null,
-      costState: paid ? "known" : "none", late, receipt: sampleReceipt(sample),
+      costState: paid ? "known" : "none", late, receipt: sampleReceipt(sample), ...metering,
     });
     if (paid && slot.reservationId) {
       await quota.updateAttempt(attemptScope(run.brandId, slot.reservationId, attempt.id), sample.actualMinor, time);
@@ -150,7 +152,7 @@ async function applySample(
   if (sample.disposition === "safe_failure") {
     await monitoring.updateAttempt({
       id: attempt.id, disposition: "safe_failure", rawText: null, actualMinor: paid ? 0 : null,
-      costState: paid ? "known" : "none", late, receipt: sampleReceipt(sample),
+      costState: paid ? "known" : "none", late, receipt: sampleReceipt(sample), ...metering,
     });
     if (paid && slot.reservationId) {
       await quota.updateAttempt(attemptScope(run.brandId, slot.reservationId, attempt.id), 0, time);
@@ -165,7 +167,7 @@ async function applySample(
     : officialRawText(sample.rawText);
   await monitoring.updateAttempt({
     id: attempt.id, disposition: "unknown", rawText, actualMinor: null, costState: paid ? "unknown" : "none", late,
-    receipt: sampleReceipt(sample),
+    receipt: sampleReceipt(sample), ...metering,
   });
   if (paid && slot.reservationId) {
     await quota.updateAttempt(attemptScope(run.brandId, slot.reservationId, attempt.id), null, time);
@@ -230,6 +232,40 @@ function sampleReceipt(sample: IsolatedSample | OfficialSample) {
   if (sample.synthetic) return null;
   return serializeOfficialReceipt(sample);
 }
+
+function meteringFields(sample: IsolatedSample | OfficialSample) {
+  if (sample.synthetic) {
+    return {
+      modelCostMinor: null,
+      toolCostMinor: null,
+      toolBilledUnits: null,
+      visibleQueryCount: null,
+      nativeCitationCount: null,
+      priceVersion: null,
+    };
+  }
+  const cb = sample.costBreakdown;
+  const toolCostMinor = cb.toolCostMinor !== null && cb.retrievalCostMinor !== null
+    ? cb.toolCostMinor + cb.retrievalCostMinor
+    : null;
+  return {
+    modelCostMinor: cb.modelCostMinor,
+    toolCostMinor,
+    toolBilledUnits: cb.toolBilledUnits,
+    visibleQueryCount: cb.visibleQueryCount,
+    nativeCitationCount: cb.nativeCitationCount,
+    priceVersion: cb.priceVersion,
+  };
+}
+
+const emptyMetering = {
+  modelCostMinor: null,
+  toolCostMinor: null,
+  toolBilledUnits: null,
+  visibleQueryCount: null,
+  nativeCitationCount: null,
+  priceVersion: null,
+} as const;
 
 const claimLeaseMs = 120_000;
 
@@ -332,7 +368,7 @@ export async function executeMonitoringRun(
         id: attemptId, slotId: slot.id, runId: run.id, brandId: run.brandId, kind: "sampling", ordinal: sampling.length + 1,
         transport: "isolated", synthetic: 1, disposition: "pending", rawText: null, currency: run.currency,
         upperMinor: paid ? upper : null, actualMinor: null, costState: paid ? "pending" : "none",
-        quotaAttemptId: paid ? attemptId : null, late: 0, receipt: null, createdAt: time,
+        quotaAttemptId: paid ? attemptId : null, late: 0, receipt: null, ...emptyMetering, createdAt: time,
       };
       await monitoring.insertAttempt(attempt);
       const request: SamplingRequest = {
@@ -431,7 +467,15 @@ async function claimOfficialSlot(
       const probe = transport.probe(channel, time);
       if (!probe.open) return probe.code === "CHANNEL_UNVERIFIED"
         ? pause("CHANNEL_UNVERIFIED", "verify-channel") : denied("REAL_CHANNEL_CLOSED", "await-channel");
-      if (!transport.priced(channel.modelVersion, run.currency)) return pause("NO_TRUSTED_CEILING", "confirm-ceiling");
+      if (searchPricingBlocker([channel], run.searchPolicy ?? "off",
+        run.currency && run.upperMinor !== null ? { currency: run.currency, upperMinor: run.upperMinor } : null)) {
+        return pause("NO_TRUSTED_CEILING", "confirm-ceiling");
+      }
+      if (!transport.priced(channel.modelVersion, run.currency, {
+        searchPolicy: run.searchPolicy ?? "off",
+        searchPricing: channel.searchPricing ?? null,
+        upperMinor: run.upperMinor,
+      })) return pause("NO_TRUSTED_CEILING", "confirm-ceiling");
     }
     if (!(await monitoring.emailVerified(actorId))) return pause("EMAIL_UNVERIFIED", "verify-email");
     const { currency, upperMinor } = run;
@@ -487,7 +531,7 @@ async function claimOfficialSlot(
       await monitoring.insertAttempt({
         id: attemptId, slotId: slot.id, runId: run.id, brandId: run.brandId, kind: "sampling", ordinal,
         transport: "official_api", synthetic: 0, disposition: "pending", rawText: null, currency, upperMinor,
-        actualMinor: null, costState: "pending", quotaAttemptId: attemptId, late: 0, receipt: null, createdAt: time,
+        actualMinor: null, costState: "pending", quotaAttemptId: attemptId, late: 0, receipt: null, ...emptyMetering, createdAt: time,
       });
       await monitoring.setSlot(slot.id, "running", null, slot.late);
       await monitoring.setRun(run.id, "running", 0);
@@ -537,6 +581,7 @@ async function writeOfficialResult(
       await monitoring.updateAttempt({
         ...current, disposition: "late", rawText: officialRawText(sample.rawText) ?? current.rawText, actualMinor,
         costState: actualMinor === null ? "unknown" : "known", late: 1, receipt: sampleReceipt(sample),
+        ...meteringFields(sample),
       });
       await monitoring.setSlot(slot.id, slot.status === "cancelled" ? "cancelled" : "failed", null, 1);
     } else {
@@ -629,7 +674,7 @@ export async function redoMonitoringAnalysis(connection: DatabaseConnection, act
     await monitoring.insertAttempt({
       id: randomUUID(), slotId: slot.id, runId: run.id, brandId: run.brandId, kind: "analysis", ordinal: analyses.length + 1,
       transport: adopted.transport, synthetic: adopted.synthetic, disposition: "analysis_reuse", rawText: adopted.rawText,
-      currency: null, upperMinor: null, actualMinor: null, costState: "none", quotaAttemptId: null, late: 0, receipt: null, createdAt: time,
+      currency: null, upperMinor: null, actualMinor: null, costState: "none", quotaAttemptId: null, late: 0, receipt: null, ...emptyMetering, createdAt: time,
     });
     return persist(monitoring, ownerId, run.id, false);
   });

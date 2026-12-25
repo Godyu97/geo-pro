@@ -1,6 +1,8 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import { parseOfficialSamplingConfig } from "@/lib/ai/official-sampling";
+import { resolveEffectiveSearchPricing } from "@/lib/ai/search-pricing";
 import { getConnection } from "@/lib/db/connection";
 import { FactDao } from "../brand-facts/dao";
 import { BrandDao } from "../brands/dao";
@@ -158,6 +160,7 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
     const promptSelection = planError
       ? { sets: versions, selectedPromptSetId: null, promptSetMismatch: false }
       : selectRegistrationPromptSet(versions, effectivePromptSetParam, extraMatched);
+    const officialConfig = parseOfficialSamplingConfig(process.env);
     return {
       kind: "ready" as const,
       brand,
@@ -179,14 +182,24 @@ export async function readRegistration(actorId: string, brandId?: string, prompt
         newSessionRequired: newSessionRequired === 1,
         searchRequired: searchRequired === 1,
       })),
-      channels: capabilities.items.map((item) => ({
-        channelId: item.channelId,
-        kind: item.kind,
-        displayName: item.displayName,
-        eligibility: item.eligibility,
-        nativeSearch: item.nativeSearch, modelVersion: item.modelVersion, searchRequired: item.searchRequired,
-        version: item.version,
-      })),
+      channels: capabilities.items.map((item) => {
+        const tablePricing = officialConfig.success && item.productEntry === officialConfig.data.productEntry
+          ? officialConfig.data.priceTable.models[item.modelVersion]?.searchTool
+          : undefined;
+        const resolved = resolveEffectiveSearchPricing(item.searchPricing ?? null, tablePricing);
+        return {
+          channelId: item.channelId,
+          kind: item.kind,
+          displayName: item.displayName,
+          eligibility: item.eligibility,
+          nativeSearch: item.nativeSearch,
+          modelVersion: item.modelVersion,
+          searchRequired: item.searchRequired,
+          searchPricing: resolved.pricing,
+          pricingConflict: resolved.conflict,
+          version: item.version,
+        };
+      }),
       grant: grant && grantState(grant, time) === "active" ? {
         version: grant.version,
         currency: grant.currency,

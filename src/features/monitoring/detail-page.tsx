@@ -65,6 +65,14 @@ export default async function MonitoringRunPage({ params, searchParams }: {
   };
   const attemptsBySlot = new Map<string, typeof result.attempts>();
   let knownCost: number | null = null;
+  let knownModelCost: number | null = null;
+  let knownToolCost: number | null = null;
+  let hasUnknownToolCost = false;
+  let samplingRequests = 0;
+  let totalVisibleQueries = 0;
+  let totalToolBilledUnits: number | null = null;
+  let hasMissingToolUnits = false;
+  let totalNativeCitations = 0;
   let hasPendingCost = false;
   let hasUnknownCost = false;
   for (const attempt of result.attempts) {
@@ -72,6 +80,14 @@ export default async function MonitoringRunPage({ params, searchParams }: {
     list.push(attempt);
     attemptsBySlot.set(attempt.slotId, list);
     if (attempt.kind !== "sampling") continue;
+    samplingRequests += 1;
+    if (attempt.visibleQueryCount !== null) totalVisibleQueries += attempt.visibleQueryCount;
+    if (attempt.nativeCitationCount !== null) totalNativeCitations += attempt.nativeCitationCount;
+    if (attempt.toolBilledUnits !== null) totalToolBilledUnits = (totalToolBilledUnits ?? 0) + attempt.toolBilledUnits;
+    else if (attempt.transport === "official_api" && attempt.costState === "unknown") hasMissingToolUnits = true;
+    if (attempt.modelCostMinor !== null) knownModelCost = (knownModelCost ?? 0) + attempt.modelCostMinor;
+    if (attempt.toolCostMinor !== null) knownToolCost = (knownToolCost ?? 0) + attempt.toolCostMinor;
+    else if (attempt.transport === "official_api" && attempt.costState === "unknown") hasUnknownToolCost = true;
     if (attempt.costState === "known" && attempt.actualMinor !== null) knownCost = (knownCost ?? 0) + attempt.actualMinor;
     if (attempt.costState === "pending") hasPendingCost = true;
     if (attempt.costState === "unknown") hasUnknownCost = true;
@@ -235,16 +251,37 @@ export default async function MonitoringRunPage({ params, searchParams }: {
             <dd className="tabular-nums">{payable}</dd>
           </dl>
           {result.currency && result.upperMinor !== null && result.estimateHighMinor !== null ? (
-            <div className="space-y-1 text-sm">
+            <div className="space-y-1 text-sm tabular-nums">
               <p>{t("trustedCeiling", { amount: formatMinorUnits(locale, result.upperMinor, result.currency) })}</p>
               <p>{t("estimateHigh", { amount: formatMinorUnits(locale, result.estimateHighMinor, result.currency) })}</p>
               <p>{t("estimateLow")}</p>
               <p>{t("reserved", { amount: formatMinorUnits(locale, result.estimateHighMinor, result.currency) })}</p>
-              {knownCost !== null && <p>{t("costKnown", { amount: formatMinorUnits(locale, knownCost, result.currency) })}</p>}
+              {knownModelCost !== null && <p>{t("modelCostKnown", { amount: formatMinorUnits(locale, knownModelCost, result.currency) })}</p>}
+              {knownToolCost !== null && <p>{t("toolCostKnown", { amount: formatMinorUnits(locale, knownToolCost, result.currency) })}</p>}
+              {hasUnknownToolCost && <p>{t("toolCostUnknown")}</p>}
+              {knownCost !== null && <p className="font-medium">{t("costKnown", { amount: formatMinorUnits(locale, knownCost, result.currency) })}</p>}
               {hasPendingCost && <p>{t("costPending")}</p>}
               {hasUnknownCost && <p>{t("actualUnknown")}</p>}
             </div>
           ) : <p className="text-sm">{t("notCharged")}</p>}
+          <div className="space-y-1 border-t pt-3 text-sm tabular-nums">
+            <p className="font-medium">{t("meteringSummaryHeading")}</p>
+            <p>{t("meteringSlotsAdopted", {
+              slots: formatNumber(locale, result.slotCount),
+              adopted: formatNumber(locale, counts.succeeded),
+            })}</p>
+            <p>{t("meteringRequests", { count: formatNumber(locale, samplingRequests) })}</p>
+            <p>{t("meteringVisibleQueries", { count: formatNumber(locale, totalVisibleQueries) })}</p>
+            <p>{totalToolBilledUnits !== null && !hasMissingToolUnits
+              ? t("meteringToolBilledUnits", { count: formatNumber(locale, totalToolBilledUnits) })
+              : hasMissingToolUnits
+                ? totalToolBilledUnits !== null
+                  ? `${t("meteringToolBilledUnits", { count: formatNumber(locale, totalToolBilledUnits) })} · ${t("unitCountUnknown")}`
+                  : t("meteringToolBilledUnitsUnknown")
+                : t("meteringToolBilledUnits", { count: formatNumber(locale, 0) })}</p>
+            <p>{t("meteringNativeCitations", { count: formatNumber(locale, totalNativeCitations) })}</p>
+            <p className="text-xs leading-5 text-muted-foreground">{t("meteringCitationCostNote")}</p>
+          </div>
         </section>
       </div>
       <section className={panelClass}>
@@ -301,6 +338,24 @@ export default async function MonitoringRunPage({ params, searchParams }: {
                             <p>{costKey === "costKnown" && result.currency && attempt.actualMinor !== null
                               ? t("costKnown", { amount: formatMinorUnits(locale, attempt.actualMinor, result.currency) })
                               : t(costKey === "costKnown" ? "actualUnknown" : costKey)}</p>
+                            {result.currency && attempt.modelCostMinor !== null && (
+                              <p className="tabular-nums">{t("modelCostKnown", { amount: formatMinorUnits(locale, attempt.modelCostMinor, result.currency) })}</p>
+                            )}
+                            {result.currency && attempt.toolCostMinor !== null && (
+                              <p className="tabular-nums">{t("toolCostKnown", { amount: formatMinorUnits(locale, attempt.toolCostMinor, result.currency) })}</p>
+                            )}
+                            {attempt.transport === "official_api" && attempt.kind === "sampling" && attempt.toolCostMinor === null && attempt.costState === "unknown" && (
+                              <p>{t("toolCostUnknown")}</p>
+                            )}
+                            {attempt.priceVersion && <p>{t("attemptPriceVersion", { version: attempt.priceVersion })}</p>}
+                            {attempt.transport === "official_api" && attempt.kind === "sampling" && (
+                              <p className="tabular-nums text-muted-foreground">{t("attemptMeteringLine", {
+                                requests: formatNumber(locale, 1),
+                                queries: formatNumber(locale, attempt.visibleQueryCount ?? 0),
+                                units: attempt.toolBilledUnits !== null ? formatNumber(locale, attempt.toolBilledUnits) : t("unitCountUnknown"),
+                                citations: formatNumber(locale, attempt.nativeCitationCount ?? 0),
+                              })}</p>
+                            )}
                             {receipt?.responseId && <p className="break-all">{t("responseLocator", { id: receipt.responseId })}</p>}
                             {receipt && <p>{t(triggerLabel[receipt.networkTrigger])}</p>}
                             {receipt && <p>{t("citationState", { state: t(citationLabel[receipt.citationSetState]) })}</p>}

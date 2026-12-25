@@ -31,20 +31,21 @@ function snapshotFrom(command: CapabilityChange, channelId: string, version: num
   const values = capabilityValues.parse(command);
   if (command.nativeSearch && (command.status !== "verified" || command.kind !== "model_api"
     || command.reason !== "verification" || !supportsSearch(values.modelVersion, command.nativeSearch, "auto"))) return null;
+  if (command.searchPricing && command.kind !== "model_api") return null;
   if (command.reason === "significant-change" && command.status === "verified") return null;
   if (command.status === "verified") {
     const verifiedAt = values.verifiedAt ?? changedAt;
     const expiresAt = values.expiresAt ?? defaultExpiresAt(verifiedAt);
     if (expiresAt <= changedAt || expiresAt <= verifiedAt) return null;
     return {
-      ...values, nativeSearch: command.nativeSearch, channelId, vendorId: command.vendorId, kind: command.kind, version,
+      ...values, nativeSearch: command.nativeSearch, searchPricing: command.searchPricing ?? null, channelId, vendorId: command.vendorId, kind: command.kind, version,
       status: command.status, reason: command.reason, verifiedAt, expiresAt,
       publicVisible: values.publicVisible, changedAt,
     };
   }
   if (values.publicVisible === 1) return null;
   return {
-    ...values, channelId, vendorId: command.vendorId, kind: command.kind, version,
+    ...values, searchPricing: command.searchPricing ?? null, channelId, vendorId: command.vendorId, kind: command.kind, version,
     status: command.status, reason: command.reason, publicVisible: 0, changedAt,
   };
 }

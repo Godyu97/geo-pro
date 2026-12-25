@@ -444,6 +444,7 @@ CREATE TABLE `capability_version` (
 	`expires_at` text,
 	`public_visible` integer NOT NULL,
 	`changed_at` text NOT NULL,
+	`search_pricing` text,
 	PRIMARY KEY(`channel_id`, `version`),
 	FOREIGN KEY (`channel_id`) REFERENCES `capability_channel`(`id`) ON UPDATE no action ON DELETE no action,
 	CONSTRAINT "capability_version_values_check" CHECK("capability_version"."version" > 0
@@ -604,6 +605,12 @@ CREATE TABLE `monitoring_attempt` (
 	`late` integer DEFAULT 0 NOT NULL,
 	`created_at` text NOT NULL,
 	`receipt` text,
+	`model_cost_minor` integer,
+	`tool_cost_minor` integer,
+	`tool_billed_units` integer,
+	`visible_query_count` integer,
+	`native_citation_count` integer,
+	`price_version` text,
 	FOREIGN KEY (`slot_id`) REFERENCES `monitoring_slot`(`id`) ON UPDATE no action ON DELETE cascade,
 	CONSTRAINT "monitoring_attempt_state_check" CHECK("monitoring_attempt"."ordinal" between 1 and 20 and "monitoring_attempt"."synthetic" in (0, 1) and "monitoring_attempt"."late" in (0, 1)
     and "monitoring_attempt"."transport" in ('isolated', 'official_api')

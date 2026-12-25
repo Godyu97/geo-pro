@@ -1,5 +1,6 @@
 import type { NativeSearch, SearchPolicy } from "../../lib/ai/native-search.ts";
 import type { OfficialSample } from "../../lib/ai/official-sampling.ts";
+import type { SearchToolPricing } from "../../lib/ai/search-pricing.ts";
 
 export type { OfficialCitation, OfficialCitationState, OfficialNetworkTrigger, OfficialSample } from "../../lib/ai/official-sampling.ts";
 
@@ -23,6 +24,7 @@ export type SamplingRequest = {
     modelVersion: string;
     citationCapability: "complete" | "partial" | "unsupported";
     nativeSearch?: NativeSearch | null;
+    searchPricing?: SearchToolPricing | null;
     searchRequired: 0 | 1;
     verifiedAt: string | null;
     expiresAt: string | null;
@@ -48,11 +50,17 @@ export type OfficialProbe =
   | { open: true }
   | { open: false; code: "REAL_CHANNEL_CLOSED" | "CHANNEL_UNVERIFIED" };
 
+export type OfficialPricingCheckOptions = {
+  searchPolicy?: SearchPolicy | null;
+  searchPricing?: SearchToolPricing | null;
+  upperMinor?: number | null;
+};
+
 // A real official adapter is supplied by createOfficialSamplingPort. This port stays closed.
 export type OfficialSamplingPort = {
   label: "official_api";
   probe(channel: OfficialChannelGate, now: string): OfficialProbe;
-  priced(model: string, currency: string | null): boolean;
+  priced(model: string, currency: string | null, options?: OfficialPricingCheckOptions): boolean;
   sample(input: SamplingRequest): Promise<OfficialSample>;
 };
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { matchesProtocol, searchBlocker, type NativeSearch } from "@/lib/ai/native-search";
+import { searchPricingBlocker, type SearchToolPricing } from "@/lib/ai/search-pricing";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -14,6 +15,7 @@ import { createOperationId } from "@/lib/operation-id";
 import { planRegistrationMessages, type PlanRegistrationError, type PreviewSnapshot } from "./contracts";
 import { formatMinorUnits } from "./format";
 import type { SamplingProtocolView } from "./protocol-contracts";
+import type { SearchCostPreviewItem } from "./commands";
 import type { PlanRegistrationPreset } from "./service";
 import type { RetestRegistrationPreset } from "./retest-registration";
 
@@ -21,7 +23,18 @@ type Copy = Messages["monitoring"];
 type SetOption = { id: string; version: number; region: string; language: string; questionCount: number; naturalCount: number };
 type ProtocolOption = Pick<SamplingProtocolView,
   "id" | "protocolId" | "version" | "targetRegion" | "timezone" | "newSessionRequired" | "searchRequired" | "searchPolicy">;
-type ChannelOption = { nativeSearch?: NativeSearch | null; modelVersion: string; searchRequired: number; channelId: string; kind: "model_api" | "consumer_ui" | "custom_pipeline"; displayName: string; eligibility: string; version: number };
+type ChannelOption = {
+  nativeSearch?: NativeSearch | null;
+  searchPricing?: SearchToolPricing | null;
+  pricingConflict?: boolean;
+  modelVersion: string;
+  searchRequired: number;
+  channelId: string;
+  kind: "model_api" | "consumer_ui" | "custom_pipeline";
+  displayName: string;
+  eligibility: string;
+  version: number;
+};
 type GrantOption = { version: number; currency: string; countLimit: number; budgetMinor: number; reserved: number; committedMinor: number } | null;
 type RecentRun = {
   id: string; track: "model_api" | "consumer_ui"; questionCount: number; naturalCount: number;
@@ -82,7 +95,12 @@ export function RegistrationForm({
     if (planWindow && planSlotCount > 0) return String(Math.floor(planWindow.costMinor / planSlotCount));
     return retestPreset?.upperMinor == null ? "" : String(retestPreset.upperMinor);
   });
-  const [preview, setPreview] = useState<{ snapshot: PreviewSnapshot; token: string; operationId: string } | null>(null);
+  const [preview, setPreview] = useState<{
+    snapshot: PreviewSnapshot;
+    token: string;
+    operationId: string;
+    searchCostPreview?: SearchCostPreviewItem[];
+  } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const visible = channels.filter((item) => item.kind === track);
@@ -95,6 +113,19 @@ export function RegistrationForm({
     : chosen.some((item) => item.eligibility !== "eligible") ? "CHANNEL_UNVERIFIED"
     : needsSearch && searchPolicy === "off" ? "NETWORK_REQUIRED"
     : searchBlocker(chosen, searchPolicy);
+  const ceilingCandidate = track === "model_api" && /^\d+$/.test(upper.trim())
+    ? { currency, upperMinor: Number(upper) }
+    : null;
+  const pricingBlocked = track === "model_api" && searchPolicy && chosen.length > 0
+    ? searchPricingBlocker(chosen, searchPolicy, ceilingCandidate)
+    : null;
+  const pricingBlockedMessage = pricingBlocked
+    ? (pricingBlocked.issue === "CEILING_BELOW_TOOL_UPPER"
+      ? t("searchPricingBlocked_CEILING_BELOW_TOOL_UPPER", {
+        amount: formatMinorUnits(locale, pricingBlocked.extraSearchUpperMinor, currency),
+      })
+      : t(`searchPricingBlocked_${pricingBlocked.issue}` as keyof Copy))
+    : null;
 
   function edit(update: () => void) {
     update();
@@ -103,7 +134,7 @@ export function RegistrationForm({
   }
 
   async function submit(action: "preview" | "accept") {
-    if (pending || Boolean(blocked) || planBlocked) return;
+    if (pending || Boolean(blocked) || Boolean(pricingBlocked) || planBlocked) return;
     if (action === "accept" && !preview) return;
     if (action === "preview" && !setId) {
       setStatus(t("promptSetMismatch"));
@@ -135,6 +166,7 @@ export function RegistrationForm({
         next?: string | null;
         snapshot?: PreviewSnapshot;
         token?: string;
+        searchCostPreview?: SearchCostPreviewItem[];
         id?: string;
         replayed?: boolean;
       };
@@ -145,7 +177,12 @@ export function RegistrationForm({
         return;
       }
       if (payload.snapshot && payload.token) {
-        setPreview({ snapshot: payload.snapshot, token: payload.token, operationId: createOperationId() });
+        setPreview({
+          snapshot: payload.snapshot,
+          token: payload.token,
+          operationId: createOperationId(),
+          searchCostPreview: payload.searchCostPreview,
+        });
         setStatus(null);
         return;
       }
@@ -295,6 +332,28 @@ export function RegistrationForm({
                         ? <>{item.nativeSearch.tool} ({item.nativeSearch.version}) · {tp("auto")}{item.nativeSearch.forced && <> / {tp("forced")}</>}</>
                         : t("textOnly")}
                     </span>}
+                    {track === "model_api" && item.pricingConflict && (
+                      <span className="block text-destructive [overflow-wrap:anywhere]">
+                        {t("searchPricingBlocked_PRICING_CONFLICT")}
+                      </span>
+                    )}
+                    {track === "model_api" && item.searchPricing && (
+                      <span className="block text-muted-foreground tabular-nums [overflow-wrap:anywhere]">
+                        {t("searchPricingLine", {
+                          version: item.searchPricing.priceVersion,
+                          mode: t(`searchPricingBilling_${item.searchPricing.billingMode}` as keyof Copy),
+                          unit: formatMinorUnits(locale, item.searchPricing.unitMinor, item.searchPricing.currency),
+                          calls: item.searchPricing.maxToolCalls == null ? t("searchPricingUnbounded") : formatNumber(locale, item.searchPricing.maxToolCalls),
+                          units: item.searchPricing.maxBilledUnitsPerRequest == null ? t("searchPricingUnbounded") : formatNumber(locale, item.searchPricing.maxBilledUnitsPerRequest),
+                        })}
+                        {" · "}
+                        {item.searchPricing.retrievalIncluded
+                          ? t("searchPricingRetrievalIncluded")
+                          : t("searchPricingRetrievalExtra", {
+                            amount: formatMinorUnits(locale, item.searchPricing.retrievalMinorPerCall ?? 0, item.searchPricing.currency),
+                          })}
+                      </span>
+                    )}
                     <span className="block text-muted-foreground">{t(item.eligibility in messages ? item.eligibility as keyof Copy : "CHANNEL_UNVERIFIED")}</span>
                   </span>
                 </label>
@@ -328,6 +387,7 @@ export function RegistrationForm({
         <div className="space-y-2 text-sm" aria-live="polite">
           {searchPolicy && <p>{tp(searchPolicy)} · {tp(needsSearch ? "searchOn" : "searchOff")}</p>}
           {blocked && <p role="alert" className="text-destructive">{t(blocked)}</p>}
+          {!blocked && pricingBlockedMessage && <p role="alert" className="text-destructive">{pricingBlockedMessage}</p>}
         </div>
         {track === "model_api" && (
           <fieldset className="grid min-w-0 gap-3 rounded-xl border bg-muted/20 p-4 sm:grid-cols-2">
@@ -405,6 +465,25 @@ export function RegistrationForm({
             {snapshot.ceiling ? (
               <>
                 <p>{t("trustedCeiling", { amount: formatMinorUnits(locale, snapshot.ceiling.upperMinor, snapshot.ceiling.currency) })}</p>
+                {preview?.searchCostPreview?.filter((item) => item.billingMode !== null).map((item) => (
+                  <div key={`${item.channelId}:${item.version}`} className="space-y-0.5 text-muted-foreground [overflow-wrap:anywhere]">
+                    <p>{t("searchPricingLine", {
+                      version: item.priceVersion ?? "-",
+                      mode: t(`searchPricingBilling_${item.billingMode}` as keyof Copy),
+                      unit: item.currency ? formatMinorUnits(locale, item.unitMinor, item.currency) : formatNumber(locale, item.unitMinor),
+                      calls: item.maxToolCalls == null ? t("searchPricingUnbounded") : formatNumber(locale, item.maxToolCalls),
+                      units: item.maxBilledUnits == null ? t("searchPricingUnbounded") : formatNumber(locale, item.maxBilledUnits),
+                    })}</p>
+                    <p>{item.retrievalIncluded
+                      ? t("searchPricingRetrievalIncluded")
+                      : t("searchPricingRetrievalExtra", {
+                        amount: item.currency ? formatMinorUnits(locale, item.retrievalMinorPerCall, item.currency) : formatNumber(locale, item.retrievalMinorPerCall),
+                      })}{" · "}{t("searchPricingNoDoubleCount")}</p>
+                    <p>{t("searchPricingExtraUpper", {
+                      amount: item.currency ? formatMinorUnits(locale, item.extraSearchUpperMinor, item.currency) : formatNumber(locale, item.extraSearchUpperMinor),
+                    })}</p>
+                  </div>
+                ))}
                 <p>{t("estimateHigh", { amount: formatMinorUnits(locale, snapshot.ceiling.upperMinor * snapshot.questionCount * snapshot.channels.length * snapshot.repeats, snapshot.ceiling.currency) })}</p>
                 <p>{t("estimateLow")}</p>
                 <p>{t("actualUnknown")}</p>
@@ -431,8 +510,8 @@ export function RegistrationForm({
             type="button"
             variant="outline"
             className={actionClass}
-            disabled={pending || Boolean(blocked) || planBlocked || !setId || selected.length === 0}
-            aria-disabled={pending || Boolean(blocked) || planBlocked || !setId || selected.length === 0}
+            disabled={pending || Boolean(blocked) || Boolean(pricingBlocked) || planBlocked || !setId || selected.length === 0}
+            aria-disabled={pending || Boolean(blocked) || Boolean(pricingBlocked) || planBlocked || !setId || selected.length === 0}
             onClick={() => void submit("preview")}
           >
             {t("preview")}
@@ -440,8 +519,8 @@ export function RegistrationForm({
           <Button
             type="button"
             className={actionClass}
-            disabled={pending || Boolean(blocked) || planBlocked || !preview}
-            aria-disabled={pending || Boolean(blocked) || planBlocked || !preview}
+            disabled={pending || Boolean(blocked) || Boolean(pricingBlocked) || planBlocked || !preview}
+            aria-disabled={pending || Boolean(blocked) || Boolean(pricingBlocked) || planBlocked || !preview}
             onClick={() => void submit("accept")}
           >
             {t("accept")}

@@ -58,7 +58,7 @@ flowchart TD
 | 解析 `lib/ai/official-sampling.ts` | [#327](../tasks/workspace-readiness.md#official-search-receipts) 按动作 ID 合并事件，校验动作、终态、工具错误、来源、访问方式和回执冲突。现有入口未声明关闭保证，单凭 `off` 无法确认未搜 | 核对具体入口的关闭保证、动作记录完整性及工具配置 |
 | 入证 `features/evidence/rules.ts`、`features/evidence/commands.ts` | 按已采纳尝试回读动作、可见查询和候选，分别保留 `provider_native` 与 `search_candidate`。缺少动作依据的旧回执按未知展示 | 续验含动作的真实回执，补充消费者搜索证据及冲突处理 |
 | 判定 `features/evidence/analysis-drafts.ts`、`lib/ai/responses.ts` | 通用模型接收回答文本和别名，返回三项标签草案 | 仅凭这两项输入无法确认原生引用。采纳官网引用判定时还须核对完整性、来源与页面归属 |
-| 费用 `lib/ai/official-sampling.ts` 的 `priceMinor` | 依据模型输入、输出 token 及价格表计算，未独立计算搜索工具费 | 有额外工具费、分档或不可观察用量的组合，先解决费用边界与对账，再开放自动执行 |
+| 费用 `lib/ai/search-pricing.ts`、`lib/ai/official-sampling.ts`、`lib/ai/official-sampling-http.ts` | [#330](../tasks/workspace-readiness.md#search-tool-billing-gate) 支持工具计费方式、单价、检索内容是否已含、价格版本与 `max_tool_calls` / 查询上限；分离槽位/采用、请求、可见查询、工具计费单位与原生引用。缺可信总上界事前阻止，回执缺用量或超上界保留预留进入 `reconciliation_required` | 在获准的官方原生联网组合上实测厂商真实工具用量回执与账单对账 |
 | 资格 `features/evidence/search-eligibility.ts`、`features/evidence/metrics.ts`、`features/formal-retest/rules.ts`、`features/sampling-plans/due-window.ts`、`features/reports/snapshot-comparisons.ts` | [#329](../tasks/workspace-readiness.md#unified-search-eligibility) 抽取统一纯规则并接入概览、计划窗口、报告快照和正式复测。按[同一资格表](../07-指标与证据合同.md#search-eligibility)输出 P/V/E、V 中已搜/未搜/未知分布与未合格或条件变化原因。旧协议和历史缺策略记录保留既有判定，不重算冻结快照 | 在有获准的按需/强制官方搜索真实回执后，从正常页面补验线上样本分布与报告对比 |
 
 [历史核验 #31](../tasks/M0-31-official-channel-verification.md)记录了 `deepseek-flash` 非联网采样，另一次请求 `on` 收到 HTTP 200 但没有搜索调用项，实际触发为未知。[站内执行 #131](../tasks/M0-131-official-run-execution.md)和[入证 #133](../tasks/M0-133-official-evidence.md)覆盖的是请求关闭的样本。公开文档提示应先核对实际服务商、转发方式、模型和工具名。仅靠历史记录不能确定这次未观察到搜索的原因。

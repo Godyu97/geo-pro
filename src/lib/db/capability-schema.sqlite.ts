@@ -36,6 +36,7 @@ export const capabilityVersion = sqliteTable("capability_version", {
   expiresAt: text("expires_at"),
   publicVisible: integer("public_visible").notNull(),
   changedAt: text("changed_at").notNull(),
+  searchPricing: text("search_pricing"),
 }, (table) => [
   primaryKey({ columns: [table.channelId, table.version] }),
   unique("capability_version_operation_unique").on(table.operationId),
