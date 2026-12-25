@@ -24,7 +24,7 @@ MAX_ROUNDS = 30
 DEFAULT_MODELS = {
     "codex": "gpt-6.3-astra",
     "cursor": "grok-4.7-high",
-    "agy": "gemini-4-hydrogen-high",
+    "agy": "gemini-pro-orchestrator-neon",
 }
 DEFAULT_BINS = {"codex": "codex", "cursor": "cursor-agent", "agy": "agy"}
 DEFAULT_CODEX_REASONING_EFFORT = "high"

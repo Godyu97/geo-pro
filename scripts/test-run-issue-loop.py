@@ -49,7 +49,7 @@ if is_codex:
     print(json.dumps({"type": "turn.started"}), flush=True)
 elif is_agy:
     (control / "agy-args.json").write_text(json.dumps(sys.argv[1:-1]))
-    print(json.dumps({"event": "init", "conversation_id": "test-agy-session", "init": {"model": "gemini-4-hydrogen-high"}}), flush=True)
+    print(json.dumps({"event": "init", "conversation_id": "test-agy-session", "init": {"model": "gemini-pro-orchestrator-neon"}}), flush=True)
 elif sys.argv[1] == "create-chat":
     print("test-session")
     sys.exit(0)
@@ -262,14 +262,14 @@ class IssueLoopTest(unittest.TestCase):
         self.run_loop("pushed", "--target-dev-commits", "1", agent="agy")
         self.assertEqual(json.loads((self.root / "agy-args.json").read_text()), [
             "--output-format", "stream-json",
-            "--model", "gemini-4-hydrogen-high",
+            "--model", "gemini-pro-orchestrator-neon",
             "--effort", "high",
             "--dangerously-skip-permissions",
             "--print",
         ])
         summary = self.summary()
         self.assertEqual(summary["agent"], "agy")
-        self.assertEqual(summary["model"], "gemini-4-hydrogen-high")
+        self.assertEqual(summary["model"], "gemini-pro-orchestrator-neon")
         self.assertEqual(summary["reasoning_effort"], "high")
         self.assertEqual(summary["dev_commits"], 1)
         result, = summary["rounds"]
