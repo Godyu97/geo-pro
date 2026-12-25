@@ -113,3 +113,13 @@ OpenSpec 开始时有 21 份主规格、0 个活动变更。`workspace-general-a
 - 开发 PostgreSQL 的品牌 A 负责人从监测登记页选择原有文本通道。自主、强制均在页面被拦截，预览 API 均返回 409，改选不请求搜索后可重新预览。只读返回 403，组外返回 404。Chrome 中英文刷新后核对登记、协议、设置及管理员能力维护页，覆盖 375、768、1440 像素和键盘选择。未提交维护变更或发起供应商调用。
 - SQLite3 和 PostgreSQL 隔离库使用登记品牌数据副本升级，分别回读 3 条旧运行，核对三版协议、运行策略字段、签名篡改拒绝与非联网受理。联网拒绝时新增预留、尝试和费用均为 0。检查双方言直接导入及全量 DDL。
 - 本机回环按字段核对两种工具、自主与强制选择、完整来源选项及非联网省略。仅支持自主时拒绝强制的分支由页面和服务端共用的校验函数及回环覆盖。真实账号库没有已验证的原生搜索组合。实际厂商透传、工具费用和触发情况需另有获准入口、预算和真实回执才能核对。
+
+<a id="unified-search-eligibility"></a>
+## 2026-12-25 统一搜索合格资格口径
+
+[#329](https://github.com/Godyu97/geo-pro/issues/329) · R-M0-07、R-M0-12。新增纯规则 `src/features/evidence/search-eligibility.ts`，按[指标与证据合同 §1.1](../07-指标与证据合同.md#search-eligibility)统一概览、到期计划窗口、报告快照与正式复测的 `V -> E` 判定，并输出 `P/V/E`、`V` 中已搜/未搜/未知分布与未合格或条件变化原因。概览缓存版本升级为 `s-m0-07-v9`；旧协议和历史缺策略记录保留既有判定，不凭 `on` 回填策略，不重写历史冻结快照字节。
+
+- 隔离双库（SQLite3 与 PostgreSQL）：`tests/evidence/search-eligibility.test.mjs`、`tests/evidence/brand-authorization.test.mjs`（6/6）、报告核心套件 9 文件（37/37）、`tests/continued-operations/issue-148.test.mjs`（5/5）、`tests/competitors/*.test.mjs`（29/29）、`tests/monitoring/official-sampling.test.mjs` 与 `demo-observations.test.mjs`（19/19）全部通过。验证按需搜索 `on + auto + search_required=false`、要求搜索 `search_required=true`、五类回执异常与关闭冲突排除、条件变更排除原因、旧缺策略不自动放宽与冻结快照字节/SHA-256 不变。
+- 工程门禁：`pnpm lint`（0 errors，2 个既有无关 warning）、`pnpm typecheck`、`pnpm build`（59/59 路由）、`pnpm check:i18n`（5162 键双语一致）、`pnpm check:feature-map`（75/75 页面、533 路径）、`python3 docs/tools/validate_docs.py` 全部通过。
+- 开发环境 Chrome 走查（生产构建 `pnpm start`，`https://fedora.local:3000`）：品牌 A（`674a4755-…`）负责人在 `zh-CN` / `en` 与 375/768/1440px 下打开概览、采样计划、报告与观察计划共 24 组合均为 HTTP 200、无横向溢出、`Tab` 焦点可达、无 `pageerror`；只读成员可看聚合读数（`valid=6, eligible=3, unknown=6, new_session_required=3`），原文详情 API `/api/monitoring/answers/26e0063d…` 返回 404；组外账号请求概览/报告 API 返回 404，请求计划/观察 API 返回 403。
+- 既有未决项与环境差异（非本单引入）：`pnpm test:live` 因本机 `tmp/dev/accounts.json`（`http://fedora.local:3000`）与 `.env.local` `BETTER_AUTH_URL`（`https://fedora.local:3000`）协议不一致受阻；开发库当前无 `on + auto` 实测联网回执（由隔离双库覆盖）；全量 `test:evidence` / `sampling-plans` / `monitoring/dao` 中部分旧用例因 #328 `capability_version.native_search` 列顺序检查与 #327 严格 `parseOfficialReceipt` 校验存在既有失败，未在本单擅自修改历史迁移或放宽回执校验。

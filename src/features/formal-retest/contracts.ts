@@ -36,6 +36,11 @@ export const formalExclusionReasons = [
   "low_citation_coverage",
   "no_official_website",
   "caller_excluded",
+  "channel_version_changed",
+  "search_tool_version_changed",
+  "network_mode_changed",
+  "search_policy_changed",
+  "search_threshold_changed",
 ] as const;
 
 export const formalInsufficiencyReasons = [
@@ -49,6 +54,11 @@ export const formalInsufficiencyReasons = [
   "citation_coverage_below_80",
   "no_official_website",
   "baseline_intervention",
+  "channel_version_changed",
+  "search_tool_version_changed",
+  "network_mode_changed",
+  "search_policy_changed",
+  "search_threshold_changed",
 ] as const;
 
 export const formalGateKeys = ["coverage", "mention", "recommendation", "citation"] as const;
@@ -58,11 +68,19 @@ const insufficiencyReasonSchema = z.enum(formalInsufficiencyReasons);
 const gateKeySchema = z.enum(formalGateKeys);
 const rateSchema = z.number().min(0).max(1).nullable();
 
+const searchDistributionSchema = z.object({
+  triggered: slotCountSchema,
+  notTriggered: slotCountSchema,
+  unknown: slotCountSchema,
+});
+
 const windowCoverageReadingSchema = z.object({
   planned: slotCountSchema,
   valid: slotCountSchema,
   eligible: slotCountSchema,
   rate: rateSchema,
+  searchDistribution: searchDistributionSchema.optional(),
+  ineligibleReasons: z.record(z.string(), slotCountSchema).optional(),
 });
 
 const metricJudgmentReadingSchema = z.object({

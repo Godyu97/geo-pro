@@ -111,6 +111,7 @@ export function buildSnapshotDocument(input: SnapshotPayloadInput) {
     timezone: input.timezone,
     windows: input.windows,
     window_observation_ids: input.windowObservationIds ?? input.metrics.windowObservationIds,
+    search_eligibility: input.metrics.searchEligibility,
     comparisons: {
       mention_rate: metricBlock(input.metrics.comparisons.mention_rate),
       recommendation_rate: metricBlock(input.metrics.comparisons.recommendation_rate),
@@ -141,9 +142,12 @@ export function renderSnapshotHtml(document: ReturnType<typeof buildSnapshotDocu
       + `<td>${query.before.numerator}/${query.before.denominator} (${rate(query.before.rate)})</td>`
       + `<td>${query.after.numerator}/${query.after.denominator} (${rate(query.after.rate)})</td></tr>`
     )).join("");
-    const excluded = block.excluded_queries.map((item) => (
-      `<li>${escape(item.queryId)} · ${escape(t(sideLabel[item.side]))} · ${escape(t(`comparisonReason_${item.reason}`))}</li>`
-    ));
+    const excluded = block.excluded_queries.map((item) => {
+      const changes = item.conditionChanges?.length
+        ? ` (${item.conditionChanges.map((code) => t(`comparisonReason_${code}` as keyof typeof zhCN.reports)).join(" / ")})`
+        : "";
+      return `<li>${escape(item.queryId)} · ${escape(t(sideLabel[item.side]))} · ${escape(t(`comparisonReason_${item.reason}`))}${escape(changes)}</li>`;
+    });
     for (const side of ["before", "after"] as const) {
       for (const item of block.excluded_samples[side]) {
         excluded.push(`<li>${escape(item.query_id ?? item.observation_id)} · ${escape(t(sideLabel[side]))} · ${escape(t(`comparisonReason_${item.reason}`))}</li>`);
@@ -170,6 +174,29 @@ export function renderSnapshotHtml(document: ReturnType<typeof buildSnapshotDocu
   const inquiries = document.business_feedback
     ? businessFeedbackLines(locale, document.business_feedback)
     : [t("businessAbsent")];
+  const eligibility = document.search_eligibility
+    ? (["before", "after"] as const).map((side) => {
+      const item = document.search_eligibility[side];
+      const dist = item.searchDistribution;
+      const reasonEntries = Object.entries(item.ineligibleReasons).filter(([, count]) => (count ?? 0) > 0);
+      const reasonsText = reasonEntries.length
+        ? `<p>${escape(t("searchEligibilityReasons", {
+          items: reasonEntries.sort(([a], [b]) => a.localeCompare(b))
+            .map(([reason, count]) => `${t(`comparisonReason_${reason}` as keyof typeof zhCN.reports)} ${count}`)
+            .join(" · "),
+        }))}</p>`
+        : "";
+      return `<p>${escape(t("searchEligibilityWindowLine", {
+        side: t(sideLabel[side]),
+        planned: item.planned,
+        valid: item.valid,
+        eligible: item.eligible,
+        triggered: dist.triggered,
+        notTriggered: dist.notTriggered,
+        unknown: dist.unknown,
+      }))}</p>${reasonsText}`;
+    }).join("\n  ")
+    : "";
   return `<!doctype html>
 <html lang="${locale}">
 <head><meta charset="utf-8"/><title>Report ${escape(document.report_id)}</title></head>
@@ -182,6 +209,7 @@ export function renderSnapshotHtml(document: ReturnType<typeof buildSnapshotDocu
     <p>${escape(execution)}</p>
   </section>
   <h2>${escape(t("layerVisibility"))}</h2>
+  ${eligibility}
   ${comparisons}
   <section id="crawler-visits">
     <h2>${escape(t("layerVisits"))}</h2>

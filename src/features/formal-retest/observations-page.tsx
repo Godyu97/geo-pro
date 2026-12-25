@@ -540,12 +540,50 @@ export default async function FormalObservationsPage({
                               planned: digits(evaluation.coverage.before.planned),
                               rate: formatRatio(evaluation.coverage.before.rate, t("na")),
                             })}</p>
+                            {evaluation.coverage.before.searchDistribution ? (
+                              <p className="text-xs tabular-nums text-muted-foreground">{t("coverageSearchLine", {
+                                window: t("windowBefore"),
+                                valid: digits(evaluation.coverage.before.valid),
+                                triggered: digits(evaluation.coverage.before.searchDistribution.triggered),
+                                notTriggered: digits(evaluation.coverage.before.searchDistribution.notTriggered),
+                                unknown: digits(evaluation.coverage.before.searchDistribution.unknown),
+                              })}</p>
+                            ) : null}
+                            {evaluation.coverage.before.ineligibleReasons && Object.values(evaluation.coverage.before.ineligibleReasons).some((count) => (count ?? 0) > 0) ? (
+                              <p className="text-xs text-muted-foreground">{t("coverageIneligibleLine", {
+                                window: t("windowBefore"),
+                                items: Object.entries(evaluation.coverage.before.ineligibleReasons)
+                                  .filter(([, count]) => (count ?? 0) > 0)
+                                  .sort(([a], [b]) => a.localeCompare(b))
+                                  .map(([reason, count]) => `${t(`ineligibleReason_${reason}` as Parameters<typeof t>[0])} ${digits(count ?? 0)}`)
+                                  .join(" · "),
+                              })}</p>
+                            ) : null}
                             <p className="text-sm tabular-nums">{t("coverageWindowLine", {
                               window: t("windowAfter"),
                               eligible: digits(evaluation.coverage.after.eligible),
                               planned: digits(evaluation.coverage.after.planned),
                               rate: formatRatio(evaluation.coverage.after.rate, t("na")),
                             })}</p>
+                            {evaluation.coverage.after.searchDistribution ? (
+                              <p className="text-xs tabular-nums text-muted-foreground">{t("coverageSearchLine", {
+                                window: t("windowAfter"),
+                                valid: digits(evaluation.coverage.after.valid),
+                                triggered: digits(evaluation.coverage.after.searchDistribution.triggered),
+                                notTriggered: digits(evaluation.coverage.after.searchDistribution.notTriggered),
+                                unknown: digits(evaluation.coverage.after.searchDistribution.unknown),
+                              })}</p>
+                            ) : null}
+                            {evaluation.coverage.after.ineligibleReasons && Object.values(evaluation.coverage.after.ineligibleReasons).some((count) => (count ?? 0) > 0) ? (
+                              <p className="text-xs text-muted-foreground">{t("coverageIneligibleLine", {
+                                window: t("windowAfter"),
+                                items: Object.entries(evaluation.coverage.after.ineligibleReasons)
+                                  .filter(([, count]) => (count ?? 0) > 0)
+                                  .sort(([a], [b]) => a.localeCompare(b))
+                                  .map(([reason, count]) => `${t(`ineligibleReason_${reason}` as Parameters<typeof t>[0])} ${digits(count ?? 0)}`)
+                                  .join(" · "),
+                              })}</p>
+                            ) : null}
                           </div>
                           <div className="grid min-w-0 gap-3 sm:grid-cols-3">
                             <div className="min-w-0 space-y-1 rounded-lg border p-3">

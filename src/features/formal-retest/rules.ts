@@ -1,3 +1,16 @@
+import type { SearchPolicy } from "../../lib/ai/native-search.ts";
+import {
+  addReasonCount,
+  buildSearchConditionScope,
+  describeSearchConditionDiff,
+  emptySearchDistribution,
+  evaluateSearchEligibility,
+  recordSearchTrigger,
+  type ConditionChangeReason,
+  type SearchConditionScope,
+  type SearchDistribution,
+  type SearchReceiptAnomaly,
+} from "../evidence/search-eligibility.ts";
 import { isTimeZone, localWindowId, windowBounds } from "../sampling-plans/due-window.ts";
 
 export type Checkpoint = "d7" | "d14" | "d28";
@@ -23,7 +36,8 @@ export type FormalExclusionReason =
   | "incomplete_citations"
   | "low_citation_coverage"
   | "no_official_website"
-  | "caller_excluded";
+  | "caller_excluded"
+  | ConditionChangeReason;
 export type FormalInsufficiencyReason =
   | "missing_samples"
   | "overall_coverage_below_90"
@@ -34,7 +48,8 @@ export type FormalInsufficiencyReason =
   | "citation_common_below_80"
   | "citation_coverage_below_80"
   | "no_official_website"
-  | "baseline_intervention";
+  | "baseline_intervention"
+  | ConditionChangeReason;
 
 export type FormalSlotSample = {
   slotId: string;
@@ -58,6 +73,18 @@ export type FormalSlotSample = {
     searchRequired: boolean;
     newSessionRequired: boolean;
     protocolRegion: string | null;
+    channelId?: string | null;
+    channelVersion?: number | null;
+    protocolId?: string | null;
+    protocolVersion?: number | null;
+    searchPolicy?: SearchPolicy | null;
+    protocolSearchPolicy?: SearchPolicy | null;
+    hasProtocol?: boolean;
+    nativeSearch?: string | null;
+    channelModelVersion?: string | null;
+    officialReceipt?: string | null;
+    receiptAnomaly?: SearchReceiptAnomaly | null;
+    officialApi?: boolean;
   } | null;
   analysis: {
     id: string;
@@ -76,6 +103,8 @@ export type WindowCoverageReading = {
   valid: number;
   eligible: number;
   rate: number | null;
+  searchDistribution?: SearchDistribution;
+  ineligibleReasons?: Partial<Record<string, number>>;
 };
 
 export type MetricJudgmentReading = {
@@ -186,30 +215,60 @@ type QuestionBucket = {
   jr: number;
   c: number;
   jc: number;
+  conditionScopes: SearchConditionScope[];
 };
 
 function emptyBucket(): QuestionBucket {
-  return { planned: 0, valid: 0, eligible: 0, jm: 0, jr: 0, c: 0, jc: 0 };
+  return { planned: 0, valid: 0, eligible: 0, jm: 0, jr: 0, c: 0, jc: 0, conditionScopes: [] };
 }
 
 function slotEligible(slot: FormalSlotSample, winStart: number, winEnd: number) {
-  if (slot.slotStatus !== "succeeded" || !slot.observation) return { valid: false, eligible: false };
+  if (slot.slotStatus !== "succeeded" || !slot.observation) {
+    return { valid: false, eligible: false, effectiveTrigger: null, ineligibleReasons: [] as string[], conditionScope: null as SearchConditionScope | null };
+  }
   const captured = Date.parse(slot.observation.capturedAt);
   if (!Number.isFinite(captured) || captured < winStart || captured >= winEnd) {
-    return { valid: false, eligible: false };
+    return { valid: false, eligible: false, effectiveTrigger: null, ineligibleReasons: [] as string[], conditionScope: null as SearchConditionScope | null };
   }
   const obs = slot.observation;
   if (obs.evidenceState !== "complete" && obs.evidenceState !== "contested") {
-    return { valid: false, eligible: false };
+    return { valid: false, eligible: false, effectiveTrigger: null, ineligibleReasons: [] as string[], conditionScope: null as SearchConditionScope | null };
   }
-  const networkRequired = obs.searchRequired || obs.requestedNetworkMode === "on";
-  const networkOk = !networkRequired || obs.networkTrigger === "triggered";
+  const search = evaluateSearchEligibility({
+    requestedNetworkMode: obs.requestedNetworkMode,
+    networkTrigger: obs.networkTrigger,
+    searchRequired: obs.searchRequired,
+    searchPolicy: obs.searchPolicy,
+    protocolSearchPolicy: obs.protocolSearchPolicy,
+    hasProtocol: obs.hasProtocol ?? Boolean(obs.protocolId),
+    nativeSearch: obs.nativeSearch,
+    channelModelVersion: obs.channelModelVersion,
+    officialReceipt: obs.officialReceipt,
+    receiptAnomaly: obs.receiptAnomaly,
+    officialApi: obs.officialApi,
+  });
   const sessionOk = !obs.newSessionRequired || obs.newSession === "true";
   const regionOk = obs.observedRegion === "unknown" || obs.observedRegion === obs.targetRegion;
   const protocolRegionOk = !obs.protocolRegion || obs.targetRegion === obs.protocolRegion;
+  const ineligibleReasons: string[] = [];
+  if (search.reason) ineligibleReasons.push(search.reason);
+  if (!sessionOk) ineligibleReasons.push("new_session_required");
+  if (!regionOk || !protocolRegionOk) ineligibleReasons.push("region_mismatch");
+  const conditionScope = buildSearchConditionScope({
+    channelId: obs.channelId,
+    channelVersion: obs.channelVersion,
+    nativeSearch: obs.nativeSearch,
+    requestedNetworkMode: obs.requestedNetworkMode,
+    searchPolicy: obs.searchPolicy,
+    protocolSearchPolicy: obs.protocolSearchPolicy,
+    searchRequired: obs.searchRequired,
+  });
   return {
     valid: true,
-    eligible: networkOk && sessionOk && regionOk && protocolRegionOk,
+    eligible: search.eligible && sessionOk && regionOk && protocolRegionOk,
+    effectiveTrigger: search.effectiveTrigger,
+    ineligibleReasons,
+    conditionScope,
   };
 }
 
@@ -219,6 +278,8 @@ function summarizeSide(
 ) {
   const total = emptyBucket();
   const byQuestion = new Map<string, QuestionBucket>();
+  const searchDistribution = emptySearchDistribution();
+  const ineligibleReasons: Partial<Record<string, number>> = {};
   for (const { slot, winStart, winEnd } of entries) {
     const q = byQuestion.get(slot.questionId) ?? emptyBucket();
     total.planned += 1;
@@ -228,10 +289,15 @@ function summarizeSide(
     if (quality.valid) {
       total.valid += 1;
       q.valid += 1;
+      if (quality.effectiveTrigger) recordSearchTrigger(searchDistribution, quality.effectiveTrigger);
+      if (!quality.eligible) {
+        for (const reason of quality.ineligibleReasons) addReasonCount(ineligibleReasons, reason);
+      }
     }
     if (quality.eligible && slot.observation) {
       total.eligible += 1;
       q.eligible += 1;
+      if (quality.conditionScope) q.conditionScopes.push(quality.conditionScope);
       const obs = slot.observation;
       const completeCitation = obs.citationSetState === "complete";
       if (completeCitation) {
@@ -261,7 +327,7 @@ function summarizeSide(
     }
     byQuestion.set(slot.questionId, q);
   }
-  return { total, byQuestion };
+  return { total, byQuestion, searchDistribution, ineligibleReasons };
 }
 
 /**
@@ -337,6 +403,7 @@ export function evaluateFormalCheckpointGate(input: {
   let mentionComparable = 0;
   let recComparable = 0;
   let citComparable = 0;
+  const conditionChangeInsufficiencies = new Set<ConditionChangeReason>();
 
   for (const questionId of allQuestionIds) {
     const b = beforeSide.byQuestion.get(questionId) ?? emptyBucket();
@@ -353,6 +420,22 @@ export function evaluateFormalCheckpointGate(input: {
       recExcluded.push({ questionId, reason: "low_eligible_coverage" });
       citExcluded.push({ questionId, reason: "low_eligible_coverage" });
       addQuestionReason(questionId, "low_eligible_coverage");
+      continue;
+    }
+    const conditionDiffs = new Set<ConditionChangeReason>();
+    for (const left of b.conditionScopes) {
+      for (const right of a.conditionScopes) {
+        for (const reason of describeSearchConditionDiff(left, right)) conditionDiffs.add(reason);
+      }
+    }
+    if (conditionDiffs.size > 0) {
+      for (const reason of conditionDiffs) {
+        conditionChangeInsufficiencies.add(reason);
+        mentionExcluded.push({ questionId, reason });
+        recExcluded.push({ questionId, reason });
+        citExcluded.push({ questionId, reason });
+        addQuestionReason(questionId, reason);
+      }
       continue;
     }
 
@@ -385,6 +468,7 @@ export function evaluateFormalCheckpointGate(input: {
   }
 
   const coveragePassed = !missingSamples
+    && conditionChangeInsufficiencies.size === 0
     && meetsNinetyPercent(beforeSide.total.eligible, beforeSide.total.planned)
     && meetsNinetyPercent(afterSide.total.eligible, afterSide.total.planned);
 
@@ -414,7 +498,11 @@ export function evaluateFormalCheckpointGate(input: {
   } else {
     if (!coveragePassed) {
       insufficientMetrics.push("coverage");
-      insufficiencyReasons.push("overall_coverage_below_90");
+      if (!meetsNinetyPercent(beforeSide.total.eligible, beforeSide.total.planned)
+        || !meetsNinetyPercent(afterSide.total.eligible, afterSide.total.planned)) {
+        insufficiencyReasons.push("overall_coverage_below_90");
+      }
+      for (const reason of conditionChangeInsufficiencies) insufficiencyReasons.push(reason);
     }
     if (!mentionCommonOk || !mentionCoverageOk) {
       insufficientMetrics.push("mention");
@@ -460,12 +548,16 @@ export function evaluateFormalCheckpointGate(input: {
         valid: beforeSide.total.valid,
         eligible: beforeSide.total.eligible,
         rate: ratio(beforeSide.total.eligible, beforeSide.total.planned),
+        searchDistribution: beforeSide.searchDistribution,
+        ineligibleReasons: beforeSide.ineligibleReasons,
       },
       after: {
         planned: afterSide.total.planned,
         valid: afterSide.total.valid,
         eligible: afterSide.total.eligible,
         rate: ratio(afterSide.total.eligible, afterSide.total.planned),
+        searchDistribution: afterSide.searchDistribution,
+        ineligibleReasons: afterSide.ineligibleReasons,
       },
       passed: coveragePassed,
     },

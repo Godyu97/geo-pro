@@ -277,6 +277,17 @@ function mapSavedSlots(rows: readonly SavedFormalSlotRow[]): FormalSlotSample[] 
             searchRequired: row.searchRequired === 1,
             newSessionRequired: row.newSessionRequired === 1,
             protocolRegion: row.protocolRegion,
+            channelId: row.channelId ?? null,
+            channelVersion: row.channelVersion ?? null,
+            protocolId: row.protocolId ?? null,
+            protocolVersion: row.protocolVersion ?? null,
+            searchPolicy: row.runSearchPolicy ?? null,
+            protocolSearchPolicy: row.protocolSearchPolicy ?? null,
+            hasProtocol: Boolean(row.protocolId),
+            nativeSearch: row.channelNativeSearch ?? null,
+            channelModelVersion: row.channelModelVersion ?? null,
+            officialReceipt: row.officialReceipt ?? null,
+            officialApi: row.captureMethod === "official_api" && row.sourceMode === "model_api",
           }
         : null,
       analysis: row.analysisId && row.analysisVersion !== null && row.analysisEntityVersion !== null

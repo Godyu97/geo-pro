@@ -1,6 +1,8 @@
 import "server-only";
 
 import { z } from "zod";
+import { searchPolicySchema } from "../../lib/ai/native-search.ts";
+import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 
@@ -53,7 +55,54 @@ const observationRow = z.object({
   citationSetState: z.string(),
   requestedNetworkMode: z.string(),
   networkTrigger: z.string(),
+  newSession: z.string().nullable().optional(),
+  captureMethod: z.string().nullable().optional(),
+  sourceMode: z.string().nullable().optional(),
+  channelId: z.string().nullable().optional(),
+  channelVersion: z.coerce.number().int().positive().nullable().optional(),
+  runSearchPolicy: searchPolicySchema.nullable().optional().catch(null),
+  protocolSearchPolicy: searchPolicySchema.nullable().optional().catch(null),
+  hasProtocol: z.coerce.number().transform((value) => value === 1).optional(),
+  searchRequired: z.coerce.number().transform((value) => value === 1).optional(),
+  newSessionRequired: z.coerce.number().transform((value) => value === 1).optional(),
+  channelNativeSearch: z.string().nullable().optional(),
+  channelModelVersion: z.string().nullable().optional(),
+  officialReceipt: z.string().nullable().optional(),
 });
+
+const observationSelectColumns = `o.id, o.slot_id AS "slotId", o.captured_at AS "capturedAt",
+  o.evidence_state AS "evidenceState", o.citation_set_state AS "citationSetState",
+  o.requested_network_mode AS "requestedNetworkMode", o.network_trigger AS "networkTrigger",
+  o.new_session AS "newSession", o.capture_method AS "captureMethod", o.source_mode AS "sourceMode",
+  CASE WHEN r.id IS NOT NULL THEN s.channel_id END AS "channelId",
+  CASE WHEN r.id IS NOT NULL THEN s.channel_version END AS "channelVersion",
+  r.search_policy AS "runSearchPolicy", sp.search_policy AS "protocolSearchPolicy",
+  CASE WHEN pin.run_id IS NOT NULL AND sp.protocol_id IS NOT NULL THEN 1 ELSE 0 END AS "hasProtocol",
+  CASE WHEN sp.search_required = 1 THEN 1 ELSE 0 END AS "searchRequired",
+  CASE WHEN sp.new_session_required = 1 THEN 1 ELSE 0 END AS "newSessionRequired",
+  cv.native_search AS "channelNativeSearch", cv.model_version AS "channelModelVersion",
+  CASE WHEN adopted.raw_text = o.answer_text AND o.capture_method = 'official_api' AND o.source_mode = 'model_api'
+    THEN adopted.receipt END AS "officialReceipt"`;
+
+const observationSelectJoins = `FROM answer_observation o
+  LEFT JOIN monitoring_slot s ON s.id = o.slot_id AND s.brand_id = o.brand_id
+  LEFT JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = o.brand_id AND r.owner_id = o.owner_id
+  LEFT JOIN monitoring_attempt adopted ON adopted.id = s.adopted_attempt_id AND adopted.id = o.attempt_id
+    AND adopted.slot_id = s.id AND adopted.run_id = r.id AND adopted.brand_id = o.brand_id
+    AND adopted.disposition = 'adopted' AND adopted.transport = 'official_api' AND adopted.synthetic = 0
+  LEFT JOIN capability_version cv ON cv.channel_id = s.channel_id AND cv.version = s.channel_version
+  LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id AND pin.brand_id = o.brand_id AND pin.owner_id = o.owner_id
+  LEFT JOIN sampling_protocol sp ON sp.protocol_id = pin.protocol_id AND sp.version = pin.version
+    AND sp.brand_id = o.brand_id AND sp.owner_id = o.owner_id AND sp.status = 'frozen'`;
+
+function normalizeObservationRow(raw: Record<string, unknown>) {
+  const parsed = observationRow.parse(raw);
+  if (parsed.captureMethod === "official_api" && parsed.sourceMode === "model_api" && parsed.officialReceipt) {
+    const receipt = parseOfficialReceipt(parsed.officialReceipt);
+    if (receipt) return { ...parsed, networkTrigger: receipt.networkTrigger };
+  }
+  return parsed;
+}
 
 const analysisRow = z.object({
   observationId: brandIdSchema,
@@ -404,31 +453,27 @@ export class SamplingDueDao {
     if (slotIds.length === 0) return [];
     const rows = await queryWithParameters(
       this.db,
-      `SELECT id, slot_id AS "slotId", captured_at AS "capturedAt", evidence_state AS "evidenceState",
-        citation_set_state AS "citationSetState", requested_network_mode AS "requestedNetworkMode",
-        network_trigger AS "networkTrigger"
-       FROM answer_observation
-       WHERE owner_id = ? AND brand_id = ? AND slot_id IN (${slotIds.map(() => "?").join(", ")})
-       ORDER BY captured_at ASC, id ASC
+      `SELECT ${observationSelectColumns}
+       ${observationSelectJoins}
+       WHERE o.owner_id = ? AND o.brand_id = ? AND o.slot_id IN (${slotIds.map(() => "?").join(", ")})
+       ORDER BY o.captured_at ASC, o.id ASC
        LIMIT 200`,
       [ownerId, brandId, ...slotIds],
     );
-    return z.array(observationRow).parse(rows);
+    return rows.map((row) => normalizeObservationRow(row));
   }
 
   async observationsBetween(ownerId: string, brandId: string, start: string, end: string) {
     const rows = await queryWithParameters(
       this.db,
-      `SELECT id, slot_id AS "slotId", captured_at AS "capturedAt", evidence_state AS "evidenceState",
-        citation_set_state AS "citationSetState", requested_network_mode AS "requestedNetworkMode",
-        network_trigger AS "networkTrigger"
-       FROM answer_observation
-       WHERE owner_id = ? AND brand_id = ? AND captured_at >= ? AND captured_at < ?
-       ORDER BY captured_at ASC, id ASC
+      `SELECT ${observationSelectColumns}
+       ${observationSelectJoins}
+       WHERE o.owner_id = ? AND o.brand_id = ? AND o.captured_at >= ? AND o.captured_at < ?
+       ORDER BY o.captured_at ASC, o.id ASC
        LIMIT 200`,
       [ownerId, brandId, start, end],
     );
-    return z.array(observationRow).parse(rows);
+    return rows.map((row) => normalizeObservationRow(row));
   }
 
   async analysesFor(brandId: string, observationIds: readonly string[]) {

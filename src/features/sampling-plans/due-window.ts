@@ -1,3 +1,16 @@
+import type { SearchPolicy } from "../../lib/ai/native-search.ts";
+import type { OfficialNetworkTrigger } from "../../lib/ai/official-sampling.ts";
+import {
+  addReasonCount,
+  emptySearchDistribution,
+  evaluateSearchEligibility,
+  normalizeNetworkTrigger,
+  parseNativeSearchProfile,
+  recordSearchTrigger,
+  type SearchDistribution,
+  type SearchIneligibleReason,
+  type SearchReceiptAnomaly,
+} from "../evidence/search-eligibility.ts";
 import type { AlertKind, WindowSample } from "../quality-alerts/rules.ts";
 import { assessMonitoringAlert, defaultTrendThresholdPp } from "../quality-alerts/rules.ts";
 import type { SamplingSlotStatus } from "./rules.ts";
@@ -239,6 +252,8 @@ export function decideDueWindow(input: {
   return { pauses, official, manuals, replays, pending, invalid: null };
 }
 
+export type DueWindowIneligibleReason = SearchIneligibleReason | "new_session_required";
+
 export type ObservationFact = {
   windowId: string;
   evidenceState: string;
@@ -246,18 +261,87 @@ export type ObservationFact = {
   requestedNetworkMode: string;
   networkTrigger: string;
   recommended: "true" | "false" | "unknown" | null;
+  searchRequired?: boolean;
+  searchPolicy?: SearchPolicy | null;
+  protocolSearchPolicy?: SearchPolicy | null;
+  hasProtocol?: boolean;
+  newSession?: string;
+  newSessionRequired?: boolean;
+  nativeSearch?: string | null;
+  channelModelVersion?: string | null;
+  officialReceipt?: string | null;
+  receiptAnomaly?: SearchReceiptAnomaly | null;
+  officialApi?: boolean;
+  channelKey?: string | null;
+  searchToolIdentity?: string | null;
 };
 
-export function observationEligible(row: Pick<ObservationFact, "evidenceState" | "citationSetState" | "requestedNetworkMode" | "networkTrigger">) {
-  if (row.evidenceState !== "complete") return false;
-  if (row.citationSetState !== "complete") return false;
-  if (row.requestedNetworkMode === "on" && row.networkTrigger !== "triggered") return false;
-  return true;
+export function observationEligibility(
+  row: Pick<
+    ObservationFact,
+    | "evidenceState"
+    | "citationSetState"
+    | "requestedNetworkMode"
+    | "networkTrigger"
+    | "searchRequired"
+    | "searchPolicy"
+    | "protocolSearchPolicy"
+    | "hasProtocol"
+    | "newSession"
+    | "newSessionRequired"
+    | "nativeSearch"
+    | "channelModelVersion"
+    | "officialReceipt"
+    | "receiptAnomaly"
+    | "officialApi"
+  >,
+): {
+  valid: boolean;
+  eligible: boolean;
+  effectiveTrigger: OfficialNetworkTrigger;
+  ineligibleReasons: DueWindowIneligibleReason[];
+} {
+  if (row.evidenceState !== "complete" && row.evidenceState !== "contested") {
+    return {
+      valid: false,
+      eligible: false,
+      effectiveTrigger: normalizeNetworkTrigger(row.networkTrigger),
+      ineligibleReasons: [],
+    };
+  }
+  const search = evaluateSearchEligibility({
+    requestedNetworkMode: row.requestedNetworkMode,
+    networkTrigger: row.networkTrigger,
+    searchRequired: Boolean(row.searchRequired),
+    searchPolicy: row.searchPolicy,
+    protocolSearchPolicy: row.protocolSearchPolicy,
+    hasProtocol: row.hasProtocol,
+    nativeSearch: row.nativeSearch,
+    channelModelVersion: row.channelModelVersion,
+    officialReceipt: row.officialReceipt,
+    receiptAnomaly: row.receiptAnomaly,
+    officialApi: row.officialApi,
+  });
+  const sessionOk = !row.newSessionRequired || row.newSession === "true";
+  const ineligibleReasons: DueWindowIneligibleReason[] = [];
+  if (search.reason) ineligibleReasons.push(search.reason);
+  if (!sessionOk) ineligibleReasons.push("new_session_required");
+  return {
+    valid: true,
+    eligible: search.eligible && sessionOk,
+    effectiveTrigger: search.effectiveTrigger,
+    ineligibleReasons,
+  };
+}
+
+export function observationEligible(row: Parameters<typeof observationEligibility>[0]) {
+  return observationEligibility(row).eligible;
 }
 
 export type WindowReadingDraft = {
   windowId: string;
   plannedCount: number;
+  validCount: number;
   eligibleCount: number;
   recommendedCount: number;
   judgedCount: number;
@@ -265,10 +349,28 @@ export type WindowReadingDraft = {
   comparableWindows: number;
   waitingForTrend: boolean;
   closed: boolean;
+  searchDistribution: SearchDistribution;
+  ineligibleReasons: Partial<Record<DueWindowIneligibleReason, number>>;
 };
 
+function modeIdentityOf(row: ObservationFact) {
+  const tool = row.searchToolIdentity !== undefined
+    ? row.searchToolIdentity
+    : (() => {
+      const profile = parseNativeSearchProfile(row.nativeSearch);
+      return profile ? `${profile.tool}@${profile.version}` : null;
+    })();
+  return JSON.stringify([
+    row.requestedNetworkMode,
+    row.protocolSearchPolicy ?? row.searchPolicy ?? null,
+    Boolean(row.searchRequired),
+    row.channelKey ?? null,
+    tool,
+  ]);
+}
+
 function modesOf(rows: readonly ObservationFact[]) {
-  return [...new Set(rows.map((row) => row.requestedNetworkMode))].sort().join(",");
+  return [...new Set(rows.map(modeIdentityOf))].sort().join("|");
 }
 
 /** Closed windows can alert. An open window keeps a reading and does not claim a trend. */
@@ -285,7 +387,21 @@ export function buildWindowReadings(input: {
   const readings: WindowReadingDraft[] = [];
   const samples: WindowSample[] = [];
   for (const [index, window] of ordered.entries()) {
-    const eligible = window.observations.filter(observationEligible);
+    const searchDistribution = emptySearchDistribution();
+    const ineligibleReasons: Partial<Record<DueWindowIneligibleReason, number>> = {};
+    const eligible: ObservationFact[] = [];
+    let validCount = 0;
+    for (const row of window.observations) {
+      const result = observationEligibility(row);
+      if (!result.valid) continue;
+      validCount += 1;
+      recordSearchTrigger(searchDistribution, result.effectiveTrigger);
+      if (result.eligible) {
+        eligible.push(row);
+      } else {
+        for (const reason of result.ineligibleReasons) addReasonCount(ineligibleReasons, reason);
+      }
+    }
     const judged = eligible.filter((row) => row.recommended === "true" || row.recommended === "false");
     const recommended = judged.filter((row) => row.recommended === "true").length;
     const closed = window.statuses.length > 0 && window.statuses.every((status) => status === "completed" || status === "failed" || status === "paused");
@@ -298,6 +414,7 @@ export function buildWindowReadings(input: {
     readings.push({
       windowId: window.windowId,
       plannedCount: window.plannedCount,
+      validCount,
       eligibleCount: eligible.length,
       recommendedCount: recommended,
       judgedCount: judged.length,
@@ -305,6 +422,8 @@ export function buildWindowReadings(input: {
       comparableWindows: 0,
       waitingForTrend: true,
       closed,
+      searchDistribution,
+      ineligibleReasons,
     });
     if (closed) {
       samples.push({

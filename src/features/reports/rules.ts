@@ -1,8 +1,16 @@
+import {
+  describeSearchConditionDiff,
+  type ConditionChangeReason,
+  type SearchConditionScope,
+} from "../evidence/search-eligibility.ts";
 import type { WindowSample } from "./contracts.ts";
 import type { ReportConclusion, ReportGrade } from "./types.ts";
 
 export type MatchKey = string;
-type ComparisonSample = WindowSample & { scopeKey?: string };
+type ComparisonSample = WindowSample & {
+  scopeKey?: string;
+  conditionScope?: SearchConditionScope;
+};
 
 export type QueryStat = {
   queryId: string;
@@ -17,6 +25,7 @@ export type ExcludedQuery = {
   queryVersion: string;
   side: "before" | "after" | "both";
   reason: "modified" | "missing_side" | "not_judgable" | "brand_question" | "scope_mismatch";
+  conditionChanges?: ConditionChangeReason[];
 };
 
 export type ComparisonResult = {
@@ -44,6 +53,7 @@ type SideAgg = {
   brandQuestion: boolean;
   judgable: boolean;
   scopeKey?: string;
+  conditionScope?: SearchConditionScope;
 };
 
 function matchKey(sample: ComparisonSample): MatchKey {
@@ -75,6 +85,7 @@ function aggregateSide(samples: ComparisonSample[]): Map<MatchKey, SideAgg> {
       brandQuestion: Boolean(sample.brandQuestion),
       judgable: false,
       scopeKey: sample.scopeKey,
+      conditionScope: sample.conditionScope,
     };
     if (sample.sourceMissing) current.sourceMissing = true;
     if (sample.brandQuestion) current.brandQuestion = true;
@@ -103,6 +114,19 @@ function conclude(before: number | null, after: number | null): ReportConclusion
   const delta = after - before;
   if (Math.abs(delta) <= 1e-9) return "unchanged";
   return delta > 0 ? "improved" : "declined";
+}
+
+function collectConditionDiffs(
+  beforeScopes: readonly SearchConditionScope[],
+  afterScopes: readonly SearchConditionScope[],
+): ConditionChangeReason[] {
+  const diffs = new Set<ConditionChangeReason>();
+  for (const left of beforeScopes) {
+    for (const right of afterScopes) {
+      for (const reason of describeSearchConditionDiff(left, right)) diffs.add(reason);
+    }
+  }
+  return [...diffs];
 }
 
 function versionsByQueryId(map: Map<MatchKey, SideAgg>): Map<string, Set<string>> {
@@ -143,11 +167,27 @@ export function compareWindows(beforeSamples: ComparisonSample[], afterSamples: 
 
   const allKeys = new Set([...beforeMap.keys(), ...afterMap.keys()]);
   const sharedScopes = new Set<string>();
+  const sharedConditionScopes: SearchConditionScope[] = [];
   for (const [key, before] of beforeMap) {
     const after = afterMap.get(key);
     if (before.scopeKey && before.judgable && after?.judgable && !modifiedQueryIds.has(before.queryId)) {
       sharedScopes.add(before.scopeKey);
+      if (before.conditionScope) sharedConditionScopes.push(before.conditionScope);
     }
+  }
+  const beforeScopesByQuery = new Map<string, SearchConditionScope[]>();
+  const afterScopesByQuery = new Map<string, SearchConditionScope[]>();
+  for (const item of beforeMap.values()) {
+    if (!item.conditionScope) continue;
+    const list = beforeScopesByQuery.get(item.queryId) ?? [];
+    list.push(item.conditionScope);
+    beforeScopesByQuery.set(item.queryId, list);
+  }
+  for (const item of afterMap.values()) {
+    if (!item.conditionScope) continue;
+    const list = afterScopesByQuery.get(item.queryId) ?? [];
+    list.push(item.conditionScope);
+    afterScopesByQuery.set(item.queryId, list);
   }
   for (const key of [...allKeys].sort()) {
     const before = beforeMap.get(key);
@@ -158,11 +198,16 @@ export function compareWindows(beforeSamples: ComparisonSample[], afterSamples: 
     if (modifiedQueryIds.has(queryId)) continue;
 
     if (!before || !after) {
+      const isScopeMismatch = beforeVersions.has(queryId) && afterVersions.has(queryId);
+      const conditionChanges = isScopeMismatch
+        ? collectConditionDiffs(beforeScopesByQuery.get(queryId) ?? [], afterScopesByQuery.get(queryId) ?? [])
+        : [];
       excluded.push({
         queryId,
         queryVersion,
         side: before ? "before" : "after",
-        reason: beforeVersions.has(queryId) && afterVersions.has(queryId) ? "scope_mismatch" : "missing_side",
+        reason: isScopeMismatch ? "scope_mismatch" : "missing_side",
+        ...(conditionChanges.length > 0 ? { conditionChanges } : {}),
       });
       continue;
     }
@@ -188,7 +233,14 @@ export function compareWindows(beforeSamples: ComparisonSample[], afterSamples: 
     }
 
     if (sharedScopes.size > 1) {
-      excluded.push({ queryId, queryVersion, side: "both", reason: "scope_mismatch" });
+      const conditionChanges = collectConditionDiffs(sharedConditionScopes, sharedConditionScopes);
+      excluded.push({
+        queryId,
+        queryVersion,
+        side: "both",
+        reason: "scope_mismatch",
+        ...(conditionChanges.length > 0 ? { conditionChanges } : {}),
+      });
       continue;
     }
 

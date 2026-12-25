@@ -1,6 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
+import { searchPolicySchema } from "../../lib/ai/native-search.ts";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { triStateSchema } from "../evidence/contracts.ts";
@@ -64,11 +65,22 @@ const savedSlotRow = z.object({
   naturalQuestion: z.union([z.literal(0), z.literal(1)]),
   slotStatus: z.string().min(1),
   slotCreatedAt: z.string().min(1),
+  channelId: z.string().nullable().optional(),
+  channelVersion: z.coerce.number().int().positive().nullable().optional(),
   promptContent: z.string().nullable(),
+  protocolId: z.string().nullable().optional(),
+  protocolVersion: z.coerce.number().int().positive().nullable().optional(),
   protocolTimezone: z.string().nullable(),
   searchRequired: z.union([z.literal(0), z.literal(1)]).nullable(),
   newSessionRequired: z.union([z.literal(0), z.literal(1)]).nullable(),
   protocolRegion: z.string().nullable(),
+  protocolSearchPolicy: searchPolicySchema.nullable().optional().catch(null),
+  runSearchPolicy: searchPolicySchema.nullable().optional().catch(null),
+  channelNativeSearch: z.string().nullable().optional(),
+  channelModelVersion: z.string().nullable().optional(),
+  captureMethod: z.string().nullable().optional(),
+  sourceMode: z.string().nullable().optional(),
+  officialReceipt: z.string().nullable().optional(),
   observationId: z.string().min(1).max(64).nullable(),
   capturedAt: z.string().nullable(),
   evidenceState: z.string().nullable(),
@@ -186,11 +198,23 @@ export function formalSavedSlotsQuery(ownerId: string, brandId: string, frozenSe
       s.natural_question AS "naturalQuestion",
       s.status AS "slotStatus",
       s.created_at AS "slotCreatedAt",
+      s.channel_id AS "channelId",
+      s.channel_version AS "channelVersion",
       p.content AS "promptContent",
+      sp.protocol_id AS "protocolId",
+      sp.version AS "protocolVersion",
       sp.timezone AS "protocolTimezone",
       sp.search_required AS "searchRequired",
       sp.new_session_required AS "newSessionRequired",
       sp.target_region AS "protocolRegion",
+      sp.search_policy AS "protocolSearchPolicy",
+      r.search_policy AS "runSearchPolicy",
+      cv.native_search AS "channelNativeSearch",
+      cv.model_version AS "channelModelVersion",
+      o.capture_method AS "captureMethod",
+      o.source_mode AS "sourceMode",
+      CASE WHEN adopted.raw_text = o.answer_text AND o.capture_method = 'official_api' AND o.source_mode = 'model_api'
+        THEN adopted.receipt END AS "officialReceipt",
       o.id AS "observationId",
       o.captured_at AS "capturedAt",
       o.evidence_state AS "evidenceState",
@@ -247,6 +271,18 @@ export function formalSavedSlotsQuery(ownerId: string, brandId: string, frozenSe
           o2.id DESC
         LIMIT 1
       )
+    LEFT JOIN monitoring_attempt adopted
+      ON adopted.id = s.adopted_attempt_id
+      AND adopted.id = o.attempt_id
+      AND adopted.slot_id = s.id
+      AND adopted.run_id = r.id
+      AND adopted.brand_id = o.brand_id
+      AND adopted.disposition = 'adopted'
+      AND adopted.transport = 'official_api'
+      AND adopted.synthetic = 0
+    LEFT JOIN capability_version cv
+      ON cv.channel_id = s.channel_id
+      AND cv.version = s.channel_version
     LEFT JOIN brand_version bv
       ON bv.brand_id = b.id
       AND bv.version = COALESCE(o.entity_version, b.entity_version)

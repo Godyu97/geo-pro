@@ -10,10 +10,18 @@ import { analysisRuleVersion } from "./rules.ts";
 import { frozenQuestionSchema } from "./answer-list.ts";
 import { officialChannelScopeSchema, overviewScopeSchema, type OverviewScope } from "./overview-contracts.ts";
 
-export const overviewRuleVersion = "s-m0-07-v8";
+export const overviewRuleVersion = "s-m0-07-v9";
 export const overviewCacheTtlSeconds = 60;
 const chunkChars = 3500;
 const indexLimit = 30;
+
+const searchDistributionSchema = z.object({
+  triggered: z.number().int().nonnegative(),
+  notTriggered: z.number().int().nonnegative(),
+  unknown: z.number().int().nonnegative(),
+});
+
+const ineligibleReasonsSchema = z.record(z.string(), z.number().int().nonnegative());
 
 const rateSchema = z.object({
   status: z.enum(["ready", "na"]),
@@ -116,6 +124,14 @@ export const overviewPayloadSchema = z.object({
     networkUnknown: z.number(),
     validRate: z.number().nullable(),
     eligibleRate: z.number().nullable(),
+    searchDistribution: searchDistributionSchema,
+    ineligibleReasons: ineligibleReasonsSchema,
+  }),
+  searchEligibility: z.object({
+    valid: z.number().int().nonnegative(),
+    eligible: z.number().int().nonnegative(),
+    searchDistribution: searchDistributionSchema,
+    ineligibleReasons: ineligibleReasonsSchema,
   }),
   collection: z.object({
     lastCapturedAt: z.string().nullable(),

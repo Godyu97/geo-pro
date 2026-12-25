@@ -750,6 +750,7 @@ const savedOverview = z.object({
 const excludedQuerySchema = z.object({
   queryId: z.string(),
   reason: z.enum(["modified", "missing_side", "not_judgable", "brand_question", "scope_mismatch"]),
+  conditionChanges: z.array(z.string()).optional(),
 });
 
 export type SnapshotExclusion = z.infer<typeof excludedQuerySchema>;

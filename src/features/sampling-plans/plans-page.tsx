@@ -176,9 +176,10 @@ export default async function SamplingPlansPage({
           </p>
           {reading ? (
             <>
-              <dl className="grid gap-3 rounded-xl bg-muted/50 p-3 sm:grid-cols-4">
+              <dl className="grid gap-3 rounded-xl bg-muted/50 p-3 sm:grid-cols-5">
                 {([
                   [t("windowPlannedLabel"), reading.plannedCount],
+                  [t("windowValidLabel"), reading.validCount ?? 0],
                   [t("windowEligibleLabel"), reading.eligibleCount],
                   [t("windowJudgedLabel"), reading.judgedCount],
                   [t("windowRecommendedLabel"), reading.recommendedCount],
@@ -189,6 +190,26 @@ export default async function SamplingPlansPage({
                   </div>
                 ))}
               </dl>
+              {reading.searchDistribution && (reading.searchDistribution.triggered + reading.searchDistribution.notTriggered + reading.searchDistribution.unknown) > 0 ? (
+                <p className="text-xs text-muted-foreground tabular-nums wrap-anywhere">
+                  {t("windowSearchDistribution", {
+                    triggered: formatNumber(locale, reading.searchDistribution.triggered),
+                    notTriggered: formatNumber(locale, reading.searchDistribution.notTriggered),
+                    unknown: formatNumber(locale, reading.searchDistribution.unknown),
+                  })}
+                </p>
+              ) : null}
+              {reading.ineligibleReasons && Object.values(reading.ineligibleReasons).some((count) => (count ?? 0) > 0) ? (
+                <p className="text-xs text-muted-foreground wrap-anywhere">
+                  {t("windowIneligibleReasons", {
+                    items: Object.entries(reading.ineligibleReasons)
+                      .filter(([, count]) => (count ?? 0) > 0)
+                      .sort(([a], [b]) => a.localeCompare(b))
+                      .map(([reason, count]) => `${t(`ineligibleReason_${reason}` as Parameters<typeof t>[0])} ${formatNumber(locale, count ?? 0)}`)
+                      .join(" · "),
+                  })}
+                </p>
+              ) : null}
               {reading.coverageSufficient ? null : <p className="text-sm wrap-anywhere">{t("readingCoverage")}</p>}
               <p className="text-sm text-muted-foreground wrap-anywhere">
                 {reading.waitingForTrend

@@ -148,7 +148,7 @@ export class MonitoringDao {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'queued', 0, ?)`,
     [row.id, row.brandId, row.ownerId, row.operationId, row.fingerprint, row.track, row.promptSetId,
       row.promptSetVersion, row.repeatCount, row.questionCount, row.naturalCount, row.channelCount, row.slotCount,
-      row.region, row.language, row.requestedNetworkMode, row.searchPolicy, row.currency, row.upperMinor, row.estimateHighMinor, row.createdAt]);
+      row.region, row.language, row.requestedNetworkMode, row.searchPolicy ?? null, row.currency, row.upperMinor, row.estimateHighMinor, row.createdAt]);
   }
 
   async insertSlots(rows: MonitoringSlotRow[]) {

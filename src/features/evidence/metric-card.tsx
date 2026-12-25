@@ -71,12 +71,16 @@ export function CoverageCard({
   eligibleText,
   counts,
   network,
+  distribution,
+  reasons,
 }: {
   title: string;
   validText: string | null;
   eligibleText: string | null;
   counts: string | null;
   network: string | null;
+  distribution?: string | null;
+  reasons?: string | null;
 }) {
   return (
     <section aria-label={title} className="min-w-0 rounded-2xl border bg-card p-5 shadow-none">
@@ -85,6 +89,8 @@ export function CoverageCard({
       {eligibleText ? <p className="mt-2 break-words text-sm leading-6 tabular-nums">{eligibleText}</p> : null}
       {counts ? <p className="mt-2 break-words text-xs leading-6 text-muted-foreground">{counts}</p> : null}
       {network ? <p className="mt-1 break-words text-xs leading-6 text-muted-foreground">{network}</p> : null}
+      {distribution ? <p className="mt-1 break-words text-xs leading-6 text-muted-foreground tabular-nums">{distribution}</p> : null}
+      {reasons ? <p className="mt-1 break-words text-xs leading-6 text-muted-foreground">{reasons}</p> : null}
     </section>
   );
 }

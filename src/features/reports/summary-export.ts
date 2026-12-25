@@ -72,6 +72,7 @@ const excludedQuerySchema = z.object({
   queryId: z.string(),
   side: z.enum(["before", "after", "both"]).optional(),
   reason: z.string(),
+  conditionChanges: z.array(z.string()).optional(),
 });
 
 const excludedSampleSchema = z.object({
@@ -108,11 +109,27 @@ const windowBoundsSchema = z.object({
   endExclusive: z.string().min(1),
 });
 
+const windowSearchEligibilitySchema = z.object({
+  planned: z.number().int().nonnegative(),
+  valid: z.number().int().nonnegative(),
+  eligible: z.number().int().nonnegative(),
+  searchDistribution: z.object({
+    triggered: z.number().int().nonnegative(),
+    notTriggered: z.number().int().nonnegative(),
+    unknown: z.number().int().nonnegative(),
+  }),
+  ineligibleReasons: z.record(z.string(), z.number().int().nonnegative()).default({}),
+});
+
 const snapshotDocSchema = z.object({
   schema_version: z.string().optional(),
   report_id: z.string().optional(),
   created_at: z.string().optional(),
   predecessor_id: z.string().nullable().optional(),
+  search_eligibility: z.object({
+    before: windowSearchEligibilitySchema,
+    after: windowSearchEligibilitySchema,
+  }).optional(),
   brand: z.object({
     id: z.string().optional(),
     name: z.string().optional(),
@@ -167,7 +184,7 @@ export type SummaryMetricComparison = {
     before: { numerator: number; denominator: number; rate: number | null };
     after: { numerator: number; denominator: number; rate: number | null };
   }>;
-  excludedQueries: Array<{ queryId: string; side?: "before" | "after" | "both"; reason: string }>;
+  excludedQueries: Array<{ queryId: string; side?: "before" | "after" | "both"; reason: string; conditionChanges?: string[] }>;
   excludedSamples: {
     before: Array<{ observationId: string; queryId: string | null; reason: string }>;
     after: Array<{ observationId: string; queryId: string | null; reason: string }>;
@@ -194,6 +211,10 @@ export type ComparisonSummaryData = {
     before: { start: string; endExclusive: string };
     after: { start: string; endExclusive: string };
   } | null;
+  searchEligibility?: {
+    before: z.infer<typeof windowSearchEligibilitySchema>;
+    after: z.infer<typeof windowSearchEligibilitySchema>;
+  };
   publication: { id: string; effectiveAt: string; verification: string } | null;
   execution: ExecutionReading;
   visits: VisitReading;
@@ -314,6 +335,7 @@ export function extractComparisonSummaryData(input: SnapshotSummaryInput): Compa
     metricsVersion: doc?.metrics_version?.trim() || "metrics-v3",
     aggregation: doc?.aggregation?.trim() || "question_equal_weight",
     windows: doc?.windows ?? null,
+    ...(doc?.search_eligibility ? { searchEligibility: doc.search_eligibility } : {}),
     publication: doc?.publication ?? null,
     execution,
     visits,
@@ -423,7 +445,10 @@ function comparisonExclusions(
   const items: string[] = [];
   for (const item of block.excludedQueries) {
     const side = item.side ? t(sideLabel[item.side]) : t("comparisonBoth");
-    items.push(`${item.queryId} · ${side} · ${formatReason(item.reason, catalog, t)}`);
+    const changes = item.conditionChanges?.length
+      ? ` (${item.conditionChanges.map((code) => formatReason(code, catalog, t)).join(" / ")})`
+      : "";
+    items.push(`${item.queryId} · ${side} · ${formatReason(item.reason, catalog, t)}${changes}`);
   }
   for (const side of ["before", "after"] as const) {
     for (const item of block.excludedSamples[side]) {

@@ -60,7 +60,7 @@ async function seed(db) {
 
 async function addAnswer(db, fixture, {
   minute, question = 0, citationSetState = "complete", version = 1, track = "model_api", protocol = 1,
-  networkTrigger = "unknown", newSession = "unknown", synthetic = false, marker = false, retry = false,
+  requestedNetworkMode = "unknown", networkTrigger = "unknown", newSession = "unknown", synthetic = false, marker = false, retry = false,
   draft = false, observedRegion = "unknown",
 }) {
   const { ownerId, brandId, promptSetId, protocolId, questions } = fixture;
@@ -75,8 +75,8 @@ async function addAnswer(db, fixture, {
     id, brand_id, owner_id, operation_id, fingerprint, track, prompt_set_id, prompt_set_version,
     repeat_count, question_count, natural_count, channel_count, slot_count, region, language,
     requested_network_mode, currency, upper_minor, estimate_high_minor, customer_payable_minor, status, sampling_complete, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, 1, 1, 'CN', 'zh-CN', 'unknown', ?, ?, ?, 0, 'succeeded', 1, ?)`,
-  [runId, brandId, ownerId, randomUUID(), fp, track, promptSetId, official ? "CNY" : null, official ? 0 : null, official ? 0 : null, time]);
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, 1, 1, 'CN', 'zh-CN', ?, ?, ?, ?, 0, 'succeeded', 1, ?)`,
+  [runId, brandId, ownerId, randomUUID(), fp, track, promptSetId, requestedNetworkMode, official ? "CNY" : null, official ? 0 : null, official ? 0 : null, time]);
   if (protocol) await queryWithParameters(db, `INSERT INTO run_protocol_pin
     (run_id, brand_id, owner_id, protocol_id, version, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
   [runId, brandId, ownerId, protocolId, protocol, time]);
@@ -95,9 +95,9 @@ async function addAnswer(db, fixture, {
     id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
     fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state, evidence_state,
     created_at, target_region, observed_region, network_trigger, new_session
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CN', 'zh-CN', 'unknown', 1, ?, ?, ?, 'CN', ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CN', 'zh-CN', ?, 1, ?, ?, ?, 'CN', ?, ?, ?)`,
   [id, brandId, ownerId, slotId, draft ? retryId : attemptId, track, official ? "official_api" : "manual",
-    questions[question].text, answerText, fp, time, citationSetState, draft ? "draft_evidence" : "complete",
+    questions[question].text, answerText, fp, time, requestedNetworkMode, citationSetState, draft ? "draft_evidence" : "complete",
     time, observedRegion, networkTrigger, newSession]);
   return id;
 }
@@ -174,7 +174,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     await link(reference, { ownership: "owned_account", support: "supports" });
     const consumer = await adds({ minute: 7, track: "consumer_ui" });
     await link(consumer, { origin: "consumer_visible", support: "supports" });
-    const owner = await adds({ minute: 8, protocol: 2, networkTrigger: "triggered", newSession: "true" });
+    const owner = await adds({ minute: 8, protocol: 2, requestedNetworkMode: "on", networkTrigger: "triggered", newSession: "true" });
     await link(owner, { ownership: "owned_domain" });
     await adds({ minute: 9, protocol: 0 });
     const unjudged = await adds({ minute: 11 });

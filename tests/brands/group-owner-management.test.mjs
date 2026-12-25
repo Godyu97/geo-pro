@@ -49,6 +49,11 @@ function emptyOverviewPayload(brandId, brandName) {
     coverage: {
       status: "na", reason: "no-frozen-plan-slots", planned: 0, valid: 0, eligible: 0,
       failed: 0, paused: 0, pending: 0, networkUnknown: 0, validRate: null, eligibleRate: null,
+      searchDistribution: { triggered: 0, notTriggered: 0, unknown: 0 }, ineligibleReasons: {},
+    },
+    searchEligibility: {
+      valid: 0, eligible: 0,
+      searchDistribution: { triggered: 0, notTriggered: 0, unknown: 0 }, ineligibleReasons: {},
     },
     collection: { lastCapturedAt: null, capabilityExpired: false },
     sampleIds: [],

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
+import { searchPolicySchema } from "../../lib/ai/native-search.ts";
 import { queryWithParameters, type QueryConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
@@ -30,6 +31,12 @@ const answerRow = z.object({
   productMode: triStateSchema,
   searchRequired: z.coerce.number().transform((value) => value === 1),
   newSessionRequired: z.coerce.number().transform((value) => value === 1),
+  searchPolicy: searchPolicySchema.nullable().optional().catch(null),
+  protocolSearchPolicy: searchPolicySchema.nullable().optional().catch(null),
+  hasProtocol: z.coerce.number().transform((value) => value === 1).optional(),
+  nativeSearch: z.string().nullable().optional(),
+  channelModelVersion: z.string().nullable().optional(),
+  officialReceipt: z.string().nullable().optional(),
   evidenceState: z.enum(["complete", "contested"]),
   citationSetState: z.enum(citationSetStates),
   analysisRuleVersion: z.string().nullable(),
@@ -55,6 +62,10 @@ export function supportPopulationQuery(scope: ScopedObservationInput) {
       r.prompt_set_id AS "promptSetId", r.prompt_set_version AS "promptSetVersion",
       p.protocol_id AS "protocolId", p.version AS "protocolVersion", p.timezone,
       p.search_required AS "searchRequired", p.new_session_required AS "newSessionRequired",
+      r.search_policy AS "searchPolicy", p.search_policy AS "protocolSearchPolicy",
+      CASE WHEN pin.run_id IS NOT NULL AND p.protocol_id IS NOT NULL THEN 1 ELSE 0 END AS "hasProtocol",
+      cv.native_search AS "nativeSearch", cv.model_version AS "channelModelVersion",
+      CASE WHEN adopted.raw_text = o.answer_text AND o.capture_method = 'official_api' THEN adopted.receipt END AS "officialReceipt",
       (SELECT a.rule_version FROM answer_analysis_version a
         WHERE a.observation_id = o.id AND a.brand_id = o.brand_id
         ORDER BY a.version DESC LIMIT 1) AS "analysisRuleVersion"
@@ -62,6 +73,7 @@ export function supportPopulationQuery(scope: ScopedObservationInput) {
     JOIN monitoring_attempt adopted ON adopted.id = s.adopted_attempt_id AND adopted.id = o.attempt_id
       AND adopted.slot_id = s.id AND adopted.run_id = r.id AND adopted.brand_id = o.brand_id
       AND adopted.disposition = 'adopted' AND adopted.synthetic = 0
+    LEFT JOIN capability_version cv ON cv.channel_id = s.channel_id AND cv.version = s.channel_version
     LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id
     LEFT JOIN sampling_protocol p ON p.protocol_id = pin.protocol_id AND p.version = pin.version
       AND pin.brand_id = o.brand_id AND pin.owner_id = o.owner_id

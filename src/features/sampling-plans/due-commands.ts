@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { officialChannelKey } from "../evidence/overview-contracts.ts";
+import { parseNativeSearchProfile, type SearchDistribution } from "../evidence/search-eligibility.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import { recordQualityAlert } from "../quality-alerts/commands.ts";
 import { QualityAlertDao, type QualityAlertRecord } from "../quality-alerts/dao.ts";
@@ -56,6 +58,7 @@ export type DueWindowReadingView = {
   windowId: string;
   timezone: string;
   plannedCount: number;
+  validCount?: number;
   eligibleCount: number;
   recommendedCount: number;
   judgedCount: number;
@@ -63,6 +66,8 @@ export type DueWindowReadingView = {
   comparableWindows: number;
   waitingForTrend: boolean;
   alertId: string | null;
+  searchDistribution?: SearchDistribution;
+  ineligibleReasons?: Partial<Record<string, number>>;
 };
 
 export type DueDriveResult = {
@@ -292,14 +297,7 @@ async function loadFacts(
   const monitorSlots = await due.runSlots(brandId, runIds);
   const windowByRun = new Map(accepted.map((row) => [row.monitoringRunId, row.windowId]));
   const windowByMonitorSlot = new Map(monitorSlots.map((slot) => [slot.id, windowByRun.get(slot.runId) ?? ""]));
-  const sourced: Array<{
-    id: string;
-    windowId: string;
-    evidenceState: string;
-    citationSetState: string;
-    requestedNetworkMode: string;
-    networkTrigger: string;
-  }> = [];
+  const sourced: Array<Awaited<ReturnType<SamplingDueDao["observationsForSlots"]>>[number] & { windowId: string }> = [];
   if (monitorSlots.length > 0) {
     const linked = await due.observationsForSlots(ownerId, brandId, monitorSlots.map((slot) => slot.id));
     for (const row of linked) {
@@ -319,6 +317,7 @@ async function loadFacts(
   const analyses = latestAnalysis(await due.analysesFor(brandId, [...new Set(sourced.map((row) => row.id))]));
   const facts = new Map<string, ObservationFact[]>();
   for (const row of sourced) {
+    const profile = parseNativeSearchProfile(row.channelNativeSearch);
     const list = facts.get(row.windowId) ?? [];
     list.push({
       windowId: row.windowId,
@@ -327,6 +326,18 @@ async function loadFacts(
       requestedNetworkMode: row.requestedNetworkMode,
       networkTrigger: row.networkTrigger,
       recommended: analyses.get(row.id)?.recommended ?? null,
+      searchRequired: Boolean(row.searchRequired),
+      searchPolicy: row.runSearchPolicy ?? null,
+      protocolSearchPolicy: row.protocolSearchPolicy ?? null,
+      hasProtocol: Boolean(row.hasProtocol),
+      newSession: row.newSession ?? "unknown",
+      newSessionRequired: Boolean(row.newSessionRequired),
+      nativeSearch: row.channelNativeSearch ?? null,
+      channelModelVersion: row.channelModelVersion ?? null,
+      officialReceipt: row.officialReceipt ?? null,
+      officialApi: row.captureMethod === "official_api" && row.sourceMode === "model_api",
+      channelKey: row.channelId && row.channelVersion ? officialChannelKey(row.channelId, row.channelVersion) : null,
+      searchToolIdentity: profile ? `${profile.tool}@${profile.version}` : null,
     });
     facts.set(row.windowId, list);
   }
@@ -607,6 +618,31 @@ export async function readSamplingWindowDetail(
       observationCount: linkedSlots.filter((slot) => observedSlots.has(slot.id)).length,
     };
   });
+  const windowRawSlots = allSlots.filter((slot) => slot.brandId === brandId && localWindowId(slot.at, timezone) === parsedWindow.data);
+  const evidence = await loadFacts(due, ownerId, brandId, timezone, windowRawSlots, dueRuns);
+  const windowObs = evidence.facts.get(parsedWindow.data) ?? [];
+  const backed = new Set(evidence.accepted.filter((row) => row.windowId === parsedWindow.data).map((row) => row.slotId));
+  const monitorCount = evidence.monitorSlots.filter((slot) => {
+    const runWindow = evidence.accepted.find((row) => row.monitoringRunId === slot.runId)?.windowId;
+    return runWindow === parsedWindow.data;
+  }).length;
+  const uncovered = windowRawSlots.filter((slot) => !backed.has(slot.id)).length;
+  const liveDraft = buildWindowReadings({
+    windows: [{
+      windowId: parsedWindow.data,
+      statuses: windowRawSlots.map((slot) => slot.status),
+      plannedCount: monitorCount > 0 ? monitorCount + uncovered : windowRawSlots.length,
+      observations: windowObs,
+    }],
+  }).readings[0];
+  const readingView = reading ? {
+    ...toReadingView(reading),
+    ...(liveDraft ? {
+      validCount: liveDraft.validCount,
+      searchDistribution: liveDraft.searchDistribution,
+      ineligibleReasons: liveDraft.ineligibleReasons,
+    } : {}),
+  } : null;
   return {
     detail: {
       brandId,
@@ -620,7 +656,7 @@ export async function readSamplingWindowDetail(
       },
       windowId: parsedWindow.data,
       timezone,
-      reading: reading ? toReadingView(reading) : null,
+      reading: readingView,
       alert: linkedAlert ? {
         id: linkedAlert.id,
         kind: linkedAlert.kind,
@@ -824,6 +860,7 @@ async function driveParsed(
     }
   }
   const readings = await due.readingsForPlans(ownerId, [input.planId]);
+  const draftByWindow = new Map(built.readings.map((draft) => [draft.windowId, draft]));
   const prior = saved.priorIds;
   return {
     planId: input.planId,
@@ -831,7 +868,17 @@ async function driveParsed(
     pausedBudgetIds: saved.decision.pauses.filter((pause) => pause.reason === "budget").map((pause) => pause.id),
     pausedChannelIds: saved.decision.pauses.filter((pause) => pause.reason === "channel").map((pause) => pause.id),
     runs: runs.map((row) => toRunView(row, prior.has(row.id) && (row.status === "accepted" || row.status === "sheet"))),
-    readings: readings.map(toReadingView),
+    readings: readings.map((row) => {
+      const draft = draftByWindow.get(row.windowId);
+      return {
+        ...toReadingView(row),
+        ...(draft ? {
+          validCount: draft.validCount,
+          searchDistribution: draft.searchDistribution,
+          ineligibleReasons: draft.ineligibleReasons,
+        } : {}),
+      };
+    }),
     pendingOfficialSlotIds: slots
       .filter((slot) => slot.manual === 0 && slot.status === "scheduled" && slot.at <= input.now)
       .map((slot) => slot.id),

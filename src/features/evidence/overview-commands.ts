@@ -12,15 +12,18 @@ import type { EvidenceError } from "./contracts.ts";
 import { EvidenceDao } from "./dao.ts";
 import {
   aggregateOverviewMetrics,
+  answerProtocolQuality,
   answerQuality,
   capabilityIsExpired,
   latestCompleteCapture,
   ownedPageJudgement,
   summarizeCoverage,
+  summarizeOverviewSearchEligibility,
   summarizeQuestionClusters,
   summarizeRecommendationRepeats,
   type CoverageAnswer,
   type CoveragePlanSlot,
+  type OverviewIneligibleReason,
   type OverviewSample,
   type QuestionType,
   type RecommendationSlot,
@@ -231,8 +234,27 @@ async function readOverviewForOwner(
       searchRequired: (frozenOfficial || Boolean(link)) && row.searchRequired,
       newSessionRequired: (frozenOfficial || Boolean(link)) && row.newSessionRequired,
       frozenOfficial,
+      searchPolicy: row.runSearchPolicy,
+      protocolSearchPolicy: row.protocolSearchPolicy,
+      hasProtocol: row.protocol !== null,
+      ...(frozenOfficial ? {
+        nativeSearch: row.channelNativeSearch,
+        channelModelVersion: row.channelModelVersion,
+        officialReceipt: row.officialReceipt,
+      } : {}),
     };
     coverageAnswers.push(coverageAnswer);
+    const conflictReasons = new Set<OverviewIneligibleReason>([
+      "off_triggered_conflict",
+      "search_evidence_conflict",
+      "unknown_mode_disallowed",
+      "policy_mismatch",
+      "tool_unsupported",
+      "tool_ignored",
+      "tool_execution_failed",
+      "cache_substituted",
+    ]);
+    const nonOfficialQuality = frozenOfficial ? null : answerProtocolQuality(coverageAnswer);
     samples.push({
       observationId: row.observation.id,
       questionKey: questionKeyOf(row.questionId, row.observation.questionText),
@@ -243,7 +265,9 @@ async function readOverviewForOwner(
       requestedNetworkMode: row.observation.requestedNetworkMode,
       capturedAt: row.observation.capturedAt,
       evidenceState: row.observation.evidenceState,
-      protocolQualified: frozenOfficial ? answerQuality(coverageAnswer).qualified : undefined,
+      protocolQualified: frozenOfficial
+        ? answerQuality(coverageAnswer).qualified
+        : (nonOfficialQuality?.ineligibleReasons.some((reason) => conflictReasons.has(reason)) ? false : undefined),
       citationSetState: row.observation.citationSetState,
       mentioned: row.mentioned ?? "unknown",
       recommended: row.recommended ?? "unknown",
@@ -394,6 +418,7 @@ async function readOverviewForOwner(
     nextActions.push({ id: "tasks", kind: "view_tasks", href: tasksHref });
   }
 
+  const searchEligibility = summarizeOverviewSearchEligibility(coverageAnswers);
   const payload = overviewPayloadSchema.parse({
     scope: {
       brandId: scope.brandId,
@@ -416,6 +441,7 @@ async function readOverviewForOwner(
     questionClusters: summarizeQuestionClusters(metrics.metrics, clusters),
     recommendationRepeats: summarizeRecommendationRepeats(recommendationSlots),
     coverage,
+    searchEligibility,
     collection,
     answers,
     suggestions,

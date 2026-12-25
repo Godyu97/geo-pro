@@ -2,8 +2,20 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { searchPolicySchema } from "../../lib/ai/native-search.ts";
+import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
 import { queryWithParameters, type QueryConnection } from "../../lib/db/connection.ts";
 import { triStateSchema } from "../evidence/contracts.ts";
+import {
+  addReasonCount,
+  buildSearchConditionScope,
+  emptySearchDistribution,
+  evaluateSearchEligibility,
+  parseNativeSearchProfile,
+  recordSearchTrigger,
+  type SearchDistribution,
+  type SearchIneligibleReason,
+} from "../evidence/search-eligibility.ts";
 import { draftContent, primaryTypes } from "../prompts/contracts.ts";
 import { reportTrackSchema, type GenerateReportInput } from "./contracts.ts";
 import { compareWindows } from "./rules.ts";
@@ -24,14 +36,20 @@ const observationSchema = z.object({
   runRegion: z.string().nullable(),
   runLanguage: z.string().nullable(),
   runNetwork: z.string().nullable(),
+  runSearchPolicy: searchPolicySchema.nullable().optional().catch(null),
   channelId: z.string().nullable(),
   channelVersion: z.number().int().nullable(),
+  channelNativeSearch: z.string().nullable().optional(),
+  channelModelVersion: z.string().nullable().optional(),
   protocolId: z.string().nullable(),
   protocolVersion: z.number().int().nullable(),
   protocolTimezone: z.string().nullable(),
   protocolRegion: z.string().nullable(),
+  protocolSearchPolicy: searchPolicySchema.nullable().optional().catch(null),
   searchRequired: z.number().nullable(),
   newSessionRequired: z.number().nullable(),
+  captureMethod: z.string().nullable().optional(),
+  officialReceipt: z.string().nullable().optional(),
   capturedAt: z.string(),
   targetRegion: z.string(),
   observedRegion: z.string(),
@@ -60,17 +78,23 @@ type Observation = z.infer<typeof observationSchema>;
 export function snapshotObservationsQuery(ownerId: string, brandId: string, ids: readonly string[]) {
   return {
     sql: `SELECT o.id, o.question_text AS "questionText", o.source_mode AS track,
+      o.capture_method AS "captureMethod",
       o.captured_at AS "capturedAt", o.target_region AS "targetRegion", o.observed_region AS "observedRegion",
       o.requested_network_mode AS "requestedNetworkMode", o.network_trigger AS "networkTrigger",
       o.new_session AS "newSession", o.product_mode AS "productMode", o.language, o.entity_version AS "entityVersion",
       o.citation_set_state AS "citationSetState", o.evidence_state AS "evidenceState",
       s.question_id AS "questionId", s.natural_question AS "naturalQuestion",
       s.channel_id AS "channelId", s.channel_version AS "channelVersion",
+      cv.native_search AS "channelNativeSearch", cv.model_version AS "channelModelVersion",
       r.track AS "runTrack", r.region AS "runRegion", r.language AS "runLanguage",
-      r.requested_network_mode AS "runNetwork", p.id AS "promptSetId", p.content AS "promptContent",
+      r.requested_network_mode AS "runNetwork", r.search_policy AS "runSearchPolicy",
+      p.id AS "promptSetId", p.content AS "promptContent",
       p.entity_version AS "promptEntityVersion",
       pin.protocol_id AS "protocolId", pin.version AS "protocolVersion", sp.target_region AS "protocolRegion",
-      sp.timezone AS "protocolTimezone", sp.search_required AS "searchRequired", sp.new_session_required AS "newSessionRequired",
+      sp.timezone AS "protocolTimezone", sp.search_required AS "searchRequired",
+      sp.search_policy AS "protocolSearchPolicy", sp.new_session_required AS "newSessionRequired",
+      CASE WHEN adopted.raw_text = o.answer_text AND o.capture_method = 'official_api' AND o.source_mode = 'model_api'
+        THEN adopted.receipt END AS "officialReceipt",
       bv.content AS "brandContent",
       a.id AS "analysisId", a.version AS "analysisVersion", a.entity_version AS "analysisEntityVersion",
       a.rule_version AS "analysisRuleVersion", a.status AS "analysisStatus", a.mentioned, a.recommended,
@@ -78,6 +102,10 @@ export function snapshotObservationsQuery(ownerId: string, brandId: string, ids:
     FROM answer_observation o
     LEFT JOIN monitoring_slot s ON s.id = o.slot_id AND s.brand_id = o.brand_id
     LEFT JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = o.brand_id AND r.owner_id = o.owner_id
+    LEFT JOIN monitoring_attempt adopted ON adopted.id = s.adopted_attempt_id AND adopted.id = o.attempt_id
+      AND adopted.slot_id = s.id AND adopted.run_id = r.id AND adopted.brand_id = o.brand_id
+      AND adopted.disposition = 'adopted' AND adopted.transport = 'official_api' AND adopted.synthetic = 0
+    LEFT JOIN capability_version cv ON cv.channel_id = s.channel_id AND cv.version = s.channel_version
     LEFT JOIN prompt_set p ON p.brand_id = o.brand_id AND p.id = r.prompt_set_id AND p.version = r.prompt_set_version
     LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id AND pin.brand_id = o.brand_id AND pin.owner_id = o.owner_id
     LEFT JOIN sampling_protocol sp ON sp.protocol_id = pin.protocol_id AND sp.version = pin.version
@@ -95,8 +123,17 @@ export function snapshotObservationsQuery(ownerId: string, brandId: string, ids:
 type WindowSide = "before" | "after";
 type Scope = { track: Observation["track"]; entityVersion: number; timezone: string };
 type SampleReason = "outside_window" | "missing_scope" | "ineligible_scope" | "non_natural_question"
-  | "missing_analysis" | "analysis_entity_mismatch" | "no_official_website" | "incomplete_citations" | "unknown_label";
+  | "missing_analysis" | "analysis_entity_mismatch" | "no_official_website" | "incomplete_citations" | "unknown_label"
+  | SearchIneligibleReason | "new_session_required";
 type ExcludedSample = { observation_id: string; query_id: string | null; reason: SampleReason };
+
+export type WindowSearchSummary = {
+  planned: number;
+  valid: number;
+  eligible: number;
+  searchDistribution: SearchDistribution;
+  ineligibleReasons: Partial<Record<SearchIneligibleReason | "new_session_required", number>>;
+};
 
 const labelFields = {
   mention_rate: "mentioned",
@@ -105,10 +142,13 @@ const labelFields = {
 } as const;
 
 function scopeOf(row: Observation) {
+  const profile = parseNativeSearchProfile(row.channelNativeSearch);
   return {
     track: row.track,
     channel_id: row.channelId,
     channel_version: row.channelVersion,
+    search_tool: profile?.tool ?? null,
+    search_tool_version: profile?.version ?? null,
     protocol_id: row.protocolId,
     protocol_version: row.protocolVersion,
     analysis_rule_version: row.analysisRuleVersion,
@@ -116,7 +156,33 @@ function scopeOf(row: Observation) {
     target_region: row.targetRegion,
     observed_region: row.observedRegion,
     requested_network_mode: row.requestedNetworkMode,
+    search_policy: row.protocolSearchPolicy ?? row.runSearchPolicy ?? null,
+    search_required: row.searchRequired === 1,
     network_trigger: row.networkTrigger,
+    new_session: row.newSession,
+    product_mode: row.productMode,
+    language: row.language,
+  };
+}
+
+/** Match frozen sampling conditions across windows; exclude the outcome network_trigger. */
+function comparisonScopeOf(row: Observation) {
+  const profile = parseNativeSearchProfile(row.channelNativeSearch);
+  return {
+    track: row.track,
+    channel_id: row.channelId,
+    channel_version: row.channelVersion,
+    search_tool: profile?.tool ?? null,
+    search_tool_version: profile?.version ?? null,
+    protocol_id: row.protocolId,
+    protocol_version: row.protocolVersion,
+    analysis_rule_version: row.analysisRuleVersion,
+    entity_version: row.entityVersion,
+    target_region: row.targetRegion,
+    observed_region: row.observedRegion,
+    requested_network_mode: row.requestedNetworkMode,
+    search_policy: row.protocolSearchPolicy ?? row.runSearchPolicy ?? null,
+    search_required: row.searchRequired === 1,
     new_session: row.newSession,
     product_mode: row.productMode,
     language: row.language,
@@ -135,6 +201,13 @@ function prepareWindow(
   const samples = [];
   const start = windowInstant(window.start, scope.timezone);
   const end = windowInstant(window.endExclusive, scope.timezone);
+  const summary: WindowSearchSummary = {
+    planned: 0,
+    valid: 0,
+    eligible: 0,
+    searchDistribution: emptySearchDistribution(),
+    ineligibleReasons: {},
+  };
   let unavailable = 0;
   for (const id of selected) {
     const row = observations.get(id);
@@ -163,10 +236,37 @@ function prepareWindow(
       || row.protocolRegion !== row.targetRegion || row.runRegion !== row.targetRegion || row.runLanguage !== row.language
       || row.runNetwork !== row.requestedNetworkMode || row.questionText !== question.text
       || question.region !== row.targetRegion || question.language !== row.language
-      || (row.observedRegion !== "unknown" && row.observedRegion !== row.targetRegion)
-      || (row.searchRequired === 1 && row.networkTrigger !== "triggered")
-      || (row.newSessionRequired === 1 && row.newSession !== "true")
-      || (row.evidenceState !== "complete" && row.evidenceState !== "contested")) reason = "ineligible_scope";
+      || (row.observedRegion !== "unknown" && row.observedRegion !== row.targetRegion)) reason = "ineligible_scope";
+    else if (row.evidenceState !== "complete" && row.evidenceState !== "contested") {
+      summary.planned += 1;
+      reason = "ineligible_scope";
+    } else {
+      summary.planned += 1;
+      summary.valid += 1;
+      const search = evaluateSearchEligibility({
+        requestedNetworkMode: row.requestedNetworkMode,
+        networkTrigger: row.networkTrigger,
+        searchRequired: row.searchRequired === 1,
+        searchPolicy: row.runSearchPolicy ?? null,
+        protocolSearchPolicy: row.protocolSearchPolicy ?? null,
+        hasProtocol: row.protocolId !== null,
+        nativeSearch: row.channelNativeSearch ?? null,
+        channelModelVersion: row.channelModelVersion ?? null,
+        officialReceipt: row.officialReceipt ?? null,
+        officialApi: row.captureMethod === "official_api" && row.track === "model_api",
+      });
+      recordSearchTrigger(summary.searchDistribution, search.effectiveTrigger);
+      const sessionOk = row.newSessionRequired !== 1 || row.newSession === "true";
+      if (!search.eligible) {
+        reason = search.reason ?? "search_trigger_unknown";
+        addReasonCount(summary.ineligibleReasons, reason);
+      } else if (!sessionOk) {
+        reason = "new_session_required";
+        addReasonCount(summary.ineligibleReasons, "new_session_required");
+      } else {
+        summary.eligible += 1;
+      }
+    }
 
     if (reason || !question) {
       excluded.push({ observation_id: row.id, query_id: row.questionId, reason: reason ?? "missing_scope" });
@@ -178,7 +278,7 @@ function prepareWindow(
       .parse(JSON.parse(row.brandContent ?? "{}")).website?.trim());
     samples.push({ row, question, questionVersion, hasOfficialWebsite });
   }
-  return { samples, excluded, unavailable, frozenQuestions };
+  return { samples, excluded, unavailable, frozenQuestions, summary };
 }
 
 function metricWindow(window: ReturnType<typeof prepareWindow>, metric: SnapshotMetric) {
@@ -193,6 +293,15 @@ function metricWindow(window: ReturnType<typeof prepareWindow>, metric: Snapshot
     else if (label !== "true" && label !== "false") reason = "unknown_label";
     if (reason) excluded.push({ observation_id: row.id, query_id: question.id, reason });
     if (reason === "missing_analysis" || reason === "analysis_entity_mismatch") return [];
+    const conditionScope = buildSearchConditionScope({
+      channelId: row.channelId,
+      channelVersion: row.channelVersion,
+      nativeSearch: row.channelNativeSearch ?? null,
+      requestedNetworkMode: row.requestedNetworkMode,
+      searchPolicy: row.runSearchPolicy ?? null,
+      protocolSearchPolicy: row.protocolSearchPolicy ?? null,
+      searchRequired: row.searchRequired === 1,
+    });
     return [{
       observationId: row.id,
       queryId: question.id,
@@ -203,7 +312,8 @@ function metricWindow(window: ReturnType<typeof prepareWindow>, metric: Snapshot
       analysisRuleVersion: row.analysisRuleVersion ?? "",
       region: row.targetRegion,
       entityVersion: row.entityVersion,
-      scopeKey: JSON.stringify(scopeOf(row)),
+      scopeKey: JSON.stringify(comparisonScopeOf(row)),
+      conditionScope,
       judgable: !reason,
       numerator: !reason && label === "true" ? 1 : 0,
       denominator: reason ? 0 : 1,
@@ -224,7 +334,10 @@ export async function loadSnapshotComparisons(
   const rows = ids.length ? await queryWithParameters(db, query.sql, query.values) : [];
   const observations = new Map(rows.map((row) => {
     const parsed = observationSchema.parse(row);
-    return [parsed.id, parsed];
+    const effective = parsed.captureMethod === "official_api" && parsed.track === "model_api" && parsed.officialReceipt
+      ? { ...parsed, networkTrigger: parseOfficialReceipt(parsed.officialReceipt)?.networkTrigger ?? parsed.networkTrigger }
+      : parsed;
+    return [effective.id, effective];
   }));
   const before = prepareWindow(windows.before, observations, scope);
   const after = prepareWindow(windows.after, observations, scope);
@@ -247,6 +360,10 @@ export async function loadSnapshotComparisons(
       before: [...new Set(windows.before.samples.map((item) => item.observationId))],
       after: [...new Set(windows.after.samples.map((item) => item.observationId))],
     } : undefined,
+    searchEligibility: {
+      before: before.summary,
+      after: after.summary,
+    },
     comparisons: {
       mention_rate: compare("mention_rate"),
       recommendation_rate: compare("recommendation_rate"),

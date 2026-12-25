@@ -35,6 +35,25 @@ function formatQuestionCell(
   return { value, unknownLabel: cell.unknown > 0 ? unknownLabel : null };
 }
 
+function formatReasonList(
+  t: Awaited<ReturnType<typeof getTranslator<"evidenceOverview">>>,
+  locale: Locale,
+  reasons: Record<string, number>,
+) {
+  const entries = Object.entries(reasons).filter(([, count]) => count > 0);
+  if (entries.length === 0) return null;
+  const labelFor = (reason: string) => {
+    const key = `ineligibleReason_${reason}` as Parameters<typeof t>[0];
+    return t(key);
+  };
+  return t("ineligibleReasonsLine", {
+    items: entries
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([reason, count]) => `${labelFor(reason)} ${formatNumber(locale, count)}`)
+      .join(" · "),
+  });
+}
+
 function metricLabels(
   t: Awaited<ReturnType<typeof getTranslator<"evidenceOverview">>>,
   locale: Locale,
@@ -306,7 +325,12 @@ export default async function EvidenceOverviewPage({
                   eligible: formatNumber(locale, overview.coverage.eligible),
                   planned: formatNumber(locale, overview.coverage.planned),
                 })
-                : null}
+                : (overview.searchEligibility.valid > 0
+                  ? t("scopeValidEligible", {
+                    valid: formatNumber(locale, overview.searchEligibility.valid),
+                    eligible: formatNumber(locale, overview.searchEligibility.eligible),
+                  })
+                  : null)}
               counts={overview.coverage.status === "ready"
                 ? t("coverageCounts", {
                   valid: formatNumber(locale, overview.coverage.valid),
@@ -318,6 +342,26 @@ export default async function EvidenceOverviewPage({
               network={overview.coverage.status === "ready"
                 ? t("coverageNetworkUnknown", { count: formatNumber(locale, overview.coverage.networkUnknown) })
                 : null}
+              distribution={(() => {
+                const dist = overview.coverage.status === "ready"
+                  ? overview.coverage.searchDistribution
+                  : overview.searchEligibility.searchDistribution;
+                const total = dist.triggered + dist.notTriggered + dist.unknown;
+                return total > 0
+                  ? t("searchDistributionLine", {
+                    triggered: formatNumber(locale, dist.triggered),
+                    notTriggered: formatNumber(locale, dist.notTriggered),
+                    unknown: formatNumber(locale, dist.unknown),
+                  })
+                  : null;
+              })()}
+              reasons={formatReasonList(
+                t,
+                locale,
+                overview.coverage.status === "ready"
+                  ? overview.coverage.ineligibleReasons
+                  : overview.searchEligibility.ineligibleReasons,
+              )}
             />
             {([
               ["mentionRate", overview.metrics.mentioned] as const,

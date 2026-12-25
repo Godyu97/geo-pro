@@ -1,7 +1,19 @@
 import type { z } from "zod";
+import type { SearchPolicy } from "../../lib/ai/native-search.ts";
+import type { OfficialNetworkTrigger } from "../../lib/ai/official-sampling.ts";
 import { primaryTypes, questionType } from "../prompts/contracts.ts";
 import type { AnswerCluster } from "./answer-list.ts";
 import type { TriState } from "./contracts.ts";
+import {
+  addReasonCount,
+  emptySearchDistribution,
+  evaluateSearchEligibility,
+  normalizeNetworkTrigger,
+  recordSearchTrigger,
+  type SearchDistribution,
+  type SearchIneligibleReason,
+  type SearchReceiptAnomaly,
+} from "./search-eligibility.ts";
 
 export type MetricKind = "mentioned" | "recommended" | "officialSiteCited" | "ownedPageCited";
 export type QuestionType = z.infer<typeof questionType> | "unknown";
@@ -418,6 +430,11 @@ export type CoveragePlanSlot = {
   networks: readonly NetworkMode[];
 };
 
+export type OverviewIneligibleReason =
+  | SearchIneligibleReason
+  | "new_session_required"
+  | "incomplete_citations";
+
 export type CoverageAnswer = {
   planSlotId: string | null;
   evidenceState: OverviewSample["evidenceState"];
@@ -428,6 +445,13 @@ export type CoverageAnswer = {
   searchRequired: boolean;
   newSessionRequired: boolean;
   frozenOfficial?: boolean;
+  searchPolicy?: SearchPolicy | null;
+  protocolSearchPolicy?: SearchPolicy | null;
+  hasProtocol?: boolean;
+  nativeSearch?: string | null;
+  channelModelVersion?: string | null;
+  officialReceipt?: string | null;
+  receiptAnomaly?: SearchReceiptAnomaly | null;
 };
 
 export type CoverageSummary = {
@@ -442,6 +466,15 @@ export type CoverageSummary = {
   networkUnknown: number;
   validRate: number | null;
   eligibleRate: number | null;
+  searchDistribution: SearchDistribution;
+  ineligibleReasons: Partial<Record<OverviewIneligibleReason, number>>;
+};
+
+export type OverviewSearchEligibilitySummary = {
+  valid: number;
+  eligible: number;
+  searchDistribution: SearchDistribution;
+  ineligibleReasons: Partial<Record<OverviewIneligibleReason, number>>;
 };
 
 function emptyCoverage(reason: CoverageSummary["reason"]): CoverageSummary {
@@ -457,25 +490,102 @@ function emptyCoverage(reason: CoverageSummary["reason"]): CoverageSummary {
     networkUnknown: 0,
     validRate: null,
     eligibleRate: null,
+    searchDistribution: emptySearchDistribution(),
+    ineligibleReasons: {},
   };
 }
 
 export function answerQuality(answer: CoverageAnswer) {
   const protocol = answerProtocolQuality(answer);
-  const qualified = protocol.qualified && (answer.frozenOfficial || answer.citationSetState === "complete");
-  return { qualified, valid: protocol.valid && (answer.frozenOfficial || qualified), networkUnknown: protocol.networkUnknown };
+  const citationMissing = !answer.frozenOfficial && answer.citationSetState !== "complete";
+  const qualified = protocol.qualified && !citationMissing;
+  const ineligibleReasons: OverviewIneligibleReason[] = [...protocol.ineligibleReasons];
+  if (protocol.valid && citationMissing) ineligibleReasons.push("incomplete_citations");
+  return {
+    qualified,
+    valid: protocol.valid && (answer.frozenOfficial || qualified),
+    networkUnknown: protocol.networkUnknown,
+    effectiveTrigger: protocol.effectiveTrigger,
+    ineligibleReasons,
+  };
 }
 
 export function answerProtocolQuality(answer: Pick<CoverageAnswer,
-  "evidenceState" | "requestedNetworkMode" | "networkTrigger" | "newSession" | "searchRequired" | "newSessionRequired"
->) {
+  | "evidenceState"
+  | "requestedNetworkMode"
+  | "networkTrigger"
+  | "newSession"
+  | "searchRequired"
+  | "newSessionRequired"
+  | "searchPolicy"
+  | "protocolSearchPolicy"
+  | "hasProtocol"
+  | "nativeSearch"
+  | "channelModelVersion"
+  | "officialReceipt"
+  | "receiptAnomaly"
+>): {
+  qualified: boolean;
+  valid: boolean;
+  networkUnknown: boolean;
+  effectiveTrigger: OfficialNetworkTrigger;
+  ineligibleReasons: OverviewIneligibleReason[];
+} {
   const evidenceOk = answer.evidenceState === "complete" || answer.evidenceState === "contested";
-  if (!evidenceOk) return { qualified: false, valid: false, networkUnknown: false };
-  const networkRequired = answer.searchRequired || answer.requestedNetworkMode === "on";
-  const networkUnknown = networkRequired && answer.networkTrigger === "unknown";
-  const networkOk = !networkRequired || answer.networkTrigger === "triggered";
+  if (!evidenceOk) {
+    return {
+      qualified: false,
+      valid: false,
+      networkUnknown: false,
+      effectiveTrigger: normalizeNetworkTrigger(answer.networkTrigger),
+      ineligibleReasons: [],
+    };
+  }
+  const search = evaluateSearchEligibility({
+    requestedNetworkMode: answer.requestedNetworkMode,
+    networkTrigger: answer.networkTrigger,
+    searchRequired: answer.searchRequired,
+    searchPolicy: answer.searchPolicy,
+    protocolSearchPolicy: answer.protocolSearchPolicy,
+    hasProtocol: answer.hasProtocol,
+    nativeSearch: answer.nativeSearch,
+    channelModelVersion: answer.channelModelVersion,
+    officialReceipt: answer.officialReceipt,
+    receiptAnomaly: answer.receiptAnomaly,
+  });
   const sessionOk = !answer.newSessionRequired || answer.newSession === "true";
-  return { qualified: networkOk && sessionOk, valid: true, networkUnknown };
+  const ineligibleReasons: OverviewIneligibleReason[] = [];
+  if (search.reason) ineligibleReasons.push(search.reason);
+  if (!sessionOk) ineligibleReasons.push("new_session_required");
+  const networkUnknown = !search.eligible && search.effectiveTrigger === "unknown";
+  return {
+    qualified: search.eligible && sessionOk,
+    valid: true,
+    networkUnknown,
+    effectiveTrigger: search.effectiveTrigger,
+    ineligibleReasons,
+  };
+}
+
+export function summarizeOverviewSearchEligibility(
+  answers: readonly CoverageAnswer[],
+): OverviewSearchEligibilitySummary {
+  let valid = 0;
+  let eligible = 0;
+  const searchDistribution = emptySearchDistribution();
+  const ineligibleReasons: Partial<Record<OverviewIneligibleReason, number>> = {};
+  for (const answer of answers) {
+    const quality = answerProtocolQuality(answer);
+    if (!quality.valid) continue;
+    valid += 1;
+    recordSearchTrigger(searchDistribution, quality.effectiveTrigger);
+    if (quality.qualified) {
+      eligible += 1;
+    } else {
+      for (const reason of quality.ineligibleReasons) addReasonCount(ineligibleReasons, reason);
+    }
+  }
+  return { valid, eligible, searchDistribution, ineligibleReasons };
 }
 
 function slotInScope(
@@ -528,6 +638,8 @@ export function summarizeCoverage(input: {
   let paused = 0;
   let pending = 0;
   let networkUnknown = 0;
+  const searchDistribution = emptySearchDistribution();
+  const ineligibleReasons: Partial<Record<OverviewIneligibleReason, number>> = {};
   for (const slot of due) {
     if (slot.status === "failed") {
       failed += 1;
@@ -543,14 +655,19 @@ export function summarizeCoverage(input: {
     }
     const qualities = (bySlot.get(slot.id) ?? []).map(answerQuality);
     const qualified = qualities.some((item) => item.qualified);
-    const slotValid = qualities.some((item) => item.valid);
+    const validEntry = qualities.find((item) => item.valid);
+    if (validEntry) {
+      valid += 1;
+      recordSearchTrigger(searchDistribution, validEntry.effectiveTrigger);
+    }
     if (qualified) {
       eligible += 1;
-      valid += 1;
       continue;
     }
     pending += 1;
-    if (slotValid) valid += 1;
+    if (validEntry) {
+      for (const reason of validEntry.ineligibleReasons) addReasonCount(ineligibleReasons, reason);
+    }
     if (qualities.some((item) => item.networkUnknown)) networkUnknown += 1;
   }
 
@@ -567,6 +684,8 @@ export function summarizeCoverage(input: {
     networkUnknown,
     validRate: rate(valid, planned),
     eligibleRate: rate(eligible, planned),
+    searchDistribution,
+    ineligibleReasons,
   };
 }
 

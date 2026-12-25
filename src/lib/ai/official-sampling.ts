@@ -116,6 +116,7 @@ const citationItemSchema = z.looseObject({
 
 const geoSamplingSchema = z.looseObject({
   network_trigger: z.enum(officialNetworkTriggers).optional(),
+  tool_status: z.enum(["supported", "unsupported", "ignored"]).optional(),
   citation_support: z.enum(officialCitationStates).optional(),
   citations: z.array(citationItemSchema).max(50).optional(),
   search_results: z.array(citationItemSchema).max(50).optional(),
@@ -378,11 +379,21 @@ const searchActionSchema = z.strictObject({
 });
 
 const searchEvidenceSchema = z.strictObject({
-  reason: z.enum(["completed", "offGuaranteed", "exhaustive", "conflict", "unverified", "noCall"]),
+  reason: z.enum([
+    "completed",
+    "offGuaranteed",
+    "exhaustive",
+    "conflict",
+    "toolUnsupported",
+    "toolIgnored",
+    "cache",
+    "unverified",
+    "noCall",
+  ]),
   actions: z.array(searchActionSchema),
   truncated: z.boolean(),
 });
-type SearchEvidence = z.infer<typeof searchEvidenceSchema>;
+export type SearchEvidence = z.infer<typeof searchEvidenceSchema>;
 type SearchAction = z.infer<typeof searchActionSchema>;
 
 // These guarantees belong to the selected adapter, never to a response extension.
@@ -400,7 +411,7 @@ function searchAccess(fields: Record<string, unknown>[]): SearchAction["access"]
   return access;
 }
 
-function completedWebSearch(action: SearchAction) {
+export function completedWebSearch(action: SearchAction) {
   return action.type === "search" && action.status === "completed" && !action.error
     && action.access !== "cache" && action.access !== "unsupported";
 }
@@ -482,6 +493,12 @@ function inspectSearch(payload: OfficialPayload, requested: "on" | "off" | "unkn
     || (!completed && explicit === "triggered")) reason = "conflict";
   else if (completed) reason = "completed";
   else if (negative) reason = guarantee;
+  else if (requested === "on") {
+    if (payload.geo_sampling?.tool_status === "unsupported" || toolAccess === "unsupported") reason = "toolUnsupported";
+    else if (payload.geo_sampling?.tool_status === "ignored"
+      || (Array.isArray(payload.tools) && payload.tools.length === 0 && actions.length === 0)) reason = "toolIgnored";
+    else if (toolAccess === "cache") reason = "cache";
+  }
   const networkTrigger: OfficialNetworkTrigger = reason === "completed" ? "triggered"
     : reason === "offGuaranteed" || reason === "exhaustive" ? "not_triggered" : "unknown";
   return { networkTrigger, searchEvidence: { reason, actions, truncated }, searchResults };

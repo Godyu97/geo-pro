@@ -145,6 +145,35 @@ export function ComparisonSummaryDetail({
 
       <section className="space-y-2" aria-labelledby={`summary-vis-${summary.snapshotId}`}>
         <h3 id={`summary-vis-${summary.snapshotId}`} className="text-sm font-semibold">{t("layerVisibility")}</h3>
+        {summary.searchEligibility ? (
+          <div className="space-y-1 text-xs leading-5 text-muted-foreground tabular-nums print:text-neutral-700">
+            {(["before", "after"] as const).map((side) => {
+              const item = summary.searchEligibility![side];
+              const reasons = Object.entries(item.ineligibleReasons).filter(([, count]) => count > 0);
+              return (
+                <div key={side} className="space-y-0.5">
+                  <p>{t("searchEligibilityWindowLine", {
+                    side: t(side === "before" ? "comparisonBefore" : "comparisonAfter"),
+                    planned: item.planned,
+                    valid: item.valid,
+                    eligible: item.eligible,
+                    triggered: item.searchDistribution.triggered,
+                    notTriggered: item.searchDistribution.notTriggered,
+                    unknown: item.searchDistribution.unknown,
+                  })}</p>
+                  {reasons.length > 0 ? (
+                    <p>{t("searchEligibilityReasons", {
+                      items: reasons
+                        .sort(([a], [b]) => a.localeCompare(b))
+                        .map(([reason, count]) => `${t(`comparisonReason_${reason}` as Parameters<ReportsTranslator>[0])} ${count}`)
+                        .join(" · "),
+                    })}</p>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
         {summary.comparisons ? (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs sm:text-sm">

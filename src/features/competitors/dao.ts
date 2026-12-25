@@ -1,6 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
+import { searchPolicySchema } from "../../lib/ai/native-search.ts";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
@@ -23,6 +24,12 @@ const gapCandidateRow = z.object({
   newSession: triStateSchema,
   searchRequired: z.coerce.number().transform((value) => value === 1),
   newSessionRequired: z.coerce.number().transform((value) => value === 1),
+  searchPolicy: searchPolicySchema.nullable().optional().catch(null),
+  protocolSearchPolicy: searchPolicySchema.nullable().optional().catch(null),
+  hasProtocol: z.coerce.number().transform((value) => value === 1).optional(),
+  nativeSearch: z.string().nullable().optional(),
+  channelModelVersion: z.string().nullable().optional(),
+  officialReceipt: z.string().nullable().optional(),
 });
 
 export function gapCandidatesQuery(scope: ScopedObservationInput, setId: string, labels: readonly string[]) {
@@ -31,6 +38,10 @@ export function gapCandidatesQuery(scope: ScopedObservationInput, setId: string,
     sql: `WITH candidates AS (
       SELECT o.id, o.brand_id, o.owner_id, o.captured_at, o.question_text, o.evidence_state,
         o.requested_network_mode, o.network_trigger, o.new_session, p.search_required, p.new_session_required,
+        r.search_policy AS search_policy, p.search_policy AS protocol_search_policy,
+        CASE WHEN pin.run_id IS NOT NULL AND p.protocol_id IS NOT NULL THEN 1 ELSE 0 END AS has_protocol,
+        cv.native_search AS native_search, cv.model_version AS channel_model_version,
+        CASE WHEN adopted.raw_text = o.answer_text AND o.capture_method = 'official_api' THEN adopted.receipt END AS official_receipt,
         (SELECT CASE WHEN a.status = 'classified' THEN a.mentioned END
           FROM answer_analysis_version a
           WHERE a.observation_id = o.id AND a.brand_id = o.brand_id AND a.entity_version = o.entity_version
@@ -39,6 +50,7 @@ export function gapCandidatesQuery(scope: ScopedObservationInput, setId: string,
       LEFT JOIN monitoring_attempt adopted ON adopted.id = o.attempt_id AND adopted.id = s.adopted_attempt_id
         AND adopted.slot_id = s.id AND adopted.run_id = r.id AND adopted.brand_id = o.brand_id
         AND adopted.disposition = 'adopted' AND adopted.synthetic = 0
+      LEFT JOIN capability_version cv ON cv.channel_id = s.channel_id AND cv.version = s.channel_version
       LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id
       LEFT JOIN sampling_protocol p ON p.protocol_id = pin.protocol_id AND p.version = pin.version
         AND p.brand_id = o.brand_id AND p.owner_id = o.owner_id AND p.status = 'frozen'
@@ -57,6 +69,9 @@ export function gapCandidatesQuery(scope: ScopedObservationInput, setId: string,
       c.evidence_state AS "evidenceState", c.requested_network_mode AS "requestedNetworkMode",
       c.network_trigger AS "networkTrigger", c.new_session AS "newSession",
       c.search_required AS "searchRequired", c.new_session_required AS "newSessionRequired",
+      c.search_policy AS "searchPolicy", c.protocol_search_policy AS "protocolSearchPolicy",
+      c.has_protocol AS "hasProtocol", c.native_search AS "nativeSearch",
+      c.channel_model_version AS "channelModelVersion", c.official_receipt AS "officialReceipt",
       selected.label AS "competitorLabel",
       (SELECT m.mention_state FROM competitor_mention m
        WHERE m.set_id = ? AND m.observation_id = c.id AND m.competitor_label = selected.label

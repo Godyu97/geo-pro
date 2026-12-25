@@ -1,6 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
+import { searchPolicySchema } from "../../lib/ai/native-search.ts";
 import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
@@ -288,12 +289,16 @@ export function scopedObservationQuery(input: ScopedObservationInput) {
          , CASE WHEN r.id IS NOT NULL THEN s.natural_question END AS "naturalQuestion"
          , CASE WHEN pin.created_at <= adopted.created_at AND p.created_at <= adopted.created_at
              THEN s.id END AS "adoptedProtocolSlotId"
+         , r.search_policy AS "runSearchPolicy"
          , p.protocol_id AS "protocolId"
          , p.version AS "protocolVersion"
          , p.target_region AS "protocolRegion"
          , p.timezone AS "protocolTimezone"
          , p.search_required AS "searchRequired"
+         , p.search_policy AS "protocolSearchPolicy"
          , p.new_session_required AS "newSessionRequired"
+         , cv.native_search AS "channelNativeSearch"
+         , cv.model_version AS "channelModelVersion"
          , a.mentioned AS "mentioned"
          , a.recommended AS "recommended"
          , a.official_site_cited AS "officialSiteCited"
@@ -306,6 +311,7 @@ export function scopedObservationQuery(input: ScopedObservationInput) {
          AND adopted.slot_id = s.id AND adopted.run_id = r.id AND adopted.brand_id = o.brand_id
          AND s.status = 'succeeded' AND adopted.kind = 'sampling' AND adopted.disposition = 'adopted'
          AND adopted.transport = 'official_api' AND adopted.synthetic = 0
+       LEFT JOIN capability_version cv ON cv.channel_id = s.channel_id AND cv.version = s.channel_version
        LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id AND pin.brand_id = o.brand_id AND pin.owner_id = o.owner_id
        LEFT JOIN sampling_protocol p ON p.protocol_id = pin.protocol_id AND p.version = pin.version
          AND p.brand_id = o.brand_id AND p.owner_id = o.owner_id AND p.status = 'frozen'
@@ -935,7 +941,13 @@ export class EvidenceDao {
         version: z.int().positive().parse(row.protocolVersion),
         targetRegion: z.string().parse(row.protocolRegion),
         timezone: z.string().parse(row.protocolTimezone),
+        searchPolicy: row.protocolSearchPolicy == null ? null : searchPolicySchema.nullable().catch(null).parse(row.protocolSearchPolicy),
       },
+      runSearchPolicy: row.runSearchPolicy == null ? null : searchPolicySchema.nullable().catch(null).parse(row.runSearchPolicy),
+      protocolSearchPolicy: row.protocolSearchPolicy == null ? null : searchPolicySchema.nullable().catch(null).parse(row.protocolSearchPolicy),
+      channelNativeSearch: typeof row.channelNativeSearch === "string" ? row.channelNativeSearch : null,
+      channelModelVersion: typeof row.channelModelVersion === "string" ? row.channelModelVersion : null,
+      officialReceipt: typeof row.officialReceipt === "string" ? row.officialReceipt : null,
       mentioned: row.mentioned == null ? null : triStateSchema.parse(row.mentioned),
       recommended: row.recommended == null ? null : triStateSchema.parse(row.recommended),
       officialSiteCited: row.officialSiteCited == null ? null : triStateSchema.parse(row.officialSiteCited),

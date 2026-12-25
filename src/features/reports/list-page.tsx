@@ -157,11 +157,16 @@ function SnapshotExclusions({
     <div className="mt-3 break-words">
       <p className="font-medium">{t("excludedHeading")}</p>
       <ul className="mt-1 space-y-1 text-muted-foreground">
-        {excluded.map((item) => (
-          <li key={`${item.queryId}:${item.reason}`} className="[overflow-wrap:anywhere]">
-            {t("excludedLine", { query: item.queryId, reason: t(exclusionReason[item.reason]) })}
-          </li>
-        ))}
+        {excluded.map((item) => {
+          const changes = item.conditionChanges?.length
+            ? ` (${item.conditionChanges.map((code) => t(`comparisonReason_${code}` as Parameters<typeof t>[0])).join(" / ")})`
+            : "";
+          return (
+            <li key={`${item.queryId}:${item.reason}:${item.conditionChanges?.join(",") ?? ""}`} className="[overflow-wrap:anywhere]">
+              {t("excludedLine", { query: item.queryId, reason: `${t(exclusionReason[item.reason])}${changes}` })}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
