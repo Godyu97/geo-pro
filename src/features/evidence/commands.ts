@@ -6,6 +6,8 @@ import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { matchCitationAgainstOwnedAssets, suggestCitationOwnerships, type MatchingAsset } from "../brands/owned-assets-contracts.ts";
+import { BrandOwnedAssetDao } from "../brands/owned-assets-dao.ts";
 import { MonitoringDao, type MonitoringSlotRow } from "../monitoring/dao.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
@@ -226,6 +228,7 @@ function detailPayload(
   observation: ObservationRow,
   citations: CitationRow[],
   analyses: AnalysisRow[],
+  activeOwnedAssets: readonly MatchingAsset[] = [],
 ) {
   const latest = analyses.at(-1) ?? null;
   const pool = citationPoolEligibility(observation.citationSetState);
@@ -240,6 +243,7 @@ function detailPayload(
   return {
     observation: { ...original, networkTrigger },
     citations,
+    citationSuggestions: suggestCitationOwnerships(citations, activeOwnedAssets),
     analyses,
     latestAnalysis: latest,
     consumerSearchEvidence: consumer?.stored ?? null,
@@ -271,6 +275,25 @@ type AdoptedSlotInput = {
   newSession?: IngestAdoptedInput["newSession"];
   productMode?: IngestAdoptedInput["productMode"];
 };
+
+async function activeAssetsForCitations(
+  db: QueryConnection,
+  brandId: string,
+  citations: readonly CitationRow[],
+): Promise<MatchingAsset[]> {
+  if (!citations.some((item) => isNativeCitationOrigin(item.citationOrigin))) return [];
+  return new BrandOwnedAssetDao(db).listActiveByBrand(brandId);
+}
+
+// Never persist a transient suggestion or its proof in evidence operation receipts.
+async function withCurrentSuggestions<T extends ReturnType<typeof detailPayload>>(
+  db: QueryConnection, result: T, cache?: CacheStore,
+) {
+  const { brandId, ownerId } = result.observation;
+  await releaseOverview(ownerId, brandId, result, cache);
+  const assets = await activeAssetsForCitations(db, brandId, result.citations);
+  return { ...result, citationSuggestions: suggestCitationOwnerships(result.citations, assets) };
+}
 
 async function persistAdoptedSlot(
   tx: TransactionConnection,
@@ -433,8 +456,11 @@ export async function ingestAdoptedObservation(
       if ("error" in access) return access;
 
       const dao = new EvidenceDao(tx);
-      const existing = await dao.operation(actorId, input.operationId);
-      if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
+      const existing = await dao.operationRecord(actorId, input.operationId);
+      if (existing) {
+        if (existing.fingerprint !== operationFingerprint(input)) return denied("OPERATION_CONFLICT");
+        return { ...JSON.parse(existing.result) as ReturnType<typeof detailPayload>, replayed: true as const };
+      }
 
       const brand = await owned(dao, access.ownerId, input.brandId);
       if ("error" in brand) return brand;
@@ -453,7 +479,8 @@ export async function ingestAdoptedObservation(
     result = await replayAdoptedSlot(db, access.ownerId, input.brandId, input.slotId);
     if (!result) throw error;
   }
-  return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
+  if (!wroteObservation(result)) return result;
+  return withCurrentSuggestions(db, result, cache);
 }
 
 export async function ingestAdoptedRunObservations(
@@ -755,7 +782,8 @@ export async function submitManualEvidence(
     }
     return payload;
   });
-  return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
+  if (!wroteObservation(result)) return result;
+  return withCurrentSuggestions(db, result, cache);
 }
 
 export async function completeManualEvidence(
@@ -853,7 +881,8 @@ export async function completeManualEvidence(
     if (evidenceState === "draft_evidence") return { ...payload, error: "EVIDENCE_INCOMPLETE" as const };
     return payload;
   });
-  return releaseOverview(wroteObservation(result) ? result.observation.ownerId : actorId, input.brandId, result, cache);
+  if (!wroteObservation(result)) return result;
+  return withCurrentSuggestions(db, result, cache);
 }
 
 export async function appendReferenceLink(
@@ -938,6 +967,7 @@ function citationUpdateFingerprint(input: UpdateCitationInput) {
     brandId: input.brandId,
     observationId: input.observationId,
     citationId: input.citationId,
+    suggestedAssetId: input.suggestedAssetId,
     ownership: input.ownership,
     pageStatus: input.pageStatus,
   });
@@ -973,6 +1003,14 @@ export async function updateCitationOwnership(
       const observation = await dao.lockObservation(access.ownerId, input.observationId);
       if (!observation || observation.brandId !== input.brandId) return denied("NOT_FOUND");
 
+      if (input.suggestedAssetId) {
+        // Serialize confirmation with revocation and check the actual stored native URL.
+        const asset = await new BrandOwnedAssetDao(tx).findById(input.brandId, input.suggestedAssetId, true);
+        const target = (await dao.citationsFor(observation.id)).find((row) => row.id === input.citationId);
+        if (!asset || !target || matchCitationAgainstOwnedAssets(target, [asset])?.suggestedOwnership !== input.ownership) {
+          return denied("SUGGESTION_EXPIRED");
+        }
+      }
       const citation = await dao.updateNativeCitationStatus({
         id: input.citationId,
         observationId: observation.id,
@@ -1159,7 +1197,7 @@ export async function readObservation(
   ownerId = adopted.ownerId;
   const found = await dao.observationWithBrandForOwner(ownerId, observationId);
   if (!found) return null;
-  const { observation, brandContent } = found;
+  const { observation, brandContent, activeOwnedAssets } = found;
   const [citations, analyses, drafts, cost, origin] = await Promise.all([
     dao.citationsFor(observation.id),
     dao.analysesFor(observation.id),
@@ -1191,7 +1229,7 @@ export async function readObservation(
     citations,
   });
   return {
-    ...detailPayload(effectiveObservation, citations, analyses),
+    ...detailPayload(effectiveObservation, citations, analyses, activeOwnedAssets),
     officialSiteCitation,
     searchEvidence: official ? officialSearchEvidence(boundReceipt) : null,
     drafts,
@@ -1224,5 +1262,6 @@ export async function readObservationBySlot(
     dao.citationsFor(observation.id),
     dao.analysesFor(observation.id),
   ]);
-  return detailPayload(observation, citations, analyses);
+  const activeOwnedAssets = await activeAssetsForCitations(db, brandId, citations);
+  return detailPayload(observation, citations, analyses, activeOwnedAssets);
 }

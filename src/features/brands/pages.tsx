@@ -35,6 +35,8 @@ import { runLedgerHref } from "@/features/monitoring/run-ledger";
 import { OperatingLoopCard } from "@/features/evidence/operating-loop-card";
 import { readBrandOperatingLoop } from "@/features/evidence/operating-loop-service";
 import { brandUnavailable, readBrandData, readDeletionPreview, readDeletionRecovery, readNewBrandWorkspace } from "./service";
+import { BrandOwnedAssetDao } from "./owned-assets-dao";
+import { BrandOwnedAssetsPanel } from "./owned-assets-panel";
 import type { RetentionView } from "./dao";
 
 type Query = Record<string, string | string[] | undefined>;
@@ -447,10 +449,12 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
     const brand = await dao.version(scope.ownerId, id, version.data);
     if (!brand) return null;
     const editing = scope.role === "owner" && query.edit === "1" && query.version === undefined && brand.status === "active";
+    const snapshot = query.version !== undefined;
     return {
       scope,
       brand, editing, draft: editing ? await dao.draft(scope.ownerId, id) : null,
       retention: editing ? null : await dao.retentionView(scope.ownerId, id),
+      ownedAssets: !editing && !snapshot ? await new BrandOwnedAssetDao(dao.connectionForWrite()).listByBrand(id) : [],
     };
   });
 
@@ -471,7 +475,7 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
     );
   }
   if (!result.data) notFound();
-  const { scope, brand, editing, draft, retention } = result.data;
+  const { scope, brand, editing, draft, retention, ownedAssets } = result.data;
   const canManage = scope.role === "owner";
   const canWrite = scope.role !== null && scope.role !== "read_only";
   const messages = getMessages(locale).brands;
@@ -530,6 +534,7 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
   const related = [
     { href: "/dashboard/brands", label: t("allBrands") },
     ...(!snapshot ? [
+      { href: href + "#owned-assets", label: messages.ownedAssetsTitle },
       { href: href + "/facts", label: factsTitle },
       { href: href + "/questions", label: questionsTitle },
       { href: `/dashboard/monitoring/overview?${brandQuery}`, label: allMessages.evidenceOverview.title },
@@ -608,6 +613,15 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
         </div>
       </div>
       {retention && <RetentionRecord t={t} locale={locale} view={retention} />}
+      {!snapshot && (
+        <BrandOwnedAssetsPanel
+          brandId={id}
+          assets={ownedAssets}
+          canWrite={canWrite && brand.status === "active"}
+          locale={locale}
+          messages={messages}
+        />
+      )}
     </BrandCanvas>
   );
 }

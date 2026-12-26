@@ -145,6 +145,9 @@ export class PurgeDao {
     await this.query("DELETE FROM brand_fact_version WHERE brand_id = ?", [brandId]);
     await this.query("UPDATE brand_fact_paste SET previous_id = NULL WHERE brand_id = ?", [brandId]);
     await this.query("DELETE FROM brand_fact_paste WHERE brand_id = ?", [brandId]);
+    // Asset receipts may also belong to a member who acted on behalf of the owner.
+    await this.query("DELETE FROM brand_operation WHERE scope = ? AND operation_id LIKE 'owned-asset:%'", [brandId]);
+    await this.query("DELETE FROM brand_owned_asset WHERE brand_id = ?", [brandId]);
     await this.query("DELETE FROM brand_version WHERE brand_id = ?", [brandId]);
     await this.query("DELETE FROM research_brief WHERE brand_id = ?", [brandId]);
     await this.query("DELETE FROM source_inspection WHERE brand_id = ?", [brandId]);

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isSharedPlatformHost } from "../brands/owned-assets-contracts.ts";
 import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
 import {
   citationSetStates,
@@ -292,7 +293,7 @@ export function evaluateOfficialSiteCitation(input: {
     if (item.ownership === "owned_domain") return true;
     if (item.ownership && item.ownership !== "unknown") return false;
     const host = hostOf(item.normalizedUrl ?? item.rawUrl);
-    return Boolean(host) && (host === officialHost || host.endsWith(`.${officialHost}`));
+    return Boolean(host) && !isSharedPlatformHost(host) && (host === officialHost || host.endsWith(`.${officialHost}`));
   });
   if (hit) {
     return {

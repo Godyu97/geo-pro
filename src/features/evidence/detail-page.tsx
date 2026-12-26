@@ -61,7 +61,7 @@ export default async function EvidenceDetailPage({
   }
   if (!detail) notFound();
 
-  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages, searchEvidence, consumerSearchEvidence, officialSiteCitation } = detail;
+  const { observation, citations, citationSuggestions, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages, searchEvidence, consumerSearchEvidence, officialSiteCitation } = detail;
   const { requestedModel, reportedModel } = officialModels ?? {};
   const isDraft = observation.evidenceState === "draft_evidence";
   const evidenceMessages = getMessages(locale).evidence;
@@ -359,16 +359,30 @@ export default async function EvidenceDetailPage({
                     </div>
                   ) : <p className="text-muted-foreground">{t("citationPassageUnavailable")}</p>
                 )}
-                {canWrite && (
+                {canWrite ? (
                   <CitationOwnershipForm
                     brandId={observation.brandId}
                     observationId={observation.id}
                     citationId={item.id}
                     initialOwnership={item.ownership}
                     initialPageStatus={item.pageStatus}
+                    suggestion={citationSuggestions[item.id] ?? null}
                     messages={evidenceMessages}
                   />
-                )}
+                ) : citationSuggestions[item.id] ? (
+                  <aside className="min-w-0 space-y-1 rounded-lg border bg-muted/40 p-3 text-xs leading-5 text-muted-foreground">
+                    <p className="font-semibold text-foreground">
+                      {t("suggestionTitle")} · {t(`ownership_${citationSuggestions[item.id].suggestedOwnership}`)} · {t(`suggestionMatch_${citationSuggestions[item.id].matchKind}`)}
+                    </p>
+                    <p className="break-words">
+                      {t("suggestionBasis", {
+                        platform: citationSuggestions[item.id].platformName,
+                        target: citationSuggestions[item.id].normalizedTarget,
+                      })}
+                    </p>
+                    <p className="break-words">{citationSuggestions[item.id].proofNote}</p>
+                  </aside>
+                ) : null}
               </li>
             ))}
           </ul>

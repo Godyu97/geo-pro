@@ -5,6 +5,7 @@ import { searchPolicySchema } from "../../lib/ai/native-search.ts";
 import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { matchingAssetSchema } from "../brands/owned-assets-contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
 import { functionalMockMarker } from "../functional-mock/mode.ts";
 import {
@@ -677,17 +678,27 @@ export class EvidenceDao {
   }
 
   async observationWithBrandForOwner(ownerId: string, observationId: string) {
+    // Fetch only matching fields in the same scoped read, independent of citation count.
+    const fields = `'id', a.id, 'recordType', a.record_type, 'normalizedTarget', a.normalized_target,
+      'platformName', a.platform_name, 'proofNote', a.proof_note, 'status', a.status, 'createdAt', a.created_at`;
+    const aggregate = this.connection.kind === "postgresql"
+      ? `COALESCE(json_agg(json_build_object(${fields})), '[]'::json)::text`
+      : `json_group_array(json_object(${fields}))`;
+    const activeOwnedAssetsSql = `(SELECT ${aggregate} FROM brand_owned_asset a
+      WHERE a.brand_id = o.brand_id AND a.status = 'active') AS "activeOwnedAssetsJson"`;
     const [row] = await this.query(
-      `SELECT ${qualifiedObservationColumns}, bv.content AS "brandContent"
+      `SELECT ${qualifiedObservationColumns}, bv.content AS "brandContent", ${activeOwnedAssetsSql}
        FROM answer_observation o
        LEFT JOIN brand_version bv ON bv.brand_id = o.brand_id AND bv.version = o.entity_version
        WHERE o.id = ? AND o.owner_id = ?`,
       [observationId, ownerId],
     );
     if (!row) return null;
+    const activeOwnedAssets = z.array(matchingAssetSchema).parse(JSON.parse(z.string().parse(row.activeOwnedAssetsJson)));
     return {
       observation: observationRow.parse(row),
       brandContent: typeof row.brandContent === "string" ? row.brandContent : null,
+      activeOwnedAssets,
     };
   }
 

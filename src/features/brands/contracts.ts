@@ -14,7 +14,7 @@ function field(min: number, max: number) {
   });
 }
 
-function publicHttpUrl(value: string) {
+export function publicHttpUrl(value: string) {
   if (!value) return true;
   if (!/^https?:\/\//i.test(value) || /[\\\s\p{Cc}]/u.test(value)) return false;
   const url = URL.parse(value);
