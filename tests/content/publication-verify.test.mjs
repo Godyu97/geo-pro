@@ -274,7 +274,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         requestedNetworkMode: "off", entityVersion: 1, citationSetState, evidenceState: "complete",
         locatorRef: "isolated:test", collectorId: owner, missingReason: null, createdAt: time,
         targetRegion: "CN", observedRegion: "CN", newSession: "true", productMode: "true",
-        networkTrigger: "unknown", ...extras,
+        networkTrigger: "unknown", consumerSearchEvidence: null, ...extras,
       });
       return id;
     };

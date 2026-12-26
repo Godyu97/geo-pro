@@ -19,7 +19,6 @@ export const monitoringRun = sqliteTable("monitoring_run", {
   slotCount: integer("slot_count").notNull(),
   region: text("region").notNull(),
   language: text("language").notNull(),
-  searchPolicy: text("search_policy"),
   requestedNetworkMode: text("requested_network_mode").notNull(),
   currency: text("currency"),
   upperMinor: integer("upper_minor"),
@@ -28,6 +27,7 @@ export const monitoringRun = sqliteTable("monitoring_run", {
   status: text("status").notNull(),
   samplingComplete: integer("sampling_complete").notNull(),
   createdAt: text("created_at").notNull(),
+  searchPolicy: text("search_policy"),
 }, (table) => [
   uniqueIndex("monitoring_run_operation_uidx").on(table.brandId, table.operationId),
   index("monitoring_run_operation_idx").on(table.operationId),
@@ -130,7 +130,6 @@ export const samplingProtocol = sqliteTable("sampling_protocol", {
   ownerId: text("owner_id").notNull().references(() => user.id, { onDelete: "cascade" }),
   version: integer("version").notNull(),
   newSessionRequired: integer("new_session_required").notNull(),
-  searchPolicy: text("search_policy"),
   searchRequired: integer("search_required").notNull(),
   targetRegion: text("target_region").notNull(),
   timezone: text("timezone").notNull(),
@@ -138,6 +137,7 @@ export const samplingProtocol = sqliteTable("sampling_protocol", {
   fingerprint: text("fingerprint").notNull(),
   operationId: text("operation_id").notNull(),
   createdAt: text("created_at").notNull(),
+  searchPolicy: text("search_policy"),
 }, (table) => [
   unique("sampling_protocol_version_key").on(table.protocolId, table.version),
   uniqueIndex("sampling_protocol_fingerprint_uidx").on(table.protocolId, table.fingerprint),

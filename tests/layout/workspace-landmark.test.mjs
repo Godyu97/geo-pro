@@ -257,7 +257,12 @@ test("monitoring run confirmation keeps header actions, shared cards, wrapping, 
   assert.match(page, /<Card/);
   assert.match(confirm, /<CardContent/);
   assert.match(confirm, /<Badge/);
-  assert.match(confirm, /aria-disabled=\{pending\}/);
+  for (const space of ["formal", "demo"]) {
+    const button = confirm.split("<Button ").find((part) => part.includes('submit("' + space + '")'));
+    assert.ok(button);
+    assert.match(button, /\sdisabled=\{pending \|\| selected\.length === 0\}/);
+    assert.match(button, /aria-disabled=\{pending \|\| selected\.length === 0\}/);
+  }
   assert.match(confirm, /\[overflow-wrap:anywhere\]/);
   assert.match(registration, /<Card/);
   assert.match(registration, /<Badge/);
@@ -575,8 +580,8 @@ test("question entry keeps the next action and read recovery before opening a br
   assert.match(page, /entryNoBrand/);
   assert.match(page, /entryOpenBrand/);
   assert.match(page, /allBrands/);
-  assert.match(page, /messages\.closed/);
-  assert.match(page, /devActorDenied/);
+  assert.match(page, /const material = brandMaterialAccess\(requestHeaders\)/);
+  assert.match(page, /if \(!material\.ok\) \{[\s\S]*?messages\.closed[\s\S]*?const result = await readQuestionEntry/);
   assert.match(page, /relatedEntries/);
   assert.match(page, /messages\.unavailable/);
   assert.match(page, /messages\.reload/);
@@ -788,7 +793,7 @@ test("prompt workspace run confirmation preserves selected frozen promptSetId an
   const form = read("../../src/features/monitoring/registration-form.tsx");
 
   assert.match(promptPage, /runConfirmParams\.set\("promptSetId", result\.selected\.id\)/);
-  assert.match(runPage, /readRegistration\(session\.user\.id, requested, requestedPromptSet, requestedPlanId\)/);
+  assert.match(runPage, /readRegistration\(session\.user\.id, requested, retest\?\.preset\?\.promptSetId \?\? requestedPromptSet, requestedPlanId, windowId\)/);
   assert.match(registration, /initialPromptSetId=\{result\.selectedPromptSetId\}/);
   assert.match(registration, /promptSetMismatch=\{result\.promptSetMismatch\}/);
   assert.match(form, /promptSetMismatch/);

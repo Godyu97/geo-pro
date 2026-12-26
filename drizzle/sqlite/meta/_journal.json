@@ -862,6 +862,13 @@
       "when": 1798272510397,
       "tag": "0122_first_gorgon",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "6",
+      "when": 1798288287618,
+      "tag": "0123_publication_variant_restrict",
+      "breakpoints": true
     }
   ]
 }

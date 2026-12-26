@@ -204,3 +204,15 @@ OpenSpec 开始时有 21 份主规格、0 个活动变更。`workspace-general-a
 - **Chrome**　负责人、成员、只读成员、跨组管理员及品牌 `999e0ccf` 的提升负责人从品牌详情经账户设置进入连接页。中英文 × 375/1440 px 均核对了语言切换、刷新、人工交接说明、空态、表单权限和键盘返回，页面无横向溢出。负责人和成员从已批准稿件 `d4e78db2` 的预览可进入同品牌连接页。组外用户访问返回 404。
 - **双库与工程检查**　SQLite3 和 PostgreSQL 隔离回归及相关布局、文案和输入检查共 7/7 通过，覆盖提升负责人写入与原归属、混合品牌权限、撤权、归档、只读和跨组写入拒绝、未知回执对账。环境检查、双语检查、功能地图、文档校验、lint、类型检查和生产构建通过。lint 有 2 条既有未使用参数警告。
 - **既有失败和覆盖范围**　连接与布局两个测试文件合跑 39 项通过、5 项失败。基线 `08ee311` 复现相同的 2 项全库 DDL 差异和 3 项监测布局断言失败。临时分开执行全库比较和后续业务断言，双库连接操作和索引计划均通过。开发库已有外部连接 0 条，非空历史和写入归属由隔离双库验证。未调用外部 CMS，真实发布和回执仍由 [#184](https://github.com/Godyu97/geo-pro/issues/184) 跟踪。
+
+<a id="external-connections-regression-recheck"></a>
+### 2026-12-26 外部连接与布局回归复核
+
+在 `dec0f2a` 复现 [#379](https://github.com/Godyu97/geo-pro/issues/379) 记录的 5 项失败。修复后，`pnpm exec node --conditions=react-server --test tests/external-connections/connections.test.mjs tests/layout/workspace-landmark.test.mjs` 从 39/44 恢复到 44/44。全库结构比较与后续业务断言在同一次运行中通过。
+
+- **双库结构**　按 [#328](https://github.com/Godyu97/geo-pro/issues/328) 已有迁移的加列顺序排列通道、运行和协议的搜索字段，重新导出 PostgreSQL 和 SQLite 全量 DDL。SQLite 迁移 `0123_publication_variant_restrict` 将 [#341](https://github.com/Godyu97/geo-pro/issues/341) 发布记录引用渠道变体时的删除动作从 `NO ACTION` 改为 `RESTRICT`，与 Schema 和 PostgreSQL 一致。仅替换该列并重建索引，保留历史迁移。结构比较统一 SQLite 列内和表级外键写法，仍比较引用目标及更新、删除动作。
+- **隔离升级**　`tests/db/dual-database.test.mjs`、`tests/maintenance/dao.test.mjs` 和 `tests/content/channel-variant-publication.test.mjs` 共 35/35 通过。两库旧版升级、重复迁移与空库导入结构一致。SQLite 从 0120 升级保留未绑定变体的发布，从 0122 升级保留变体关联及核验记录，外键检查无异常，删除被引用的变体受阻。未对持久库执行迁移。
+- **工作台布局**　更新正式与演示确认按钮、品牌材料访问和复测题集优先级断言。普通 Node 环境运行布局、位置及切换器用例 41/41 通过，单独以 `react-server` 条件运行详情品牌核权 1/1 通过。
+- **真实回读**　默认开发清单与认证来源协议仍不一致。仅在临时清单和本机回环实例对齐地址，以本次构建和原开发 PostgreSQL 运行 `pnpm test:live`，31/31 通过，覆盖外部连接入口、品牌上下文及权限隔离。未调用外部 CMS，未验证持久 SQLite 业务数据。
+- **内容回归**　`pnpm test:content` 首次 113/117 通过。门店 Brief 用例在旧版验证门店列为空后继续升级到当前结构，再用当前服务回读。发布引用用例显式传入空的消费者搜索证据。复跑 117/117 通过，未跳过用例。
+- **工程检查**　环境、DDL、双语、功能地图、产品文档、lint、类型检查和生产构建均通过。lint 保留 `tests/continued-operations/issue-161.test.mjs` 中 2 条未使用参数警告。

@@ -85,6 +85,19 @@ export async function structure(connection) {
     };
   }
   const definitions = await connection.query("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name != '__drizzle_migrations' ORDER BY type, name");
-  // SQLite places ADD COLUMN definitions on the same line in sqlite_master.
-  return definitions.map((row) => ({ ...row, sql: row.sql.replace(/\s+/g, " ") }));
+  return definitions.map((row) => ({ ...row, sql: normalizeSqliteDefinition(row.sql) }));
+}
+
+function normalizeSqliteDefinition(source) {
+  // ADD COLUMN writes inline references. Render Drizzle's equivalent single-column
+  // table constraints inline too, retaining the target and both referential actions.
+  let sql = source.replace(/\s+/g, " ");
+  const foreignKey = /, FOREIGN KEY \((`\w+`)\) (REFERENCES `\w+`\(`\w+`\) ON UPDATE [a-z ]+ ON DELETE [a-z ]+)(?=,| \))/g;
+  for (const [clause, column, reference] of sql.matchAll(foreignKey)) {
+    const declaration = `, ${column} text,`;
+    if (sql.includes(declaration)) {
+      sql = sql.replace(clause, "").replace(declaration, `, ${column} text ${reference},`);
+    }
+  }
+  return sql;
 }

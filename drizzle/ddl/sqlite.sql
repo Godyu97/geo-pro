@@ -474,7 +474,6 @@ CREATE TABLE `capability_version` (
 	`mode` text NOT NULL,
 	`model_version` text NOT NULL,
 	`availability` text NOT NULL,
-	`native_search` text,
 	`search_required` integer NOT NULL,
 	`citation_capability` text NOT NULL,
 	`region_target` text NOT NULL,
@@ -485,6 +484,7 @@ CREATE TABLE `capability_version` (
 	`expires_at` text,
 	`public_visible` integer NOT NULL,
 	`changed_at` text NOT NULL,
+	`native_search` text,
 	`search_pricing` text,
 	PRIMARY KEY(`channel_id`, `version`),
 	FOREIGN KEY (`channel_id`) REFERENCES `capability_channel`(`id`) ON UPDATE no action ON DELETE no action,
@@ -688,7 +688,6 @@ CREATE TABLE `monitoring_run` (
 	`slot_count` integer NOT NULL,
 	`region` text NOT NULL,
 	`language` text NOT NULL,
-	`search_policy` text,
 	`requested_network_mode` text NOT NULL,
 	`currency` text,
 	`upper_minor` integer,
@@ -697,6 +696,7 @@ CREATE TABLE `monitoring_run` (
 	`status` text NOT NULL,
 	`sampling_complete` integer NOT NULL,
 	`created_at` text NOT NULL,
+	`search_policy` text,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	CONSTRAINT "monitoring_run_scope_check" CHECK("monitoring_run"."track" in ('model_api', 'consumer_ui')
     and "monitoring_run"."repeat_count" between 1 and 3
@@ -769,7 +769,6 @@ CREATE TABLE `sampling_protocol` (
 	`owner_id` text NOT NULL,
 	`version` integer NOT NULL,
 	`new_session_required` integer NOT NULL,
-	`search_policy` text,
 	`search_required` integer NOT NULL,
 	`target_region` text NOT NULL,
 	`timezone` text NOT NULL,
@@ -777,6 +776,7 @@ CREATE TABLE `sampling_protocol` (
 	`fingerprint` text NOT NULL,
 	`operation_id` text NOT NULL,
 	`created_at` text NOT NULL,
+	`search_policy` text,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`owner_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade,
 	CONSTRAINT "sampling_protocol_state_check" CHECK("sampling_protocol"."version" > 0

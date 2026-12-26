@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { saveApprovalPolicy } from "../../src/features/approval-policy/commands.ts";
 import { executeFactCommand } from "../../src/features/brand-facts/service.ts";
@@ -185,9 +184,10 @@ async function createApprovedMaster(db, actorId, brandId, factId) {
 
 for (const kind of ["sqlite", "postgresql"]) {
   test(`${kind}: channel variant master diff, gated backfill, verification, predecessor, calendar, and isolation`, async (t) => {
-    const fixture = await testDatabase(kind);
+    const fixture = await testDatabase(kind, { migrateNow: kind !== "sqlite" });
     t.after(() => fixture.cleanup());
     const db = fixture.connection;
+    if (kind === "sqlite") await migrateThrough(db, "0122_first_gorgon");
     const storage = memoryStorage();
       const objOptions = { storage, env: storageEnv };
       const owner = await addUser(db, "owner");
@@ -321,6 +321,22 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(zhihuPub.approvalId, approvedZhihu.approvalId);
       assert.equal(zhihuPub.status, "verified_public");
       assert.equal(zhihuPub.effectiveAt, time);
+
+      if (kind === "sqlite") {
+        await t.test("upgrading the variant FK preserves the publication and its checks", async () => {
+          const variantKey = async () => (await db.query("PRAGMA foreign_key_list(content_publication)"))
+            .find((key) => key.from === "channel_variant_id");
+          const checks = () => db.query("SELECT * FROM content_publication_check WHERE publication_id = ? ORDER BY id", [zhihuPub.publicationId]);
+          const before = await checks();
+          assert.ok(before.length > 0);
+          assert.equal((await variantKey()).on_delete, "NO ACTION");
+          await migrateSqlite(db);
+          assert.equal((await variantKey()).on_delete, "RESTRICT");
+          assert.deepEqual(await db.query("PRAGMA foreign_key_check"), []);
+          assert.deepEqual(await checks(), before);
+          await assert.rejects(db.query("DELETE FROM content_channel_variant WHERE id = ?", [savedZhihu.variant.id]), /FOREIGN KEY constraint failed/);
+        });
+      }
 
       // Idempotent replay rejects conflicting channelVariantId.
       assert.equal((await submitPublication(db, owner.id, {
@@ -620,9 +636,8 @@ test("sqlite: migrating legacy content_publication rows adds channel_variant_id 
   const fixture = await testDatabase("sqlite", { migrateNow: false });
   t.after(() => fixture.cleanup());
   const db = fixture.connection;
-  const journal = JSON.parse(readFileSync("drizzle/sqlite/meta/_journal.json", "utf8"));
-  const previousTag = journal.entries.at(-2).tag;
-  await migrateThrough(db, previousTag);
+  // Start before 0121 added channel_variant_id, even as new migrations are appended.
+  await migrateThrough(db, "0120_omniscient_pandemic");
 
   const owner = await addUser(db, "legacy-owner");
   const { brandId, factId } = await addBrand(db, owner.id, "历史发布迁移品牌");

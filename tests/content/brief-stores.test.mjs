@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { emptyFields } from "../../src/features/brand-facts/rules.ts";
@@ -53,6 +54,10 @@ for (const kind of ["sqlite", "postgresql"]) {
       oldVersionId, oldBriefId, brandId, now,
     ]);
     await migrateThrough(db, sqlite ? "0110_wealthy_revanche" : "0111_vengeful_salo");
+    const [legacy] = await queryWithParameters(db, "SELECT store_context_json FROM content_brief_version WHERE id = ?", [oldVersionId]);
+    assert.equal(legacy.store_context_json, null);
+    // Current Brief reads also project content versions introduced by later migrations.
+    execFileSync("pnpm", ["db:migrate"], { env: { ...process.env, ...fixture.env }, stdio: "pipe" });
     const old = await readBriefDetail(db, owner, oldBriefId);
     assert.equal(old.version.store, null);
     assert.equal(old.fields.applicableBoundary, "品牌适用范围");
