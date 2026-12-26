@@ -480,6 +480,79 @@ test("persistent development workspace", async (t) => {
     check.diagnostic(`Revoked endpoint local checks: ${allowed} allowed, ${saved.deliveries.length - allowed} denied`);
   });
 
+  await t.test("administrator can inspect cross-group brand delegation history read-only", async (check) => {
+    const path = "/dashboard/settings/delegations";
+    const api = "/api/settings/delegations";
+    const settings = await request(base, "/dashboard/settings", { cookie: adminCookie, query });
+    assert.equal(settings.status, 200);
+    assert.ok((await settings.text()).includes(`href="${path}?brandId=${brand.id}"`));
+
+    function parseManagedArticles(html) {
+      return Array.from(html.matchAll(/<article aria-labelledby="delegation-managed-([^"]+)"[^>]*>([\s\S]*?)<\/article>/g), ([, id, body]) => {
+        const dt = Array.from(body.matchAll(/<time[^>]*dateTime="([^"]+)"/gi), ([, value]) => value)[0] ?? "";
+        const dds = Array.from(body.matchAll(/<dd[^>]*>([\s\S]*?)<\/dd>/g), ([, value]) => value.replace(/<[^>]+>/g, "").trim());
+        const badges = Array.from(body.matchAll(/data-slot="badge"[^>]*>([\s\S]*?)<\/span>/g), ([, value]) => value.replace(/<[^>]+>/g, "").trim());
+        return { id, org: dds[0] ?? "", dt, badges };
+      });
+    }
+
+    const ownerPage = await request(base, path, { cookie: ownerCookie, query });
+    assert.equal(ownerPage.status, 200);
+    const ownerManaged = parseManagedArticles(await ownerPage.text());
+    assert.ok(ownerManaged.length >= 2, "Expected at least two saved delegation records on primary brand.");
+
+    const adminPage = await request(base, path, { cookie: adminCookie, query });
+    assert.equal(adminPage.status, 200);
+    const adminHtml = await adminPage.text();
+    assert.ok(adminHtml.includes(`href="/dashboard/settings?brandId=${brand.id}"`));
+    assert.ok(!adminHtml.includes("<form"), "Cross-group admin delegation view must not render forms.");
+    assert.ok(!adminHtml.includes('id="delegation-registration-form"'));
+    assert.ok(!adminHtml.includes('id="delegation-membership-form"'));
+    assert.ok(!adminHtml.includes('id="delegation-portfolio-heading"'));
+    const adminManaged = parseManagedArticles(adminHtml);
+    assert.ok(isDeepStrictEqual(adminManaged, ownerManaged), "Admin must see the same delegation history as owner.");
+
+    const unscopedAdmin = await request(base, path, { cookie: adminCookie });
+    assert.equal(unscopedAdmin.status, 200);
+    const unscopedHtml = await unscopedAdmin.text();
+    for (const row of ownerManaged) {
+      assert.ok(!unscopedHtml.includes(`delegation-managed-${row.id}`), "Unscoped admin must not see cross-group delegation.");
+    }
+
+    const target = ownerManaged[0];
+    const futureExpiry = new Date(Date.now() + 86_400_000).toISOString();
+    const registerBody = {
+      brandId: brand.id,
+      organizationId: target.org,
+      expiresAt: futureExpiry,
+      scope: "evidence-admin01",
+      actions: ["read"],
+    };
+    assert.equal((await request(base, `${api}/portfolio`, { cookie: adminCookie, query })).status, 404);
+    assert.equal((await request(base, api, { cookie: adminCookie, method: "POST", body: registerBody })).status, 404);
+    assert.equal((await request(base, `${api}/${target.id}/expire`, { cookie: adminCookie, method: "POST", body: {} })).status, 404);
+
+    assert.equal((await request(base, path, { cookie: outsiderCookie, query })).status, 404);
+    const outsiderPortfolio = await request(base, `${api}/portfolio`, { cookie: outsiderCookie, query });
+    if (outsiderPortfolio.status === 403) {
+      // Dev outsider holds historical ended delegations on primary brand from #251; S-M2-03 returns 403 reason="grant".
+      const payload = await outsiderPortfolio.json();
+      assert.equal(payload.error?.code, "FORBIDDEN");
+      assert.equal(payload.reason, "grant");
+      assert.equal("evidenceIds" in payload, false);
+      assert.equal("brandName" in payload, false);
+    } else {
+      assert.equal(outsiderPortfolio.status, 404);
+    }
+    assert.equal((await request(base, api, { cookie: outsiderCookie, method: "POST", body: registerBody })).status, 404);
+    assert.equal((await request(base, `${api}/${target.id}/expire`, { cookie: outsiderCookie, method: "POST", body: {} })).status, 404);
+
+    const ownerReread = await request(base, path, { cookie: ownerCookie, query });
+    assert.equal(ownerReread.status, 200);
+    assert.ok(isDeepStrictEqual(parseManagedArticles(await ownerReread.text()), ownerManaged));
+    check.diagnostic(`Cross-group delegation history verified read-only: ${adminManaged.length} records`);
+  });
+
   await t.test("administrator can inspect one cross-group approval policy without managing duties", async (check) => {
     const path = "/dashboard/settings/approval-policy";
     const api = "/api/settings/approval-policy";

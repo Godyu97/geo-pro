@@ -92,9 +92,10 @@ export function DelegationsPanel({ workspace, groups = [], now, initialBrandId, 
 }) {
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
+  const readOnly = Boolean(workspace.readOnly);
   return (
     <div className="min-w-0 space-y-6">
-      {groups.length > 0 && (
+      {!readOnly && groups.length > 0 && (
         <section className={surfaceClass} aria-labelledby="delegation-groups-heading">
           <h2 id="delegation-groups-heading" className="text-lg font-semibold">{t("yourGroups")}</h2>
           <ul className="space-y-2 text-sm">
@@ -107,16 +108,17 @@ export function DelegationsPanel({ workspace, groups = [], now, initialBrandId, 
           </ul>
         </section>
       )}
-      {workspace.brands.length === 0 ? <p className={emptyClass}>{t("noBrands")}</p> : (
+      {!readOnly && (workspace.brands.length === 0 ? <p className={emptyClass}>{t("noBrands")}</p> : (
         <DelegationForm key={initialBrandId} brands={workspace.brands} initialBrandId={initialBrandId} t={t} />
-      )}
-      <MembershipForm t={t} />
-      <DelegationPortfolio workspace={workspace} runStatusLabels={runStatusLabels} t={t} />
+      ))}
+      {!readOnly && <MembershipForm t={t} />}
+      {!readOnly && <DelegationPortfolio workspace={workspace} runStatusLabels={runStatusLabels} t={t} />}
       <section className="space-y-3" aria-labelledby="delegation-managed-heading">
-        <h2 id="delegation-managed-heading" tabIndex={-1} className={sectionHeadingClass}>{t("managedTitle")}</h2>
-        {workspace.managed.length === 0 ? <p className={emptyClass}>{t("emptyManaged")}</p> : workspace.managed.map((row) => (
-            <ManagedRow key={row.id} row={row} brandName={workspace.brands.find(({ id }) => id === row.brandId)?.name ?? row.brandId}
-              expiry={formatUtc(locale, row.expiresAt)} expired={row.expiresAt <= now} t={t} />
+        <h2 id="delegation-managed-heading" tabIndex={-1} className={sectionHeadingClass}>{t(readOnly ? "brandHistoryTitle" : "managedTitle")}</h2>
+        {workspace.managed.length === 0 ? <p className={emptyClass}>{t(readOnly ? "emptyBrandHistory" : "emptyManaged")}</p> : workspace.managed.map((row) => (
+            <ManagedRow key={row.id} row={row}
+              brandName={workspace.brandNames?.[row.brandId] ?? workspace.brands.find(({ id }) => id === row.brandId)?.name ?? row.brandId}
+              expiry={formatUtc(locale, row.expiresAt)} expired={row.expiresAt <= now} readOnly={readOnly} t={t} />
         ))}
       </section>
     </div>
@@ -433,11 +435,12 @@ function ActionButton({ actionId, status, t }: { actionId: string; status: "queu
   );
 }
 
-function ManagedRow({ row, brandName, expiry, expired, t }: {
+function ManagedRow({ row, brandName, expiry, expired, readOnly = false, t }: {
   row: ManagedDelegationView;
   brandName: string;
   expiry: string;
   expired: boolean;
+  readOnly?: boolean;
   t: Translator;
 }) {
   const router = useRouter();
@@ -496,38 +499,40 @@ function ManagedRow({ row, brandName, expiry, expired, t }: {
         <dt className="font-medium">{t("expiresAtUtc")}</dt>
         <dd><time dateTime={row.expiresAt} title={row.expiresAt}>{expiry}</time></dd>
       </dl>
-      {!confirming && <OperationNotice notice={notice} t={t} />}
-      <Dialog open={confirming} onOpenChange={(open) => {
-        if (pending) return;
-        setNotice(null);
-        setConfirming(open);
-      }}>
-        {!ended && (
-          <DialogTrigger asChild>
-            <Button type="button" variant="outline" className={actionClass}>{t("expire")}</Button>
-          </DialogTrigger>
-        )}
-        <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
-          onCloseAutoFocus={(event) => {
-            if (!expiredOnClose.current) return;
-            event.preventDefault();
-            heading.current?.focus();
-          }}>
-          <DialogHeader>
-            <DialogTitle>{t("expire")}</DialogTitle>
-            <DialogDescription>{t("expireImpact")}</DialogDescription>
-          </DialogHeader>
-          <OperationNotice notice={notice} t={t} />
-          <DialogFooter className="flex-col">
-            <DialogClose asChild>
-              <Button type="button" variant="outline" aria-disabled={pending} className={actionClass}>{t("cancel")}</Button>
-            </DialogClose>
-            <Button type="button" variant="destructive" aria-disabled={pending} className={actionClass} onClick={() => void expire()}>
-              {pending ? t("saving") : t("confirmExpiry")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {!readOnly && !confirming && <OperationNotice notice={notice} t={t} />}
+      {!readOnly && (
+        <Dialog open={confirming} onOpenChange={(open) => {
+          if (pending) return;
+          setNotice(null);
+          setConfirming(open);
+        }}>
+          {!ended && (
+            <DialogTrigger asChild>
+              <Button type="button" variant="outline" className={actionClass}>{t("expire")}</Button>
+            </DialogTrigger>
+          )}
+          <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+            onCloseAutoFocus={(event) => {
+              if (!expiredOnClose.current) return;
+              event.preventDefault();
+              heading.current?.focus();
+            }}>
+            <DialogHeader>
+              <DialogTitle>{t("expire")}</DialogTitle>
+              <DialogDescription>{t("expireImpact")}</DialogDescription>
+            </DialogHeader>
+            <OperationNotice notice={notice} t={t} />
+            <DialogFooter className="flex-col">
+              <DialogClose asChild>
+                <Button type="button" variant="outline" aria-disabled={pending} className={actionClass}>{t("cancel")}</Button>
+              </DialogClose>
+              <Button type="button" variant="destructive" aria-disabled={pending} className={actionClass} onClick={() => void expire()}>
+                {pending ? t("saving") : t("confirmExpiry")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </article>
   );
 }

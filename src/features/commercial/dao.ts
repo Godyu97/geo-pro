@@ -149,6 +149,21 @@ export function managedDelegationQuery(actorId: string, now: string) {
   };
 }
 
+export function managedDelegationForBrandQuery(brandId: string) {
+  return {
+    sql: `SELECT d.id AS "delegationId", d.brand_id AS "brandId", d.organization_id AS "organizationId",
+        d.active AS "delegationActive", d.expires_at AS "expiresAt", d.allowed_actions AS "allowedActions",
+        a.id AS "actionId", a.status AS "actionStatus"
+      FROM brand_delegation d
+      JOIN brand b ON b.id = d.brand_id
+      LEFT JOIN delegation_action a ON a.delegation_id = d.id
+      WHERE d.brand_id = ? AND b.status = 'active' AND b.frozen_at IS NULL
+      ORDER BY d.brand_id, d.id, a.id
+      LIMIT ?`,
+    values: [brandId, delegationListLimit] as QueryValue[],
+  };
+}
+
 export function manageableBrandsQuery(actorId: string, now: string, requestedBrandId?: string) {
   const grants = validGrantQuery(actorId, now);
   return {
@@ -193,6 +208,22 @@ function groupAccess(rows: z.infer<typeof accessRow>[]): DelegationAccess {
   return { memberships: [...memberships.values()], delegations: [...delegations.values()] };
 }
 
+function groupManagedRows(rows: unknown[]) {
+  const delegations = new Map<string, z.infer<typeof managedRow> & { actions: { id: string; status: "queued" | "stopped" }[] }>();
+  for (const raw of rows) {
+    const row = managedRow.parse(raw);
+    let delegation = delegations.get(row.delegationId);
+    if (!delegation) {
+      delegation = { ...row, actions: [] };
+      delegations.set(row.delegationId, delegation);
+    }
+    if (row.actionId && row.actionStatus && !delegation.actions.some((action) => action.id === row.actionId)) {
+      delegation.actions.push({ id: row.actionId, status: row.actionStatus });
+    }
+  }
+  return [...delegations.values()];
+}
+
 export class DelegationDao {
   private readonly db: QueryConnection;
 
@@ -223,19 +254,13 @@ export class DelegationDao {
   async managedForOwner(actorId: string, now: string) {
     const query = managedDelegationQuery(actorId, now);
     const rows = await this.query(query.sql, query.values);
-    const delegations = new Map<string, z.infer<typeof managedRow> & { actions: { id: string; status: "queued" | "stopped" }[] }>();
-    for (const raw of rows) {
-      const row = managedRow.parse(raw);
-      let delegation = delegations.get(row.delegationId);
-      if (!delegation) {
-        delegation = { ...row, actions: [] };
-        delegations.set(row.delegationId, delegation);
-      }
-      if (row.actionId && row.actionStatus && !delegation.actions.some((action) => action.id === row.actionId)) {
-        delegation.actions.push({ id: row.actionId, status: row.actionStatus });
-      }
-    }
-    return [...delegations.values()];
+    return groupManagedRows(rows);
+  }
+
+  async managedForBrand(brandId: string) {
+    const query = managedDelegationForBrandQuery(brandId);
+    const rows = await this.query(query.sql, query.values);
+    return groupManagedRows(rows);
   }
 
   async manageableBrands(actorId: string, now: string, requestedBrandId?: string) {

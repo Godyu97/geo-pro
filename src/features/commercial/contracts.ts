@@ -113,4 +113,6 @@ export type DelegationWorkspace = {
   actions: DelegationActionView[];
   managed: ManagedDelegationView[];
   brands: { id: string; name: string }[];
+  brandNames?: Record<string, string>;
+  readOnly?: boolean;
 };

@@ -215,6 +215,7 @@ const brandViewerWorkspacePaths = new Set([
   "/dashboard/monitoring/protocols",
   "/dashboard/reports/shares",
   "/dashboard/settings/approval-policy",
+  "/dashboard/settings/delegations",
   "/dashboard/settings/usage",
 ]);
 

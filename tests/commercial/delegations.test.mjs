@@ -6,21 +6,29 @@ import {
   executeDelegationAction,
   expireBrandDelegation,
   listDelegationWorkspace,
+  listDelegationWorkspaceForBrand,
   portfolioForUser,
   readDelegatedBrand,
   registerAgencyMember,
   registerBrandDelegation,
 } from "../../src/features/commercial/commands.ts";
-import { delegationAccessQuery, delegationPortfolioQuery, manageableBrandsQuery, managedDelegationQuery } from "../../src/features/commercial/dao.ts";
+import {
+  delegationAccessQuery,
+  delegationPortfolioQuery,
+  manageableBrandsQuery,
+  managedDelegationForBrandQuery,
+  managedDelegationQuery,
+} from "../../src/features/commercial/dao.ts";
 import {
   authorizeBrandActor,
   authorizeBrandOwner,
   authorizeBrandViewer,
+  scopedWorkspaceBrandUnavailable,
   workspaceBrand,
 } from "../../src/features/team-access/brand-scope.ts";
 import { delegatedBrandQuery, TeamAccessDao } from "../../src/features/team-access/dao.ts";
 import { grantBrandMember, promoteBrandMember, revokeBrandGrant } from "../../src/features/team-access/commands.ts";
-import { ensureGroupMembership, ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
+import { changePlatformRole, ensureGroupMembership, ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { safeReturnTo } from "../../src/lib/auth/return-to.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
@@ -552,6 +560,147 @@ for (const kind of ["sqlite", "postgresql"]) {
         [time, sharedAgencyGroup, agencyUser],
       );
       assert.equal(await authorizeBrandViewer(db, agencyUser, brandB, time), null);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test(`${kind}: platform admin inspects cross-group brand delegation history read-only without write access`, async () => {
+    const fixture = await testDatabase(kind);
+    try {
+      const db = fixture.connection;
+      const admin = randomUUID();
+      const owner = randomUUID();
+      const member = randomUUID();
+      const readOnly = randomUUID();
+      const agencyUser = randomUUID();
+      const outsider = randomUUID();
+      const brandA = randomUUID();
+      const orgActive = randomUUID();
+      const orgEnded = randomUUID();
+      await addUser(db, admin);
+      await addUser(db, owner);
+      await addUser(db, member);
+      await addUser(db, readOnly);
+      await addUser(db, agencyUser);
+      await addUser(db, outsider);
+      const adminBoot = await changePlatformRole(db, {
+        action: "grant",
+        operatorId: admin,
+        userId: admin,
+        reason: "initial-setup",
+      });
+      assert.equal(adminBoot.status, "allowed");
+      const group = await ensurePersonalGroup(db, owner, "Owner Group", time);
+      await ensureGroupMembership(db, group, member, time);
+      await ensureGroupMembership(db, group, readOnly, time);
+      await addBrand(db, owner, brandA, nameA);
+      await queryWithParameters(
+        db,
+        `INSERT INTO brand_group (brand_id, group_id, created_at) VALUES (?, ?, ?)`,
+        [brandA, group, time],
+      );
+      await new TeamAccessDao(db).insertGrant({
+        id: randomUUID(), brandId: brandA, userId: owner, role: "owner", expiresAt: null, createdAt: time,
+      });
+      await new TeamAccessDao(db).insertGrant({
+        id: randomUUID(), brandId: brandA, userId: member, role: "member", expiresAt: null, createdAt: time,
+      });
+      await new TeamAccessDao(db).insertGrant({
+        id: randomUUID(), brandId: brandA, userId: readOnly, role: "read_only", expiresAt: null, createdAt: time,
+      });
+      await registerAgencyMember(db, agencyUser, { organizationId: orgActive, userId: agencyUser }, time);
+      await registerAgencyMember(db, agencyUser, { organizationId: orgEnded, userId: agencyUser }, time);
+      const activeGrant = await registerBrandDelegation(db, owner, {
+        brandId: brandA, organizationId: orgActive, expiresAt: later, scope: evidenceA, actions: ["read", "download"],
+      }, time);
+      assert.ok("delegation" in activeGrant);
+      const endedGrant = await registerBrandDelegation(db, owner, {
+        brandId: brandA, organizationId: orgEnded, expiresAt: later, scope: evidenceB, actions: ["read", "write"],
+      }, time);
+      assert.ok("delegation" in endedGrant);
+      await expireBrandDelegation(db, owner, endedGrant.delegation.id, time);
+
+      // Unscoped admin workspace must not leak cross-group brand or delegations.
+      const unscopedAdmin = await listDelegationWorkspace(db, admin, time);
+      assert.deepEqual(unscopedAdmin.brands, []);
+      assert.deepEqual(unscopedAdmin.managed, []);
+      assert.deepEqual(unscopedAdmin.portfolio, []);
+      hidden(unscopedAdmin, [brandA, nameA, orgActive, orgEnded, evidenceA, evidenceB, factA]);
+
+      // Scoped admin workspace matches owner managed records in strict read-only mode.
+      const ownerWorkspace = await listDelegationWorkspace(db, owner, time, brandA);
+      const adminWorkspace = await listDelegationWorkspaceForBrand(db, admin, brandA, time);
+      assert.ok(adminWorkspace);
+      assert.equal(adminWorkspace.readOnly, true);
+      assert.deepEqual(adminWorkspace.brands, []);
+      assert.deepEqual(adminWorkspace.portfolio, []);
+      assert.deepEqual(adminWorkspace.portfolioActions, {});
+      assert.deepEqual(adminWorkspace.actions, []);
+      assert.deepEqual(adminWorkspace.memberships, []);
+      assert.deepEqual(adminWorkspace.brandNames, { [brandA]: nameA });
+      assert.deepEqual(adminWorkspace.managed, ownerWorkspace.managed);
+      assert.equal(adminWorkspace.managed.length, 2);
+      hidden(adminWorkspace, [evidenceA, evidenceB, factA]);
+
+      // brand_delegation_brand_idx is partial (WHERE active = 1), while brand history includes ended records.
+      // Verify the action join uses delegation_action_delegation_idx and keeps LIMIT bounding.
+      if (db.kind === "postgresql") {
+        await db.query("ANALYZE brand_delegation");
+      }
+      const brandQuery = managedDelegationForBrandQuery(brandA);
+      assert.ok(brandQuery.sql.includes("LIMIT ?"));
+      const brandPlan = await queryPlan(db, brandQuery);
+      assert.match(brandPlan, /delegation_action_delegation_idx/);
+
+      // Admin writes are strictly refused with NOT_FOUND and leave records unchanged.
+      assert.equal((await registerBrandDelegation(db, admin, {
+        brandId: brandA, organizationId: orgActive, expiresAt: later, scope: evidenceA,
+      }, time)).error, "NOT_FOUND");
+      assert.equal((await expireBrandDelegation(db, admin, activeGrant.delegation.id, time)).error, "NOT_FOUND");
+      assert.equal((await executeDelegationAction(db, admin, activeGrant.action.id, time)).error, "NOT_FOUND");
+      const afterDenied = await listDelegationWorkspace(db, owner, time, brandA);
+      assert.deepEqual(afterDenied.managed, ownerWorkspace.managed);
+
+      // Regular group member and read_only keep their existing boundaries.
+      for (const userId of [member, readOnly]) {
+        const ws = await listDelegationWorkspaceForBrand(db, userId, brandA, time);
+        assert.ok(ws);
+        assert.equal(Boolean(ws.readOnly), false);
+        assert.deepEqual(ws.managed, []);
+        assert.deepEqual(ws.brands, []);
+      }
+
+      // Outsider is rejected across service and route scope guard; unscoped path stays open.
+      assert.equal(await listDelegationWorkspaceForBrand(db, outsider, brandA, time), null);
+      assert.equal((await readDelegatedBrand(db, outsider, brandA, time)).error, "NOT_FOUND");
+      assert.equal((await registerBrandDelegation(db, outsider, {
+        brandId: brandA, organizationId: orgActive, expiresAt: later, scope: evidenceA,
+      }, time)).error, "NOT_FOUND");
+      assert.equal((await expireBrandDelegation(db, outsider, activeGrant.delegation.id, time)).error, "NOT_FOUND");
+
+      for (const allowedUser of [admin, owner, member, readOnly]) {
+        assert.equal(
+          await scopedWorkspaceBrandUnavailable(db, allowedUser, `/dashboard/settings/delegations?brandId=${brandA}`, time),
+          false,
+        );
+      }
+      assert.equal(
+        await scopedWorkspaceBrandUnavailable(db, outsider, `/dashboard/settings/delegations?brandId=${brandA}`, time),
+        true,
+      );
+      assert.equal(
+        await scopedWorkspaceBrandUnavailable(db, admin, "/dashboard/settings/delegations?brandId=invalid", time),
+        true,
+      );
+      assert.equal(
+        await scopedWorkspaceBrandUnavailable(db, admin, `/dashboard/settings/delegations?brandId=${brandA}&brandId=${brandA}`, time),
+        true,
+      );
+      assert.equal(
+        await scopedWorkspaceBrandUnavailable(db, outsider, "/dashboard/settings/delegations", time),
+        false,
+      );
     } finally {
       await fixture.cleanup();
     }

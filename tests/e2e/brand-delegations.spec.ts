@@ -358,9 +358,11 @@ test("delegated group member opens client brand with scoped actions and loses ac
     const hiddenBrandName = `HiddenOther-${randomUUID().slice(0, 8)}`;
     const brandA = await createBrand(context, owner.userId, clientBrandName);
     const brandB = await createBrand(secondOwner, ownerB.userId, hiddenBrandName);
-    await visit(page, "zh-CN", 1440, false, brandB);
-    await expect(page.getByRole("combobox", { name: zh.brand, exact: true })).toHaveValue("");
-    await expect(page.locator("#delegation-brand option:checked")).toHaveText(zh.chooseBrand);
+    await page.context().addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    await page.setViewportSize({ width: 1440, height: 800 });
+    const deniedResp = await page.goto(`${path}?brandId=${brandB}`);
+    expect(deniedResp?.status()).toBe(404);
+    await expect(page.getByRole("heading", { name: zhCN.common.notFoundTitle, exact: true })).toBeVisible();
     await expect(page.getByRole("main")).not.toContainText(hiddenBrandName);
 
     const [agencyGroup] = await sql`

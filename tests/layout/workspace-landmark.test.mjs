@@ -711,6 +711,7 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   const dataConnections = read("../../src/features/data-connections/preview-page.tsx");
   const syncAuthorizations = read("../../src/features/data-connections/revocation-page.tsx");
   const shares = read("../../src/features/commercial/shares-page.tsx");
+  const delegations = read("../../src/features/commercial/delegations-page.tsx");
 
   assert.match(readiness, /\/dashboard\/settings\$\{brandQuery\}#pilot-quotas/);
   assert.match(readiness, /\/dashboard\/settings\$\{brandQuery\}#monitoring-capabilities/);
@@ -728,10 +729,10 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/entitlements", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/reports\/shares", scopedBrandId\)/);
   assert.match(settings, /href="\/dashboard\/settings\/connections"/);
-  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/delegations", scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/delegations", viewerBrandId\)/);
   assert.match(capabilitiesPanel, /brandId \? `\/dashboard\/monitoring\/new\?brandId=\$\{encodeURIComponent\(brandId\)\}` : "\/dashboard\/monitoring\/new"/);
 
-  for (const page of [deliveries, orders, entitlements, dataConnections, syncAuthorizations, shares]) {
+  for (const page of [deliveries, orders, entitlements, dataConnections, syncAuthorizations, shares, delegations]) {
     assert.match(page, /const settingsHref = `\/dashboard\/settings\$\{brandQuery\}`/);
     assert.match(page, /href=\{settingsHref\}/);
   }

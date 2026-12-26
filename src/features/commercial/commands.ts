@@ -2,7 +2,8 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
-import { authorizeBrandOwner } from "../team-access/brand-scope.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
+import { authorizeBrandOwner, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { agencyAccess, portfolioRow } from "./delegation.ts";
 import {
@@ -109,6 +110,43 @@ export async function listDelegationWorkspace(
       allowedActions: row.allowedActions,
     })),
     brands: brands.map((brand) => ({ id: brand.brandId, name: brand.name ?? brand.brandId })),
+  };
+}
+
+export async function listDelegationWorkspaceForBrand(
+  db: QueryConnection,
+  userId: string,
+  brandId: string,
+  now = clock(),
+): Promise<DelegationWorkspace | null> {
+  if (!brandIdSchema.safeParse(brandId).success) return null;
+  const scope = await authorizeBrandViewer(db, userId, brandId, now);
+  if (!scope) return null;
+  if (!scope.isPlatformAdmin) {
+    return listDelegationWorkspace(db, userId, now, brandId);
+  }
+  const [managed, labels] = await Promise.all([
+    new DelegationDao(db).managedForBrand(brandId),
+    new TeamAccessDao(db).brandLabels([brandId]),
+  ]);
+  const brandNames: Record<string, string> = {};
+  for (const label of labels) brandNames[label.brandId] = label.name;
+  return {
+    memberships: [],
+    portfolio: [],
+    portfolioActions: {},
+    actions: [],
+    managed: managed.map((row): ManagedDelegationView => ({
+      id: row.delegationId,
+      brandId: row.brandId,
+      organizationId: row.organizationId,
+      active: row.delegationActive,
+      expiresAt: row.expiresAt,
+      allowedActions: row.allowedActions,
+    })),
+    brands: [],
+    brandNames,
+    readOnly: true,
   };
 }
 
