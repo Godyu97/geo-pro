@@ -61,7 +61,7 @@ export async function saveComparisonFixture(db, owner, brandId) {
         sourceMode: "model_api", captureMethod: "isolated", questionText: question.text,
         answerText: "Synthetic answer for isolated report tests", fingerprint: "c".repeat(64),
         region: "CN", targetRegion: "CN", observedRegion: "unknown", newSession: "unknown", productMode: "unknown",
-        networkTrigger: "not_triggered", language: "zh-CN", requestedNetworkMode: "off", entityVersion: 1,
+        networkTrigger: "not_triggered", consumerSearchEvidence: null, language: "zh-CN", requestedNetworkMode: "off", entityVersion: 1,
         citationSetState: index === 1 ? "partial" : "complete", evidenceState: "complete",
         locatorRef: null, collectorId: null, missingReason: null, capturedAt: at, createdAt: at,
       });

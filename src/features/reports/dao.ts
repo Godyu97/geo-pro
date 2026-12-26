@@ -185,6 +185,84 @@ export class ReportDao {
     return z.array(todoRow).parse(rows);
   }
 
+  async listOpenTodosForPublication(
+    ownerId: string,
+    brandId: string,
+    publicationId: string,
+    track: "model_api" | "consumer_ui",
+  ) {
+    const openTodoRow = z.object({
+      id: z.string(),
+      retestId: z.string(),
+      dueAt: z.string(),
+      status: z.enum(["scheduled", "due"]),
+      progressJson: z.string(),
+    });
+    const rows = await this.query(
+      `SELECT t.id, t.retest_id AS "retestId", t.due_at AS "dueAt", t.status, t.progress_json AS "progressJson"
+       FROM report_todo t
+       JOIN report_retest r ON r.id = t.retest_id AND r.owner_id = t.owner_id AND r.brand_id = t.brand_id
+       WHERE t.owner_id = ? AND t.brand_id = ? AND t.kind = 'd7_reminder'
+         AND t.status IN ('scheduled', 'due')
+         AND r.publication_id = ? AND r.track = ?
+       ORDER BY t.due_at ASC, t.id ASC`,
+      [ownerId, brandId, publicationId, track],
+    );
+    return z.array(openTodoRow).parse(rows);
+  }
+
+  async completeTodo(input: {
+    id: string;
+    ownerId: string;
+    brandId: string;
+    retestId: string;
+    progressJson: string;
+    updatedAt: string;
+  }) {
+    await this.query(
+      `UPDATE report_todo SET status = 'done', progress_json = ?, updated_at = ?
+       WHERE id = ? AND owner_id = ? AND brand_id = ? AND status IN ('scheduled', 'due')`,
+      [input.progressJson, input.updatedAt, input.id, input.ownerId, input.brandId],
+    );
+    await this.query(
+      `UPDATE report_retest SET status = 'completed', block_reason = NULL, updated_at = ?
+       WHERE id = ? AND owner_id = ? AND brand_id = ? AND kind = 'd7_reminder'`,
+      [input.updatedAt, input.retestId, input.ownerId, input.brandId],
+    );
+  }
+
+  async listRetestsByIds(ownerId: string, brandId: string, retestIds: readonly string[]): Promise<ReportRetestRow[]> {
+    const unique = [...new Set(retestIds)];
+    if (unique.length === 0) return [];
+    const results: ReportRetestRow[] = [];
+    for (let offset = 0; offset < unique.length; offset += retestLookupChunk) {
+      const ids = unique.slice(offset, offset + retestLookupChunk);
+      const rows = await this.query(
+        `SELECT ${retestColumns} FROM report_retest
+         WHERE owner_id = ? AND brand_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
+        [ownerId, brandId, ...ids],
+      );
+      results.push(...z.array(retestRow).parse(rows));
+    }
+    return results;
+  }
+
+  async listSnapshotsByIds(ownerId: string, brandId: string, snapshotIds: readonly string[]): Promise<ReportSnapshotRow[]> {
+    const unique = [...new Set(snapshotIds)];
+    if (unique.length === 0) return [];
+    const results: ReportSnapshotRow[] = [];
+    for (let offset = 0; offset < unique.length; offset += retestLookupChunk) {
+      const ids = unique.slice(offset, offset + retestLookupChunk);
+      const rows = await this.query(
+        `SELECT ${snapshotColumns} FROM report_snapshot
+         WHERE owner_id = ? AND brand_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
+        [ownerId, brandId, ...ids],
+      );
+      results.push(...z.array(snapshotRow).parse(rows));
+    }
+    return results;
+  }
+
   async findSnapshotByOperation(brandId: string, operationId: string) {
     const [row] = await this.query(
       `SELECT ${snapshotColumns} FROM report_snapshot WHERE brand_id = ? AND operation_id = ?`,

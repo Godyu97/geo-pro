@@ -1513,6 +1513,22 @@ export class ContentDao {
     return z.array(publicationRow).parse(rows);
   }
 
+  async listPublicationsByIds(ownerId: string, brandId: string, publicationIds: readonly string[]): Promise<PublicationRow[]> {
+    const unique = [...new Set(publicationIds)];
+    if (unique.length === 0) return [];
+    const results: PublicationRow[] = [];
+    for (let offset = 0; offset < unique.length; offset += 100) {
+      const chunk = unique.slice(offset, offset + 100);
+      const rows = await this.query(
+        `SELECT ${publicationColumns} FROM content_publication
+         WHERE owner_id = ? AND brand_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
+        [ownerId, brandId, ...chunk],
+      );
+      results.push(...z.array(publicationRow).parse(rows));
+    }
+    return results;
+  }
+
   async listPublicationPredecessors(ownerId: string, brandId: string, limit: number) {
     const rows = await this.query(
       `SELECT id, target_account AS "targetAccount", page_url AS "pageUrl", effective_at AS "effectiveAt"

@@ -1219,3 +1219,197 @@ test("report page starts a saved-observation comparison without typed samples", 
     }
   }
 });
+
+test("D+7 todo links source publication, guards early settlement, prefills retest, and echoes completion", async ({ page, context, browser }) => {
+  test.setTimeout(240_000);
+  page.setDefaultTimeout(20_000);
+  const readOnlyCtx = await browser.newContext({ baseURL: origin });
+  const adminCtx = await browser.newContext({ baseURL: origin });
+  const outsiderCtx = await browser.newContext({ baseURL: origin });
+  const accounts: Array<{ userId: string; email: string }> = [];
+  const brandNameD7 = "合成 D7 待办品牌";
+  const sql = postgres(localDatabaseURL(), { max: 1 });
+  try {
+    const ownerEmail = `report-d7-owner-${randomUUID()}@example.invalid`;
+    const roEmail = `report-d7-ro-${randomUUID()}@example.invalid`;
+    const adminEmail = `report-d7-admin-${randomUUID()}@example.invalid`;
+    const outsiderEmail = `report-d7-out-${randomUUID()}@example.invalid`;
+    const ownerId = await register(context, ownerEmail);
+    const roId = await register(readOnlyCtx, roEmail);
+    const adminId = await register(adminCtx, adminEmail);
+    const outsiderId = await register(outsiderCtx, outsiderEmail);
+    accounts.push(
+      { userId: ownerId, email: ownerEmail },
+      { userId: roId, email: roEmail },
+      { userId: adminId, email: adminEmail },
+      { userId: outsiderId, email: outsiderEmail },
+    );
+    await sql`INSERT INTO platform_account_role (user_id, role, updated_at)
+              VALUES (${adminId}, 'admin', ${new Date().toISOString()})
+              ON CONFLICT (user_id) DO UPDATE SET role = 'admin'`;
+
+    const savedBrand = await post(context, "/api/brands", {
+      action: "submit", actorId: ownerId, operationId: randomUUID(), target: null, expectedDraft: null,
+      acceptedPolicyVersion: publishedRetentionVersion(),
+      fields: {
+        name: brandNameD7, description: "Synthetic brand for D+7 todo lifecycle",
+        website: "https://reports-auth.example.com", aliases: [], region: "CN", language: "zh-CN",
+        competitors: [], questions: [],
+      },
+    });
+    const brandId = savedBrand.id as string;
+    const grantRes = await context.request.post("/api/settings/team/grants", {
+      headers: { Origin: origin }, data: { userId: roId, brandId, role: "read_only" },
+    });
+    expect(grantRes.status()).toBe(200);
+
+    reportFixture("report-observations", { userId: ownerId, brandId });
+    const { publicationId, pageUrl } = reportFixture("report-d7-publication", {
+      userId: ownerId, brandId, effectiveAt: "2026-11-08T12:00:00.000Z",
+    });
+    const baselineCounts = () => sql`SELECT
+      (SELECT count(*)::int FROM monitoring_run WHERE brand_id = ${brandId}) AS runs,
+      (SELECT count(*)::int FROM monitoring_attempt WHERE brand_id = ${brandId}) AS attempts,
+      (SELECT count(*)::int FROM quota_attempt WHERE brand_id = ${brandId}) AS charges`;
+    const beforeCounts = await baselineCounts();
+
+    const href = `/dashboard/reports?brandId=${brandId}`;
+    // 1. Before D+7 due instant: register reminder, verify countdown & early WINDOW_NOT_DUE interception.
+    await context.addCookies([
+      { name: "geo-locale", value: "zh-CN", url: origin },
+      { name: "geo-reports-clock", value: "2026-11-11T12:00:00.000Z", url: origin },
+    ]);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(href);
+    const reminderForm = page.getByRole("region", { name: "D+7 站内提醒" });
+    await reminderForm.locator("#reminder-publication").selectOption(publicationId);
+    await reminderForm.locator("#reminder-timezone").fill("Asia/Shanghai");
+    const submitReminder = page.waitForResponse((response) => (
+      new URL(response.url()).pathname === "/dashboard/reports" && response.request().method() === "POST"
+    ));
+    await activateFromKeyboard(page, reminderForm.getByRole("button", { name: "登记 D+7 提醒", exact: true }));
+    expect((await submitReminder).status()).toBeLessThan(400);
+
+    const todosSection = page.getByRole("region", { name: "D+7 站内待办" });
+    await expect(todosSection.locator("[data-todo-status='scheduled']")).toContainText("未到期 · 倒计时进行中");
+    await page.reload();
+    await expect(todosSection.locator("[data-todo-status='scheduled']")).toContainText("未到期 · 倒计时进行中");
+    await expect(todosSection).toContainText(pageUrl);
+    await expect(todosSection).toContainText("公开核验（public）");
+    await expect(todosSection).toContainText("按 Asia/Shanghai 已过 2 个完整日，剩余 5 个完整日");
+    await expect(todosSection.getByRole("link", { name: "复测监测范围预检", exact: true }))
+      .toHaveAttribute("href", `/dashboard/monitoring/new?brandId=${brandId}&publicationId=${publicationId}`);
+
+    // Try early full D+7 settlement -> WINDOW_NOT_DUE alert.
+    const comparison = page.getByRole("region", { name: "同口径对比" });
+    await comparison.locator("#comparison-intent").selectOption("business_loop");
+    await comparison.locator("#comparison-publication").selectOption(publicationId);
+    await activateFromKeyboard(page, comparison.getByRole("button", { name: "发起同口径对比", exact: true }));
+    await expect(page).toHaveURL(/error=WINDOW_NOT_DUE/);
+    await expect(page.getByRole("main").locator("p[role=alert]")).toContainText("观察窗口尚未到期");
+    await expect(todosSection.locator("[data-todo-status='scheduled']")).toHaveCount(1);
+
+    // 2. Advance fixed clock to D+7 due instant: verify both parameterized links and prefill.
+    await context.addCookies([
+      { name: "geo-reports-clock", value: "2026-11-15T16:00:00.000Z", url: origin },
+    ]);
+    await page.goto(href);
+    await expect(todosSection.locator("[data-todo-status='due']")).toContainText("到期可复测");
+    const monLink = todosSection.getByRole("link", { name: "按冻结范围发起复测监测", exact: true });
+    const prefillLink = todosSection.getByRole("link", { name: "预填基线与 D+7 窗口执行同口径对比", exact: true });
+    await expect(monLink).toHaveAttribute("href", `/dashboard/monitoring/new?brandId=${brandId}&publicationId=${publicationId}`);
+    await expect(prefillLink).toHaveAttribute("href", new RegExp(`publicationId=${publicationId}.*prefill=d7.*#comparison-heading`));
+
+    // Verify monitoring link opens /dashboard/monitoring/new with publicationId preserved.
+    await activateFromKeyboard(page, monLink);
+    await page.waitForURL(new RegExp(`/dashboard/monitoring/new\\?brandId=${brandId}&publicationId=${publicationId}`));
+    await expect(page.locator("#retest-baseline")).toBeVisible();
+
+    // Go back and activate prefill link -> #comparison-heading focused & prefilled.
+    await page.goto(href);
+    await activateFromKeyboard(page, todosSection.getByRole("link", { name: "预填基线与 D+7 窗口执行同口径对比", exact: true }));
+    await expect(comparison.locator("#comparison-publication")).toHaveValue(publicationId);
+    await expect(comparison.locator("#comparison-intent")).toHaveValue("business_loop");
+    await expect(comparison.locator("#comparison-track")).toHaveValue("model_api");
+    await expect(comparison.locator("#comparison-timezone")).toHaveValue("Asia/Shanghai");
+    await expect(comparison.locator("#comparison-before-start")).toHaveValue("2026-10-25");
+    await expect(comparison.locator("#comparison-before-end")).toHaveValue("2026-11-08");
+    await expect(comparison.locator("#comparison-after-start")).toHaveValue("2026-11-09");
+    await expect(comparison.locator("#comparison-after-end")).toHaveValue("2026-11-16");
+
+    // Submit comparison & generate snapshot -> todo echoes completed snapshot with zero auto-charge.
+    await activateFromKeyboard(page, comparison.getByRole("button", { name: "发起同口径对比", exact: true }));
+    await expect(page.getByRole("button", { name: "生成报告快照", exact: true })).toBeVisible();
+    const generatePost = page.waitForResponse((response) => (
+      new URL(response.url()).pathname === "/dashboard/reports" && response.request().method() === "POST"
+    ));
+    await activateFromKeyboard(page, page.getByRole("button", { name: "生成报告快照", exact: true }));
+    expect((await generatePost).status()).toBeLessThan(400);
+    await expect(todosSection.locator("[data-todo-status='done']")).toContainText("已完成");
+    await page.reload();
+    await expect(todosSection.locator("[data-todo-status='done']")).toContainText("已完成");
+    const completedLink = todosSection.getByRole("link", { name: "查看关联复测快照", exact: true });
+    await expect(completedLink).toHaveAttribute("href", new RegExp(`/dashboard/reports\\?brandId=${brandId}&snapshotId=[0-9a-f-]{36}`));
+    expect(await baselineCounts()).toEqual(beforeCounts);
+
+    // 3. Bilingual & 375/768/1440px overflow check for owner.
+    for (const [locale, doneText] of [["zh-CN", "已完成"], ["en", "Completed"]] as const) {
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(href);
+        await expect(page.getByRole("main").locator("[data-todo-status='done']").first()).toContainText(doneText);
+        await expectNoOverflow(page);
+      }
+    }
+
+    // 4. read_only & cross-group admin see todo & completed snapshot without monitoring or write controls.
+    for (const [viewerCtx, label] of [[readOnlyCtx, "read_only"], [adminCtx, "admin"]] as const) {
+      await viewerCtx.addCookies([
+        { name: "geo-locale", value: "zh-CN", url: origin },
+        { name: "geo-reports-clock", value: "2026-11-15T16:00:00.000Z", url: origin },
+      ]);
+      const vPage = await viewerCtx.newPage();
+      for (const width of [375, 768, 1440]) {
+        await vPage.setViewportSize({ width, height: 900 });
+        await vPage.goto(href);
+        const main = vPage.getByRole("main");
+        await expect(main.locator("[data-todo-status='done']")).toContainText("已完成");
+        await expect(main.getByRole("link", { name: "查看关联复测快照", exact: true })).toBeVisible();
+        await expect(main.locator('a[href*="/dashboard/monitoring/new"]')).toHaveCount(0);
+        await expect(main.locator("#comparison-heading")).toHaveCount(0);
+        await expect(main.locator("#reminder-heading")).toHaveCount(0);
+        await expectNoOverflow(vPage);
+      }
+      await vPage.close();
+      console.info(`Issue 339 ${label} viewer verified`);
+    }
+
+    // 5. outsider gets HTTP 404 on API and NOT_FOUND alert with zero leakage on page.
+    const apiDenied = await outsiderCtx.request.get(`${origin}/api/reports?brandId=${brandId}`, {
+      headers: { Origin: origin },
+    });
+    expect(apiDenied.status()).toBe(404);
+    const outPage = await outsiderCtx.newPage();
+    await outPage.goto(href);
+    const outMain = outPage.getByRole("main");
+    await expect(outMain.locator("p[role=alert]")).toBeVisible();
+    await expect(outMain).not.toContainText(pageUrl);
+    await expect(outMain.locator("#todos-heading")).toHaveCount(0);
+    await outPage.close();
+  } finally {
+    await readOnlyCtx.close();
+    await adminCtx.close();
+    await outsiderCtx.close();
+    try {
+      for (const { userId, email } of accounts) {
+        execFileSync(process.execPath, [
+          "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "cleanup",
+          JSON.stringify({ userId, email }),
+        ], { stdio: "inherit" });
+      }
+    } finally {
+      await sql.end();
+    }
+  }
+});

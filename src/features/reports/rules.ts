@@ -3,6 +3,8 @@ import {
   type ConditionChangeReason,
   type SearchConditionScope,
 } from "../evidence/search-eligibility.ts";
+import { fullDayComparisonWindows } from "../formal-retest/rules.ts";
+import { isTimeZone, localWindowId, windowBounds } from "../sampling-plans/due-window.ts";
 import type { WindowSample } from "./contracts.ts";
 import type { ReportConclusion, ReportGrade } from "./types.ts";
 
@@ -315,7 +317,7 @@ export function resolveLoopGate(input: {
 
 /**
  * D+7 due instant using brand timezone calendar days.
- * Fixtures assume Asia/Shanghai (UTC+8): next local midnight after effective_at, then +7 full days.
+ * The observation window starts the next local midnight after effective_at and runs 7 full local days.
  */
 export function computeD7DueAt(effectiveAt: string, timezone: string, nowIso: string): {
   dueAt: string;
@@ -324,10 +326,45 @@ export function computeD7DueAt(effectiveAt: string, timezone: string, nowIso: st
   remainingFullDays: number;
   progressOnly: boolean;
 } {
-  void timezone;
+  const tz = isTimeZone(timezone) ? timezone : "Asia/Shanghai";
+  const effectiveDay = localWindowId(effectiveAt, tz);
+  if (effectiveDay) {
+    const windows = fullDayComparisonWindows(effectiveDay, "d7");
+    const startBounds = windowBounds(windows.after.start, tz);
+    const dueBounds = windowBounds(windows.after.endExclusive, tz);
+    if (startBounds && dueBounds) {
+      const startMs = Date.parse(startBounds.start);
+      const dueMs = Date.parse(dueBounds.start);
+      const nowMs = Date.parse(nowIso);
+      const due = nowMs >= dueMs;
+      let elapsedFullDays: number;
+      let remainingFullDays: number;
+      if (due) {
+        elapsedFullDays = 7;
+        remainingFullDays = 0;
+      } else if (nowMs < startMs) {
+        elapsedFullDays = 0;
+        remainingFullDays = 7;
+      } else {
+        const nowLocalDay = localWindowId(nowIso, tz);
+        const rawElapsed = nowLocalDay
+          ? Math.floor((Date.parse(`${nowLocalDay}T00:00:00Z`) - Date.parse(`${windows.after.start}T00:00:00Z`)) / 86_400_000)
+          : Math.floor((nowMs - startMs) / 86_400_000);
+        elapsedFullDays = Math.min(7, Math.max(0, rawElapsed));
+        remainingFullDays = Math.max(0, 7 - elapsedFullDays);
+      }
+      return {
+        dueAt: new Date(dueMs).toISOString().replace(/\.\d{3}Z$/, ".000Z"),
+        due,
+        elapsedFullDays,
+        remainingFullDays,
+        progressOnly: !due,
+      };
+    }
+  }
   const effective = new Date(effectiveAt);
   const now = new Date(nowIso);
-  // Convert to UTC+8 calendar date components for deterministic fixture clocks.
+  // Fallback to UTC+8 calendar date components if timezone resolution fails.
   const offsetMs = 8 * 60 * 60 * 1000;
   const local = new Date(effective.getTime() + offsetMs);
   const y = local.getUTCFullYear();
@@ -346,4 +383,17 @@ export function computeD7DueAt(effectiveAt: string, timezone: string, nowIso: st
     remainingFullDays,
     progressOnly: !due,
   };
+}
+
+/** Reject full D+7 settlement when the D+7 observation window has not yet reached dueAt. */
+export function isD7WindowNotDue(input: {
+  effectiveAt: string | null | undefined;
+  timezone: string;
+  afterEndExclusiveMs: number;
+  nowIso: string;
+}): boolean {
+  if (!input.effectiveAt) return false;
+  const d7 = computeD7DueAt(input.effectiveAt, input.timezone, input.nowIso);
+  const dueMs = Date.parse(d7.dueAt);
+  return !d7.due && Number.isFinite(dueMs) && input.afterEndExclusiveMs >= dueMs;
 }

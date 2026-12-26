@@ -8,7 +8,8 @@ import { LeadFeedbackDao } from "../business-feedback/feedback-dao.ts";
 import { LeadQualityDao } from "../business-feedback/quality-dao.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { ContentDao } from "../content/dao.ts";
+import type { PublicationStatus } from "../content/contracts.ts";
+import { ContentDao, type PublicationRow } from "../content/dao.ts";
 import { CrawlerObservationDao } from "../data-connections/crawler-dao.ts";
 import { canReadOriginalAnswer } from "../evidence/commands.ts";
 import { authorizeBrandActor, authorizeBrandViewer, workspaceBrandViewer, type BrandReadScope, type BrandScope } from "../team-access/brand-scope.ts";
@@ -24,7 +25,7 @@ import type {
   ReviseReportInput,
   SaveReportDecisionInput,
 } from "./contracts.ts";
-import { ReportDao, type ReportDecisionRow, type ReportSnapshotRow } from "./dao.ts";
+import { ReportDao, type ReportDecisionRow, type ReportRetestRow, type ReportSnapshotRow, type ReportTodoRow } from "./dao.ts";
 import {
   snapshotCostSchema,
   snapshotLaborSchema,
@@ -34,7 +35,7 @@ import {
   type SnapshotCost,
   type SnapshotLabor,
 } from "./cost.ts";
-import { compareWindows, computeD7DueAt, resolveLoopGate } from "./rules.ts";
+import { compareWindows, computeD7DueAt, isD7WindowNotDue, resolveLoopGate } from "./rules.ts";
 import { readSnapshotBusiness, summarizeBusinessFeedback, type SnapshotBusinessView } from "./business-feedback.ts";
 import { readExecution, readMetricConclusions, readVisits, type ExecutionReading, type MetricConclusion, type VisitReading } from "./reading.ts";
 import { buildSnapshotDocument, fingerprintBytes, renderSnapshotHtml } from "./snapshot.ts";
@@ -42,7 +43,7 @@ import { loadSnapshotComparisons, snapshotMetrics, type SnapshotMetric } from ".
 import { snapshotMembershipSchema, type SnapshotMembership } from "./snapshot-membership.ts";
 import { resolveSnapshotSamples, snapshotQuestionCounts, type SnapshotSampleSelection } from "./snapshot-samples.ts";
 import { extractComparisonSummaryData, type ComparisonSummaryData, type SnapshotSummaryInput } from "./summary-export.ts";
-import { orderedWindowBounds } from "./window-observations.ts";
+import { orderedWindowBounds, readTodoProgress, suggestPublicationWindows, type SavedWindows } from "./window-observations.ts";
 
 type Clock = () => string;
 const defaultClock: Clock = () => new Date().toISOString().replace(/\.\d{3}Z$/, ".000Z");
@@ -54,10 +55,10 @@ export async function publicationEffect(
   brandId: string,
   publicationId: string | undefined,
 ) {
-  if (!publicationId) return { publicationId: null, effectiveAt: null };
+  if (!publicationId) return { publicationId: null, effectiveAt: null, status: null };
   const row = await new ContentDao(db).getPublication(ownerId, publicationId);
   if (!row || row.brandId !== brandId) return { error: "NOT_FOUND" as const };
-  return { publicationId: row.id, effectiveAt: row.effectiveAt };
+  return { publicationId: row.id, effectiveAt: row.effectiveAt, status: row.status };
 }
 
 async function requireOwnedBrand(db: QueryConnection, ownerId: string, brandId: string) {
@@ -362,6 +363,14 @@ export async function requestRetest(
     gate.allowedIntent === "business_loop" ? publication.effectiveAt : undefined,
   );
   if (bounds.error) return { error: bounds.error };
+  if (gate.allowedIntent === "business_loop" && isD7WindowNotDue({
+    effectiveAt: publication.effectiveAt,
+    timezone: input.timezone,
+    afterEndExclusiveMs: bounds.after.endExclusive,
+    nowIso: now,
+  })) {
+    return { error: "WINDOW_NOT_DUE" as ReportError };
+  }
 
   const comparison = compareWindows(input.before.samples, input.after.samples);
   const retestId = randomUUID();
@@ -420,10 +429,24 @@ export async function generateReport(
   if (bounds.error) return { error: bounds.error };
 
   const now = clock();
+  const effectiveAt = input.effectiveAt ?? retest.effectiveAt;
+  const publicationId = input.publicationId ?? retest.publicationId;
+  if (retest.kind === "d7_reminder") {
+    if (!effectiveAt) return { error: "LOOP_NOT_READY" as ReportError };
+    if (!computeD7DueAt(effectiveAt, retest.timezone, now).due) return { error: "WINDOW_NOT_DUE" as ReportError };
+  }
   const gate = resolveLoopGate({
     requestedIntent: input.publicationId || input.effectiveAt ? "business_loop" : retest.intent,
-    effectiveAt: input.effectiveAt ?? retest.effectiveAt,
+    effectiveAt,
   });
+  if (gate.allowedIntent === "business_loop" && isD7WindowNotDue({
+    effectiveAt,
+    timezone: retest.timezone,
+    afterEndExclusiveMs: bounds.after.endExclusive,
+    nowIso: now,
+  })) {
+    return { error: "WINDOW_NOT_DUE" as ReportError };
+  }
   const metrics = await readComparisonEvidence(db, ownerId, input, retest);
   if (!metrics) return { error: "SERVICE_UNAVAILABLE" as ReportError };
   const comparison = metrics.comparisons.recommendation_rate.result;
@@ -491,10 +514,37 @@ export async function generateReport(
     intent: gate.allowedIntent,
     comparisonJson: JSON.stringify(comparison),
     blockReason: gate.reason,
-    effectiveAt: input.effectiveAt ?? retest.effectiveAt,
-    publicationId: input.publicationId ?? retest.publicationId,
+    effectiveAt,
+    publicationId,
     updatedAt: now,
   });
+
+  if (gate.loopCompleted && publicationId && effectiveAt) {
+    const effectiveMs = Date.parse(effectiveAt);
+    const nowMs = Date.parse(now);
+    if (Number.isFinite(effectiveMs) && Number.isFinite(nowMs)
+      && bounds.before.endExclusive <= effectiveMs && bounds.after.start >= effectiveMs) {
+      const openTodos = await dao.listOpenTodosForPublication(ownerId, input.brandId, publicationId, retest.track);
+      for (const todo of openTodos) {
+        const dueMs = Date.parse(todo.dueAt);
+        if (!Number.isFinite(dueMs) || nowMs < dueMs || bounds.after.endExclusive < dueMs) continue;
+        await dao.completeTodo({
+          id: todo.id,
+          ownerId,
+          brandId: input.brandId,
+          retestId: todo.retestId,
+          progressJson: JSON.stringify({
+            elapsedFullDays: 7,
+            remainingFullDays: 0,
+            autoCharge: false,
+            completedSnapshotId: snapshotId,
+            completedAt: now,
+          }),
+          updatedAt: now,
+        });
+      }
+    }
+  }
 
   return {
     snapshot: await dao.findSnapshot(ownerId, snapshotId),
@@ -704,6 +754,166 @@ export async function readSnapshotSamples(
   return samples ?? { error: "NOT_FOUND" as const };
 }
 
+export type ReportTodoPublicationView = {
+  id: string;
+  pageUrl: string;
+  status: PublicationStatus;
+  effectiveAt: string | null;
+  evidenceGrade: PublicationRow["evidenceGrade"];
+};
+
+export type ReportTodoSnapshotView = {
+  id: string;
+  status: ReportSnapshotRow["status"];
+  grade: ReportSnapshotRow["grade"];
+  intent: ReportSnapshotRow["intent"];
+  loopCompleted: boolean;
+  createdAt: string;
+};
+
+export type ReportTodoView = ReportTodoRow & {
+  track: ReportRetestRow["track"];
+  timezone: string;
+  publicationId: string | null;
+  effectiveAt: string | null;
+  publication: ReportTodoPublicationView | null;
+  progress: {
+    elapsedFullDays: number;
+    remainingFullDays: number;
+    autoCharge: false;
+    due: boolean;
+    progressOnly: boolean;
+  };
+  windows: SavedWindows | null;
+  completedSnapshot: ReportTodoSnapshotView | null;
+};
+
+async function enrichReportTodos(
+  db: QueryConnection,
+  ownerId: string,
+  brandId: string,
+  rawTodos: readonly ReportTodoRow[],
+  retests: readonly ReportRetestRow[],
+  snapshots: readonly ReportSnapshotRow[],
+  nowIso: string,
+): Promise<ReportTodoView[]> {
+  if (rawTodos.length === 0) return [];
+  const dao = new ReportDao(db);
+  const retestMap = new Map(retests.map((row) => [row.id, row]));
+  const missingRetestIds = rawTodos.map((todo) => todo.retestId).filter((id) => !retestMap.has(id));
+  if (missingRetestIds.length > 0) {
+    for (const row of await dao.listRetestsByIds(ownerId, brandId, missingRetestIds)) {
+      retestMap.set(row.id, row);
+    }
+  }
+
+  const parsedProgress = new Map(rawTodos.map((todo) => [todo.id, readTodoProgress(todo.progressJson)]));
+  const snapshotMap = new Map(snapshots.map((row) => [row.id, row]));
+  const missingSnapshotIds = rawTodos.flatMap((todo) => {
+    const id = parsedProgress.get(todo.id)?.completedSnapshotId;
+    return id && !snapshotMap.has(id) ? [id] : [];
+  });
+  if (missingSnapshotIds.length > 0) {
+    for (const row of await dao.listSnapshotsByIds(ownerId, brandId, missingSnapshotIds)) {
+      snapshotMap.set(row.id, row);
+    }
+  }
+
+  const publicationIds = [...new Set(rawTodos.flatMap((todo) => {
+    const pubId = retestMap.get(todo.retestId)?.publicationId;
+    return pubId ? [pubId] : [];
+  }))];
+  const publications = publicationIds.length > 0
+    ? await new ContentDao(db).listPublicationsByIds(ownerId, brandId, publicationIds)
+    : [];
+  const publicationMap = new Map(publications.map((row) => [row.id, row]));
+
+  return rawTodos.map((todo) => {
+    const retest = retestMap.get(todo.retestId);
+    const saved = parsedProgress.get(todo.id) ?? null;
+    const track: ReportRetestRow["track"] = retest?.track ?? "model_api";
+    const timezone = retest?.timezone ?? "Asia/Shanghai";
+    const publicationId = retest?.publicationId ?? null;
+    const pub = publicationId ? publicationMap.get(publicationId) ?? null : null;
+    const effectiveAt = pub?.effectiveAt ?? retest?.effectiveAt ?? null;
+
+    let status = todo.status;
+    let dueAt = todo.dueAt;
+    let progress: ReportTodoView["progress"];
+    if (todo.status === "done") {
+      progress = {
+        elapsedFullDays: saved?.elapsedFullDays ?? 7,
+        remainingFullDays: 0,
+        autoCharge: false,
+        due: true,
+        progressOnly: false,
+      };
+    } else if (todo.status === "cancelled") {
+      progress = {
+        elapsedFullDays: saved?.elapsedFullDays ?? 0,
+        remainingFullDays: saved?.remainingFullDays ?? 0,
+        autoCharge: false,
+        due: false,
+        progressOnly: false,
+      };
+    } else if (effectiveAt) {
+      const live = computeD7DueAt(effectiveAt, timezone, nowIso);
+      dueAt = live.dueAt;
+      status = live.due ? "due" : "scheduled";
+      progress = {
+        elapsedFullDays: live.elapsedFullDays,
+        remainingFullDays: live.remainingFullDays,
+        autoCharge: false,
+        due: live.due,
+        progressOnly: live.progressOnly,
+      };
+    } else {
+      const nowMs = Date.parse(nowIso);
+      const dueMs = Date.parse(todo.dueAt);
+      const due = Number.isFinite(nowMs) && Number.isFinite(dueMs) && nowMs >= dueMs;
+      status = due ? "due" : "scheduled";
+      progress = {
+        elapsedFullDays: saved?.elapsedFullDays ?? (due ? 7 : 0),
+        remainingFullDays: due ? 0 : (saved?.remainingFullDays ?? 7),
+        autoCharge: false,
+        due,
+        progressOnly: !due,
+      };
+    }
+
+    const windows = pub ? suggestPublicationWindows({ status: pub.status, effectiveAt: pub.effectiveAt }, timezone) : null;
+    const completedRow = saved?.completedSnapshotId ? snapshotMap.get(saved.completedSnapshotId) ?? null : null;
+    const completedSnapshot: ReportTodoSnapshotView | null = completedRow ? {
+      id: completedRow.id,
+      status: completedRow.status,
+      grade: completedRow.grade,
+      intent: completedRow.intent,
+      loopCompleted: completedRow.loopCompleted === 1,
+      createdAt: completedRow.createdAt,
+    } : null;
+
+    return {
+      ...todo,
+      status,
+      dueAt,
+      track,
+      timezone,
+      publicationId,
+      effectiveAt,
+      publication: pub ? {
+        id: pub.id,
+        pageUrl: pub.pageUrl,
+        status: pub.status,
+        effectiveAt: pub.effectiveAt,
+        evidenceGrade: pub.evidenceGrade,
+      } : null,
+      progress,
+      windows,
+      completedSnapshot,
+    };
+  });
+}
+
 export async function listReports(
   db: QueryConnection,
   ownerId: string,
@@ -717,12 +927,16 @@ export async function listReports(
   const brand = await requireOwnedBrand(db, ownerId, brandId);
   if (!brand) return { error: "NOT_FOUND" as ReportError };
   const dao = new ReportDao(db);
-  const [retests, snapshots, todos] = await Promise.all([
+  const [retests, snapshots, rawTodos] = await Promise.all([
     dao.listRetests(ownerId, brandId, limit),
     dao.listSnapshots(ownerId, brandId, limit),
     dao.listTodos(ownerId, brandId, limit),
   ]);
-  const loaded = await loadSnapshotDocuments(db, ownerId, snapshots, options);
+  const nowIso = (options.now ?? new Date()).toISOString().replace(/\.\d{3}Z$/, ".000Z");
+  const [loaded, todos] = await Promise.all([
+    loadSnapshotDocuments(db, ownerId, snapshots, options),
+    enrichReportTodos(db, ownerId, brandId, rawTodos, retests, snapshots, nowIso),
+  ]);
   const sources = Object.fromEntries(await snapshotSourceViews(db, ownerId, snapshots, documentsFromLoaded(loaded)));
   return { retests, snapshots, todos, sources };
 }

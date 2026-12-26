@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import type { PublicationStatus } from "../content/contracts";
 import { requestSavedReminderAction } from "./actions";
 import { ComparisonForm } from "./comparison-form";
+import type { ComparisonPrefill } from "./publication-selection";
 import { suggestPublicationWindows, windowSampleLimit } from "./window-observations";
 
 const fieldClass = "h-10 w-full min-w-0 max-w-full rounded-lg border bg-background px-3 text-sm";
@@ -25,6 +26,7 @@ export function ReportEntryPanel({
   publications,
   publicationId,
   publicationTimeZone,
+  initialPrefill,
   error,
   linkToComparison,
   downgraded,
@@ -34,6 +36,7 @@ export function ReportEntryPanel({
   publications: readonly ReportPublicationOption[];
   publicationId?: string;
   publicationTimeZone: string | null;
+  initialPrefill?: ComparisonPrefill;
   error: string | null;
   linkToComparison: boolean;
   downgraded: boolean;
@@ -75,6 +78,17 @@ export function ReportEntryPanel({
           publicationOptions={options}
           suggestions={suggestions}
           timezone={timezone}
+          initialPrefill={initialPrefill}
+          trackLabels={{
+            label: t("trackLabel"),
+            modelApi: t("trackModelApi"),
+            consumerUi: t("trackConsumerUi"),
+          }}
+          intentLabels={{
+            label: t("intentLabel"),
+            diagnostic: t("intentDiagnostic"),
+            businessLoop: t("intentBusinessLoop"),
+          }}
           windowLabels={{
             publication: t("publicationLabel"),
             apply: t("applyPublicationWindows"),
@@ -107,20 +121,6 @@ export function ReportEntryPanel({
           }}
         >
           <input type="hidden" name="brandId" value={brandId} />
-          <label className="grid min-w-0 gap-1 text-sm" htmlFor="comparison-track">
-            <span>{t("trackLabel")}</span>
-            <select id="comparison-track" name="track" defaultValue="model_api" className={fieldClass}>
-              <option value="model_api">{t("trackModelApi")}</option>
-              <option value="consumer_ui">{t("trackConsumerUi")}</option>
-            </select>
-          </label>
-          <label className="grid min-w-0 gap-1 text-sm" htmlFor="comparison-intent">
-            <span>{t("intentLabel")}</span>
-            <select id="comparison-intent" name="intent" defaultValue="diagnostic" className={fieldClass}>
-              <option value="diagnostic">{t("intentDiagnostic")}</option>
-              <option value="business_loop">{t("intentBusinessLoop")}</option>
-            </select>
-          </label>
         </ComparisonForm>
       </section>
       <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4" aria-labelledby="reminder-heading">

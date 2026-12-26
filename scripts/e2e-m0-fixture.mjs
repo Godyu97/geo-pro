@@ -126,6 +126,11 @@ try {
   } else if (command === "report-observations") {
     const result = await saveComparisonFixture(db, payload.userId, payload.brandId);
     process.stdout.write(JSON.stringify(result));
+  } else if (command === "report-d7-publication") {
+    const { userId, brandId, effectiveAt } = payload;
+    const publicationId = await seedVerifiedPublication(db, userId, brandId, effectiveAt ?? "2026-11-08T12:00:00.000Z");
+    const pub = await new ContentDao(db).getPublication(userId, publicationId);
+    console.log(JSON.stringify({ publicationId, pageUrl: pub?.pageUrl, effectiveAt: pub?.effectiveAt }));
   } else if (command === "report-publication-windows") {
     const { userId, brandId } = payload;
     const dao = new ContentDao(db);

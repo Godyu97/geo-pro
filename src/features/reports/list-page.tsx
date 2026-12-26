@@ -28,9 +28,9 @@ import { reportDecisionActions, type ReportDecisionAction } from "./contracts";
 import { conclusionSentence, executionSentence, visitSentences } from "./reading";
 import { ComparisonSummaryDetail, SnapshotLimitationsBlock, SnapshotScopeMeta } from "./comparison-summary-section";
 import { PrintButton } from "./print-button";
-import { PublicationSelection, RetestMonitoringLink } from "./publication-selection";
+import { PublicationSelection, RetestMonitoringLink, TodoPrefillLink, type ComparisonPrefill } from "./publication-selection";
 import { ReportEntryPanel, type ReportPublicationOption } from "./report-entry-panel";
-import { readSavedWindows, readTodoProgress } from "./window-observations";
+import { readSavedWindows, suggestPublicationWindows } from "./window-observations";
 import { m0StageGate } from "./m0-stage-gate";
 import { snapshotMetricLabels } from "./snapshot";
 import { sampleWindowLabels, snapshotReadHref, snapshotSamplesHref, SnapshotDenominators, SnapshotSampleResults } from "./snapshot-sample-section";
@@ -43,6 +43,7 @@ const actionClass = "h-auto max-w-full whitespace-normal";
 const emptyClass = "rounded-2xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground";
 const itemClass = "min-w-0 rounded-2xl border bg-card px-4 py-4 text-sm";
 const relatedClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 break-words whitespace-normal outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
+const todoOutlineLinkClass = "inline-flex min-h-10 min-w-0 max-w-full items-center justify-center rounded-lg border border-input bg-background px-3 py-2 text-center text-sm font-medium leading-5 whitespace-normal break-words outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
 export async function generateMetadata() {
   const t = await getTranslator("reports");
@@ -400,7 +401,7 @@ export default async function ReportsListPage({
   searchParams,
 }: {
   searchParams: Promise<{ brandId?: string | string[]; publicationId?: string; snapshotId?: string | string[]; error?: string; notice?: string;
-    metric?: string; question?: string; window?: string }>;
+    metric?: string; question?: string; window?: string; prefill?: string; track?: string; timezone?: string }>;
 }) {
   const session = await requireSession();
   const t = await getTranslator("reports");
@@ -492,7 +493,8 @@ export default async function ReportsListPage({
     }
     const { scope, snapshot: requestedSnapshot, view: focusedView, decisions } = focused;
     const { brandId } = scope;
-    const [canBrandDownload, isAdmin] = await Promise.all([
+    const [canWriteFocused, canBrandDownload, isAdmin] = await Promise.all([
+      authorizeBrandActor(connection, session.user.id, brandId, "write").then(Boolean),
       authorizeBrandActor(connection, session.user.id, brandId, "download").then(Boolean),
       authorizePlatformAdmin(connection, session.user.id).then(Boolean),
     ]);
@@ -544,7 +546,7 @@ export default async function ReportsListPage({
           </div>
         )}
         relatedLabel={t("relatedEntries")}
-        monitoringLink={<RetestMonitoringLink brandId={brandId} label={t("openMonitoringNew")} className={relatedClass} />}
+        monitoringLink={canWriteFocused ? <RetestMonitoringLink brandId={brandId} label={t("openMonitoringNew")} className={relatedClass} /> : undefined}
         related={relatedLinks(t, brandId, Boolean(requestedBrand))}
       >
         <article className="min-w-0 space-y-4 rounded-2xl border bg-card p-5 text-sm print:border-0 print:p-0">
@@ -678,12 +680,35 @@ export default async function ReportsListPage({
         if (row?.brandId === brandId) rows.unshift(row);
       }
       publications = rows.map((item) => ({ id: item.id, status: item.status, effectiveAt: item.effectiveAt }));
+      for (const todo of result.todos) {
+        const pub = todo.publication;
+        if (pub && !publications.some((item) => item.id === pub.id)) {
+          publications.push({ id: pub.id, status: pub.status, effectiveAt: pub.effectiveAt });
+        }
+      }
     } catch {
       console.error("reports-publication-read-failed", { brandId });
     }
     publicationTimeZone = await protocol;
   }
   const publicationId = publications.find((item) => item.id === params.publicationId)?.id;
+  let initialPrefill: ComparisonPrefill | undefined;
+  if (canWrite && params.prefill === "d7" && publicationId) {
+    const selectedPub = publications.find((item) => item.id === publicationId);
+    const prefillTz = typeof params.timezone === "string" && isTimeZone(params.timezone)
+      ? params.timezone
+      : (publicationTimeZone ?? statisticsTimeZone);
+    const windows = selectedPub ? suggestPublicationWindows(selectedPub, prefillTz) : null;
+    if (selectedPub && windows) {
+      initialPrefill = {
+        publicationId: selectedPub.id,
+        track: params.track === "consumer_ui" ? "consumer_ui" : "model_api",
+        intent: "business_loop",
+        timezone: prefillTz,
+        windows,
+      };
+    }
+  }
   let decisionRows: ReportDecisionView[] = [];
   try {
     const listed = await listBrandDecisions(connection, session.user.id, brandId, result.snapshots.map((item) => item.id));
@@ -733,7 +758,7 @@ export default async function ReportsListPage({
       )}
       primary={primary}
       relatedLabel={t("relatedEntries")}
-      monitoringLink={<RetestMonitoringLink brandId={brandId} label={t("openMonitoringNew")} className={relatedClass} />}
+      monitoringLink={canWrite ? <RetestMonitoringLink brandId={brandId} label={t("openMonitoringNew")} className={relatedClass} /> : undefined}
       related={relatedLinks(t, brandId, Boolean(requestedBrand)).filter((item) => next.snapshot || item.href !== observationsHref)}
     >
       {canWrite ? (
@@ -743,6 +768,7 @@ export default async function ReportsListPage({
             publications={publications}
             publicationId={publicationId}
             publicationTimeZone={publicationTimeZone}
+            initialPrefill={initialPrefill}
             error={actionError ? t(actionError) : null}
             linkToComparison={actionError === "SNAPSHOT_MEMBERSHIP_UNAVAILABLE"}
             downgraded={params.notice === "diagnostic-downgrade"}
@@ -799,16 +825,129 @@ export default async function ReportsListPage({
         ) : (
           <ul className="space-y-3">
             {result.todos.map((item) => {
-              const progress = item.status === "scheduled" ? readTodoProgress(item.progressJson) : null;
+              const statusLabel = item.status === "due"
+                ? t("todoStatusDue")
+                : item.status === "done"
+                  ? t("todoStatusDone")
+                  : item.status === "cancelled"
+                    ? t("todoStatusCancelled")
+                    : t("todoStatusScheduled");
+              const trackLabel = item.track === "consumer_ui" ? t("trackConsumerUi") : t("trackModelApi");
+              const dueDate = new Date(item.dueAt);
+              const dueLabel = Number.isNaN(dueDate.getTime())
+                ? item.dueAt
+                : formatDateTime(locale, dueDate, item.timezone);
+              const pub = item.publication;
+              const verifiedPub = pub && pub.effectiveAt
+                && (pub.status === "verified_public" || pub.status === "verified_manual")
+                ? pub
+                : null;
+              const effectiveDate = pub?.effectiveAt ? new Date(pub.effectiveAt) : null;
+              const effectiveLabel = effectiveDate && !Number.isNaN(effectiveDate.getTime())
+                ? formatDateTime(locale, effectiveDate, item.timezone)
+                : (pub?.effectiveAt ?? t("publicationNoEffective"));
+              const gradeLabel = pub?.evidenceGrade === "public"
+                ? t("todoGradePublic")
+                : pub?.evidenceGrade === "manual"
+                  ? t("todoGradeManual")
+                  : (pub?.status ?? "");
+              const monitoringHref = verifiedPub
+                ? `/dashboard/monitoring/new?${new URLSearchParams({ brandId, publicationId: verifiedPub.id }).toString()}`
+                : null;
+              const prefillHref = verifiedPub && item.windows
+                ? `/dashboard/reports?${new URLSearchParams({
+                  brandId,
+                  publicationId: verifiedPub.id,
+                  prefill: "d7",
+                  track: item.track,
+                  timezone: item.timezone,
+                }).toString()}#comparison-heading`
+                : null;
+              const completedSnapshotHref = item.completedSnapshot
+                ? `/dashboard/reports?${new URLSearchParams({
+                  brandId,
+                  snapshotId: item.completedSnapshot.id,
+                }).toString()}`
+                : null;
+
               return (
-                <li key={item.id} className={itemClass}>
-                  <p className="break-words font-medium">{t("todoLine", { status: item.status, due: item.dueAt })}</p>
-                  {progress ? (
-                    <p className="mt-1 break-words text-muted-foreground">
-                      {t("reminderProgress", { elapsed: progress.elapsedFullDays, remaining: progress.remainingFullDays })}
+                <li key={item.id} id={`report-todo-${item.id}`} className={`${itemClass} space-y-2`}>
+                  <p className="break-words font-medium">
+                    <span data-todo-status={item.status}>
+                      {t("todoHeaderLine", { status: statusLabel, track: trackLabel, due: dueLabel, timezone: item.timezone })}
+                    </span>
+                    {" "}
+                    <time dateTime={item.dueAt} className="sr-only">{item.dueAt}</time>
+                  </p>
+                  {pub ? (
+                    <div className="space-y-1 text-muted-foreground">
+                      <p className="[overflow-wrap:anywhere]">{t("todoPublicationUrl", { url: pub.pageUrl })}</p>
+                      <p className="break-words">
+                        {t("todoPublicationMeta", { effective: effectiveLabel, timezone: item.timezone, grade: gradeLabel })}
+                        {pub.effectiveAt ? <time dateTime={pub.effectiveAt} className="sr-only">{pub.effectiveAt}</time> : null}
+                      </p>
+                      <Link
+                        href={`/dashboard/content/publications/${pub.id}`}
+                        prefetch={false}
+                        className="inline-flex min-h-10 items-center underline underline-offset-4 outline-none focus-visible:rounded-md focus-visible:ring-3 focus-visible:ring-ring/50"
+                      >
+                        {t("todoOpenPublication")}
+                      </Link>
+                    </div>
+                  ) : null}
+                  {item.status === "scheduled" ? (
+                    <p className="break-words text-muted-foreground">
+                      {t("todoCountdown", {
+                        timezone: item.timezone,
+                        elapsed: item.progress.elapsedFullDays,
+                        remaining: item.progress.remainingFullDays,
+                      })}
                     </p>
                   ) : null}
-                  <p className="mt-1 text-muted-foreground">{t("noAutoCharge")}</p>
+                  {item.status === "done" && item.completedSnapshot && completedSnapshotHref ? (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <p className="break-words text-muted-foreground">
+                        {t("todoCompletedSnapshot", { grade: item.completedSnapshot.grade })}
+                      </p>
+                      <Link
+                        href={completedSnapshotHref}
+                        prefetch={false}
+                        className="inline-flex min-h-10 items-center underline underline-offset-4 outline-none focus-visible:rounded-md focus-visible:ring-3 focus-visible:ring-ring/50"
+                      >
+                        {t("todoOpenSnapshot")}
+                      </Link>
+                    </div>
+                  ) : null}
+                  {canWrite && verifiedPub && monitoringHref ? (
+                    item.status === "scheduled" ? (
+                      <div>
+                        <Button asChild variant="outline" className={actionClass}>
+                          <Link href={monitoringHref} prefetch={false}>{t("todoPrecheckMonitoring")}</Link>
+                        </Button>
+                      </div>
+                    ) : item.status === "due" ? (
+                      <div className="flex flex-wrap gap-2">
+                        <Button asChild className={actionClass}>
+                          <Link href={monitoringHref} prefetch={false}>{t("todoStartRetestMonitoring")}</Link>
+                        </Button>
+                        {prefillHref && item.windows ? (
+                          <TodoPrefillLink
+                            href={prefillHref}
+                            preset={{
+                              publicationId: verifiedPub.id,
+                              track: item.track,
+                              intent: "business_loop",
+                              timezone: item.timezone,
+                              windows: item.windows,
+                            }}
+                            label={t("todoPrefillComparison")}
+                            className={todoOutlineLinkClass}
+                          />
+                        ) : null}
+                      </div>
+                    ) : null
+                  ) : null}
+                  <p className="text-muted-foreground">{t("noAutoCharge")}</p>
                 </li>
               );
             })}
@@ -917,8 +1056,9 @@ export default async function ReportsListPage({
   const verifiedIds = publications
     .filter((item) => item.effectiveAt && (item.status === "verified_public" || item.status === "verified_manual"))
     .map((item) => item.id);
+  const selectionKey = `${publicationId ?? brandId}:${initialPrefill ? `${initialPrefill.track}:${initialPrefill.timezone}:d7` : "default"}`;
   return (
-    <PublicationSelection key={publicationId ?? brandId} initialId={publicationId} verifiedIds={verifiedIds}>
+    <PublicationSelection key={selectionKey} initialId={publicationId} verifiedIds={verifiedIds}>
       {canvas}
     </PublicationSelection>
   );

@@ -110,7 +110,10 @@ const progressRecord = z.object({
   elapsedFullDays: z.number().int().nonnegative(),
   remainingFullDays: z.number().int().nonnegative(),
   autoCharge: z.literal(false),
+  completedSnapshotId: z.string().uuid().optional(),
+  completedAt: z.string().optional(),
 });
+export type TodoProgress = z.infer<typeof progressRecord>;
 
 export function readTodoProgress(progressJson: string) {
   try {

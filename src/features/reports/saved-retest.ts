@@ -18,7 +18,7 @@ import {
   reviseReport,
   type SnapshotStorageOptions,
 } from "./commands.ts";
-import { resolveLoopGate } from "./rules.ts";
+import { computeD7DueAt, isD7WindowNotDue, resolveLoopGate } from "./rules.ts";
 import { loadSnapshotComparisons } from "./snapshot-comparisons.ts";
 import { readFrozenSnapshotWindows } from "./snapshot-membership.ts";
 import { inspectWindowBounds, orderedWindowBounds, readSavedWindows, windowObservationsQuery, windowSampleLimit, type SavedWindows, type WindowRangeError } from "./window-observations.ts";
@@ -195,6 +195,17 @@ export async function requestSavedComparison(
   const range = await comparisonRange(db, ownerId, input);
   if (range.error) return { error: range.error };
   const { publication, windows, gate, effectiveAt } = range;
+  const bounds = orderedWindowBounds(windows, input.timezone, effectiveAt);
+  if (bounds.error) return { error: bounds.error };
+  const now = clock();
+  if (gate.allowedIntent === "business_loop" && isD7WindowNotDue({
+    effectiveAt,
+    timezone: input.timezone,
+    afterEndExclusiveMs: bounds.after.endExclusive,
+    nowIso: now,
+  })) {
+    return { error: "WINDOW_NOT_DUE" as ReportError };
+  }
   const ids = await windowIds(
     db, ownerId, input.brandId, input.track, input.timezone, windows, effectiveAt,
   );
@@ -213,7 +224,6 @@ export async function requestSavedComparison(
   }
 
   const comparison = metrics.comparisons.recommendation_rate.result;
-  const now = clock();
   const retestId = randomUUID();
   await dao.insertRetest({
     id: retestId,
@@ -259,7 +269,10 @@ export async function requestSavedReminder(
   if (!brand) return { error: "NOT_FOUND" as ReportError };
   const publication = await publicationEffect(db, ownerId, input.brandId, input.publicationId);
   if ("error" in publication) return { error: publication.error };
-  if (!publication.effectiveAt || !publication.publicationId) return { error: "LOOP_NOT_READY" as ReportError };
+  if (!publication.effectiveAt || !publication.publicationId
+    || (publication.status !== "verified_public" && publication.status !== "verified_manual")) {
+    return { error: "LOOP_NOT_READY" as ReportError };
+  }
   if (!isTimeZone(input.timezone)) return { error: "INVALID_INPUT" as ReportError };
   return requestRetest(db, actorId, {
     action: "request-retest",
@@ -302,7 +315,14 @@ export async function generateSavedSnapshot(
   const dao = new ReportDao(db);
   const retest = await dao.findRetest(ownerId, input.retestId);
   if (!retest || retest.brandId !== input.brandId) return { error: "NOT_FOUND" as ReportError };
-  if (retest.kind === "d7_reminder" || (retest.status !== "completed" && retest.status !== "inconclusive")) {
+  if (retest.kind === "d7_reminder") {
+    const now = (clock ?? (() => new Date().toISOString().replace(/\.\d{3}Z$/, ".000Z")))();
+    if (retest.effectiveAt && !computeD7DueAt(retest.effectiveAt, retest.timezone, now).due) {
+      return { error: "WINDOW_NOT_DUE" as ReportError };
+    }
+    return { error: "CONFLICT" as ReportError };
+  }
+  if (retest.status !== "completed" && retest.status !== "inconclusive") {
     return { error: "CONFLICT" as ReportError };
   }
   if (await dao.findCreatedSnapshotForRetest(ownerId, retest.id)) return { error: "CONFLICT" as ReportError };

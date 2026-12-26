@@ -100,7 +100,7 @@ await writeFile(brandService, brandServiceSource.replace(intakeRead, `export asy
 
 const evidenceCommands = path.join(fixture, "src/features/evidence/commands.ts");
 const evidenceSource = await readFile(evidenceCommands, "utf8");
-const evidenceRead = "  const observation = await dao.observationForOwner(ownerId, observationId);\n  if (!observation) return null;";
+const evidenceRead = "  const found = await dao.observationWithBrandForOwner(ownerId, observationId);\n  if (!found) return null;";
 assert.ok(evidenceSource.includes(evidenceRead));
 await writeFile(evidenceCommands, evidenceSource.replace(evidenceRead, `  const probe = (await (await import("next/headers")).cookies()).get("geo-evidence-read")?.value;
   if (probe === "slow-unavailable") {
@@ -115,17 +115,23 @@ const briefRead = `export async function readBriefDetail(
   db: DatabaseConnection,
   ownerId: string,
   briefId: string,
+  fromVersion?: string | string[],
 ) {
+  const source = brandIdSchema.optional().safeParse(fromVersion);
+  if (!source.success) return denied("NOT_FOUND");
   const dao = new ContentDao(db);`;
 assert.ok(briefSource.includes(briefRead));
 await writeFile(briefCommands, briefSource.replace(briefRead, `export async function readBriefDetail(
   db: DatabaseConnection,
   ownerId: string,
   briefId: string,
+  fromVersion?: string | string[],
 ) {
   if ((await (await import("next/headers")).cookies()).get("geo-content-brief-unavailable")?.value === "1") {
     throw new Error("Private content brief fixture failure");
   }
+  const source = brandIdSchema.optional().safeParse(fromVersion);
+  if (!source.success) return denied("NOT_FOUND");
   const dao = new ContentDao(db);`));
 
 const batchRead = `export async function readBatch(
@@ -149,6 +155,7 @@ const versionRead = `export async function readContentVersion(
   db: DatabaseConnection,
   actorId: string,
   versionId: string,
+  clock: Clock = () => new Date().toISOString(),
 ) {
   const dao = new ContentDao(db);`;
 assert.ok((await readFile(briefCommands, "utf8")).includes(versionRead));
@@ -156,6 +163,7 @@ await writeFile(briefCommands, (await readFile(briefCommands, "utf8")).replace(v
   db: DatabaseConnection,
   actorId: string,
   versionId: string,
+  clock: Clock = () => new Date().toISOString(),
 ) {
   if ((await (await import("next/headers")).cookies()).get("geo-content-version-unavailable")?.value === "1") {
     throw new Error("Private content version fixture failure");
@@ -237,6 +245,7 @@ await writeFile(briefCommands, (await readFile(briefCommands, "utf8")).replace(v
 )));
 
 const reportCommands = path.join(fixture, "src/features/reports/commands.ts");
+const reportClock = '(await (await import("next/headers")).cookies()).get("geo-reports-clock")?.value';
 const reportList = `export async function listReports(
   db: QueryConnection,
   ownerId: string,
@@ -245,8 +254,26 @@ const reportList = `export async function listReports(
   options: SnapshotStorageOptions = {},
 ) {
   const adopted = await authorizeBrandViewer(db, ownerId, brandId);`;
-assert.ok((await readFile(reportCommands, "utf8")).includes(reportList));
-await writeFile(reportCommands, (await readFile(reportCommands, "utf8")).replace(reportList, `export async function listReports(
+const reportRequestRetest = `export async function requestRetest(
+  db: QueryConnection,
+  actorId: string,
+  input: RequestRetestInput,
+  clock: Clock = defaultClock,
+) {`;
+const reportGenerate = `export async function generateReport(
+  db: DatabaseConnection,
+  actorId: string,
+  input: GenerateReportInput,
+  clock: Clock = defaultClock,
+  options: SnapshotStorageOptions = {},
+  frozenMembership?: SnapshotMembership,
+) {`;
+const reportCommandsSource = await readFile(reportCommands, "utf8");
+assert.ok(reportCommandsSource.includes(reportList));
+assert.ok(reportCommandsSource.includes(reportRequestRetest));
+assert.ok(reportCommandsSource.includes(reportGenerate));
+await writeFile(reportCommands, reportCommandsSource
+  .replace(reportList, `export async function listReports(
   db: QueryConnection,
   ownerId: string,
   brandId: string,
@@ -256,7 +283,50 @@ await writeFile(reportCommands, (await readFile(reportCommands, "utf8")).replace
   if ((await (await import("next/headers")).cookies()).get("geo-reports-unavailable")?.value === "1") {
     throw new Error("Private report fixture failure");
   }
-  const adopted = await authorizeBrandViewer(db, ownerId, brandId);`));
+  const fixtureNow = ${reportClock};
+  if (fixtureNow && !options.now) options = { ...options, now: new Date(fixtureNow) };
+  const adopted = await authorizeBrandViewer(db, ownerId, brandId);`)
+  .replace(reportRequestRetest, `${reportRequestRetest}
+  const fixtureInstant = ${reportClock};
+  if (fixtureInstant) clock = () => fixtureInstant;`)
+  .replace(reportGenerate, `${reportGenerate}
+  const fixtureInstant = ${reportClock};
+  if (fixtureInstant) clock = () => fixtureInstant;`));
+
+const savedRetest = path.join(fixture, "src/features/reports/saved-retest.ts");
+const savedRetestSource = await readFile(savedRetest, "utf8");
+const savedComparisonFn = `export async function requestSavedComparison(
+  db: DatabaseConnection,
+  actorId: string,
+  input: SavedComparisonInput,
+  clock: Clock = () => new Date().toISOString().replace(/\\.\\d{3}Z$/, ".000Z"),
+) {`;
+const savedReminderFn = `export async function requestSavedReminder(
+  db: QueryConnection,
+  actorId: string,
+  input: SavedReminderInput,
+  clock?: Clock,
+) {`;
+const savedGenerateFn = `export async function generateSavedSnapshot(
+  db: DatabaseConnection,
+  actorId: string,
+  input: SavedGenerateInput,
+  clock?: Clock,
+  options: SnapshotStorageOptions = {},
+) {`;
+assert.ok(savedRetestSource.includes(savedComparisonFn));
+assert.ok(savedRetestSource.includes(savedReminderFn));
+assert.ok(savedRetestSource.includes(savedGenerateFn));
+await writeFile(savedRetest, savedRetestSource
+  .replace(savedComparisonFn, `${savedComparisonFn}
+  const fixtureInstant = ${reportClock};
+  if (fixtureInstant) clock = () => fixtureInstant;`)
+  .replace(savedReminderFn, `${savedReminderFn}
+  const fixtureInstant = ${reportClock};
+  if (fixtureInstant) clock = () => fixtureInstant;`)
+  .replace(savedGenerateFn, `${savedGenerateFn}
+  const fixtureInstant = ${reportClock};
+  if (fixtureInstant) clock = () => fixtureInstant;`));
 
 const observationCommands = path.join(fixture, "src/features/formal-retest/commands.ts");
 const observationList = "export async function listFormalObservations(db: DatabaseConnection, actorId: string, brandId: string) {";
@@ -451,7 +521,7 @@ ${demoRead}`));
 
 const monitoringService = path.join(fixture, "src/features/monitoring/service.ts");
 const monitoringSource = await readFile(monitoringService, "utf8");
-const runRead = "export async function readOwnedRun(ownerId: string, runId: string) {\n  try {";
+const runRead = "export async function readOwnedRun(actorId: string, runId: string) {\n  try {";
 assert.ok(monitoringSource.includes(runRead));
 await writeFile(monitoringService, monitoringSource.replace(runRead, `${runRead}
     if ((await (await import("next/headers")).cookies()).get("geo-run-read")?.value === "slow-unavailable") {
@@ -537,7 +607,7 @@ await writeFile(protocolCommands, protocolSource
 
 const usageActivity = path.join(fixture, "src/features/monitoring/activity.ts");
 const usageSource = await readFile(usageActivity, "utf8");
-const usageRead = "export async function readOwnerUsage(connection: DatabaseConnection, ownerId: string, filter: UsageFilter) {\n  try {";
+const usageRead = "export async function readOwnerUsage(connection: DatabaseConnection, actorId: string, filter: UsageFilter) {\n  try {";
 assert.ok(usageSource.includes(usageRead));
 await writeFile(usageActivity, usageSource.replace(usageRead, `${usageRead}
     if ((await (await import("next/headers")).cookies()).get("geo-usage-read")?.value === "slow-unavailable") {
