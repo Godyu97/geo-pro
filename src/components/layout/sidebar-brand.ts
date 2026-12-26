@@ -21,11 +21,17 @@ function validBrandId(raw: string | undefined) {
   return parsed.success ? parsed.data : undefined;
 }
 
-/** Extracts a single valid brand UUID from `/dashboard/brands/[id]` or `?brandId=…`. */
-export function resolveSidebarBrandId(pathname: string, brandIds: readonly string[]) {
+/** Extracts a single valid brand UUID from `/dashboard/brands/[id]`, authorized resource context, or `?brandId=…`. */
+export function resolveSidebarBrandId(
+  pathname: string,
+  brandIds: readonly string[],
+  contextBrandId?: string | null,
+) {
   const pathMatch = normalizeWorkspacePath(pathname).match(brandRoutePattern);
   const pathBrandId = validBrandId(pathMatch?.[1]);
   if (pathBrandId) return pathBrandId;
+  const resourceBrandId = validBrandId(contextBrandId ?? undefined);
+  if (resourceBrandId) return resourceBrandId;
   return brandIds.length === 1 ? validBrandId(brandIds[0]) : undefined;
 }
 

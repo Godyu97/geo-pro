@@ -7,6 +7,7 @@ import { ArrowUpRight, ClipboardList, LayoutDashboard, CircleHelp, Settings, Shi
 import { BrandMark } from "@/components/layout/brand-mark";
 import { getModuleLinks, workspaceEntryHrefs } from "@/components/layout/module-links";
 import { resolveSidebarBrandId, sidebarEntryHref } from "@/components/layout/sidebar-brand";
+import { useWorkspaceResourceBrandId } from "@/components/layout/workspace-brand-context";
 import { isWorkspaceSectionActive } from "@/components/layout/workspace-section";
 import {
   Sidebar,
@@ -46,7 +47,8 @@ export function AppSidebar({ messages, modules, brandIntake, isPlatformAdmin = f
   const moduleLinks = getModuleLinks(modules);
   const { setOpenMobile } = useSidebar();
   const pathname = usePathname();
-  const brandId = resolveSidebarBrandId(pathname, useSearchParams().getAll("brandId"));
+  const contextBrandId = useWorkspaceResourceBrandId(pathname);
+  const brandId = resolveSidebarBrandId(pathname, useSearchParams().getAll("brandId"), contextBrandId);
   const sectionActive = (section: string) => isWorkspaceSectionActive(pathname, section);
 
   return (

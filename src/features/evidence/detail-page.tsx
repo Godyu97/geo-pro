@@ -9,6 +9,7 @@ import { formatMinorUnits } from "../monitoring/format";
 import { publicationCitationReturn, publicationCitationsPath } from "../content/publication-citation-scope";
 import { canReturnToPublicationCitations } from "../content/publication-citations";
 import { Button } from "@/components/ui/button";
+import { WorkspaceBrandSync } from "@/components/layout/workspace-brand-context";
 import { WorkspaceFragmentFocus } from "@/components/layout/workspace-fragment-focus";
 import { listActionDrafts } from "../optimization/action-drafts";
 import { generateOptimizationAction } from "../optimization/actions";
@@ -125,6 +126,7 @@ export default async function EvidenceDetailPage({
   const hasCitationPassages = Object.keys(citationPassages).length > 0;
   const content = (
     <div className="min-w-0 space-y-6">
+      <WorkspaceBrandSync brandId={observation.brandId} />
       <header className="min-w-0 space-y-3">
         <h1 className="wrap-anywhere text-2xl font-semibold tracking-tight">{t("title")}</h1>
         <p className="max-w-2xl text-sm leading-7 text-muted-foreground">{t("description")}</p>

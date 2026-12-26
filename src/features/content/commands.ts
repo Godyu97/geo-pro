@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
+import { normalizeWorkspacePath } from "../../components/layout/workspace-section.ts";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
 import {
   fetchPublicPage,
@@ -1326,6 +1327,43 @@ function buildVersionImageOptions({
     });
   }
   return options;
+}
+
+const contentVersionPathPattern = /^\/dashboard\/content\/versions\/([^/]+)$/;
+
+export async function resolveContentVersionBrand(
+  db: QueryConnection,
+  actorId: string,
+  requestPath: string | null,
+): Promise<
+  | { status: "matched"; pathname: string; brandId: string }
+  | { status: "unavailable" }
+  | { status: "ignored" }
+> {
+  if (!requestPath) return { status: "ignored" };
+  const url = new URL(requestPath, "http://localhost");
+  const normPath = normalizeWorkspacePath(url.pathname);
+  const match = contentVersionPathPattern.exec(normPath);
+  if (!match) return { status: "ignored" };
+  let versionId: string;
+  try {
+    versionId = decodeURIComponent(match[1]);
+  } catch {
+    return { status: "unavailable" };
+  }
+  if (!versionId || versionId.length > 128) return { status: "unavailable" };
+  try {
+    const identity = await new ContentDao(db).contentVersionIdentity(versionId);
+    if (!identity) return { status: "unavailable" };
+    const scope = await authorizeBrandViewer(db, actorId, identity.brandId);
+    const ownerId = scope?.ownerId ?? await delegatedOwnerId(db, actorId, identity.brandId, "content");
+    if (ownerId !== identity.ownerId) return { status: "unavailable" };
+    const brand = await new BrandDao(db).owned(ownerId, identity.brandId);
+    if (!brand) return { status: "unavailable" };
+    return { status: "matched", pathname: normPath, brandId: identity.brandId };
+  } catch {
+    return { status: "ignored" };
+  }
 }
 
 export async function readContentVersion(

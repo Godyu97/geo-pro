@@ -54,6 +54,14 @@ test("sidebar resolves single valid brandId from brand paths or query and scopes
   assert.equal(resolveSidebarBrandId("/dashboard/monitoring/overview", ["not-a-uuid"]), undefined);
   assert.equal(resolveSidebarBrandId("/dashboard/monitoring/overview", [brandId, otherId]), undefined);
 
+  assert.equal(resolveSidebarBrandId("/dashboard/monitoring/evidence/obs-1", [], brandId), brandId);
+  assert.equal(resolveSidebarBrandId("/dashboard/content/versions/ver-1", [], brandId), brandId);
+  assert.equal(resolveSidebarBrandId("/dashboard/monitoring/evidence/obs-1", [otherId], brandId), brandId);
+  assert.equal(resolveSidebarBrandId("/dashboard/content/versions/ver-1", [otherId], brandId), brandId);
+  assert.equal(resolveSidebarBrandId(`/dashboard/brands/${otherId}/facts`, [], brandId), otherId);
+  assert.equal(resolveSidebarBrandId("/dashboard/monitoring/evidence/obs-1", [], "not-a-uuid"), undefined);
+  assert.equal(resolveSidebarBrandId("/dashboard/monitoring/evidence/obs-1", [otherId], "not-a-uuid"), otherId);
+
   const scopedEntries = [
     ["monitoring", "/dashboard/monitoring/overview"],
     ["prompts", "/dashboard/brands/questions"],

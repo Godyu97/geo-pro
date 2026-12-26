@@ -8,6 +8,7 @@ import { formatNumber } from "@/lib/i18n/format";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { WorkspaceBrandSync } from "@/components/layout/workspace-brand-context";
 import {
   exportConfirmAction,
   exportPreflightAction,
@@ -375,6 +376,7 @@ export default async function ContentVersionPage({
       relatedLabel={t("relatedEntries")}
       related={links}
     >
+      <WorkspaceBrandSync brandId={version.brandId} />
       {previewOpen && <ExternalActionPreview db={db} actorId={session.user.id} version={version} />}
       <section className="min-w-0 space-y-2">
         <h2 className="text-lg font-semibold">{t("titleField")}</h2>

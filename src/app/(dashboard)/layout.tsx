@@ -7,6 +7,7 @@ import { AppSidebar } from "@/components/layout/app-sidebar";
 import { BrandSwitcher } from "@/components/layout/brand-switcher";
 import { SessionMonitor } from "@/components/layout/session-monitor";
 import { WorkspaceAccountControls } from "@/components/layout/workspace-account-controls";
+import { WorkspaceBrandProvider } from "@/components/layout/workspace-brand-context";
 import { WorkspaceLocation } from "@/components/layout/workspace-location";
 import type { WorkspaceSectionId } from "@/components/layout/workspace-section";
 import {
@@ -23,9 +24,11 @@ import { assistantBrandUnavailable } from "@/features/assistant/brand-access";
 import { brandIntakeOrigin } from "@/features/brands/intake";
 import { feedbackBrandUnavailable } from "@/features/business-feedback/workspace";
 import { calendarBrandUnavailable } from "@/features/content/calendar-workspace";
+import { resolveContentVersionBrand } from "@/features/content/commands";
 import { publicationCitationPathUnavailable } from "@/features/content/publication-citations";
 import { dataConnectionsBrandUnavailable } from "@/features/data-connections/brand-access";
 import { entityBrandUnavailable } from "@/features/entity-accuracy/access";
+import { resolveEvidenceDetailBrand } from "@/features/evidence/commands";
 import { retestBrandUnavailable } from "@/features/formal-retest/workspace";
 import { localPresenceBrandUnavailable } from "@/features/local-presence/brand-access";
 import { questionEntryBrandUnavailable } from "@/features/prompts/service";
@@ -59,6 +62,13 @@ export default async function DashboardLayout({
     || await calendarBrandUnavailable(user.id, requestPath)
     || await publicationCitationPathUnavailable(connection, user.id, requestPath)
     || await scopedWorkspaceBrandUnavailable(connection, user.id, requestPath)) notFound();
+  const detailBrand = await resolveEvidenceDetailBrand(connection, user.id, requestPath)
+    .then((res) => (res.status === "ignored" ? resolveContentVersionBrand(connection, user.id, requestPath) : res))
+    .catch(() => ({ status: "ignored" as const }));
+  if (detailBrand.status === "unavailable") notFound();
+  const initialResourceBrand = detailBrand.status === "matched"
+    ? { pathname: detailBrand.pathname, brandId: detailBrand.brandId }
+    : null;
   const [isPlatformAdmin, brandContext] = await Promise.all([
     getUserPlatformRole(connection, user.id)
       .then((role) => role === "admin")
@@ -93,39 +103,41 @@ export default async function DashboardLayout({
 
   return (
     <TooltipProvider>
-      <SidebarProvider>
-        <AppSidebar messages={messages.dashboard} modules={messages.modules} brandIntake={brandIntake} isPlatformAdmin={isPlatformAdmin} />
-        <SidebarInset className="min-w-0 bg-background print:bg-white">
-          <SessionMonitor userId={user.id} />
-          <header className="flex min-h-18 flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-3 sm:px-8 print:hidden">
-            <div className="flex min-w-0 flex-wrap items-center gap-3">
-              <SidebarTrigger aria-label={t("toggleSidebar")} />
-              <Separator orientation="vertical" className="h-5!" />
-              <WorkspaceLocation currentLocation={t("currentLocation")} labels={locationLabels} />
-              <Separator orientation="vertical" className="hidden h-5! sm:block" />
-              <BrandSwitcher
-                brands={brandContext.brands}
-                defaultBrandId={brandContext.defaultBrandId}
-                loaded={brandContext.loaded}
-                brandIntake={brandIntake}
-                messages={messages.dashboard}
-              />
-            </div>
-            <div className="flex min-w-0 flex-wrap items-center gap-3">
-              <span className="hidden max-w-36 truncate text-xs text-muted-foreground sm:inline">
-                {user.name}
-              </span>
-              <WorkspaceAccountControls />
-            </div>
-          </header>
-          <main
-            id="main-content"
-            className="mx-auto w-full max-w-6xl p-5 sm:p-8 lg:p-10 print:max-w-none print:p-0"
-          >
-            {children}
-          </main>
-        </SidebarInset>
-      </SidebarProvider>
+      <WorkspaceBrandProvider initialResourceBrand={initialResourceBrand}>
+        <SidebarProvider>
+          <AppSidebar messages={messages.dashboard} modules={messages.modules} brandIntake={brandIntake} isPlatformAdmin={isPlatformAdmin} />
+          <SidebarInset className="min-w-0 bg-background print:bg-white">
+            <SessionMonitor userId={user.id} />
+            <header className="flex min-h-18 flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-3 sm:px-8 print:hidden">
+              <div className="flex min-w-0 flex-wrap items-center gap-3">
+                <SidebarTrigger aria-label={t("toggleSidebar")} />
+                <Separator orientation="vertical" className="h-5!" />
+                <WorkspaceLocation currentLocation={t("currentLocation")} labels={locationLabels} />
+                <Separator orientation="vertical" className="hidden h-5! sm:block" />
+                <BrandSwitcher
+                  brands={brandContext.brands}
+                  defaultBrandId={brandContext.defaultBrandId}
+                  loaded={brandContext.loaded}
+                  brandIntake={brandIntake}
+                  messages={messages.dashboard}
+                />
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-3">
+                <span className="hidden max-w-36 truncate text-xs text-muted-foreground sm:inline">
+                  {user.name}
+                </span>
+                <WorkspaceAccountControls />
+              </div>
+            </header>
+            <main
+              id="main-content"
+              className="mx-auto w-full max-w-6xl p-5 sm:p-8 lg:p-10 print:max-w-none print:p-0"
+            >
+              {children}
+            </main>
+          </SidebarInset>
+        </SidebarProvider>
+      </WorkspaceBrandProvider>
     </TooltipProvider>
   );
 }

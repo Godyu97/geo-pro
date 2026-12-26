@@ -63,6 +63,45 @@ test("resolveActiveBrandId prefers authorized URL brand, then default brand on b
     accessibleBrandIds: [brandA],
     defaultBrandId: brandA,
   }), brandA);
+
+  // Detail routes with authorized contextBrandId select the resource brand over defaultBrandId or tampered query.
+  assert.equal(resolveActiveBrandId({
+    pathname: "/dashboard/monitoring/evidence/obs-1",
+    brandIds: [],
+    contextBrandId: brandA,
+    accessibleBrandIds: accessible,
+    defaultBrandId: brandB,
+  }), brandA);
+  assert.equal(resolveActiveBrandId({
+    pathname: "/dashboard/content/versions/ver-1",
+    brandIds: [],
+    contextBrandId: brandA,
+    accessibleBrandIds: accessible,
+    defaultBrandId: brandB,
+  }), brandA);
+  assert.equal(resolveActiveBrandId({
+    pathname: "/dashboard/monitoring/evidence/obs-1",
+    brandIds: [brandB],
+    contextBrandId: brandA,
+    accessibleBrandIds: accessible,
+    defaultBrandId: brandB,
+  }), brandA);
+
+  // Unauthorized or cross-group admin contextBrandId resolves to null for multi-brand and single-brand users.
+  assert.equal(resolveActiveBrandId({
+    pathname: "/dashboard/monitoring/evidence/obs-1",
+    brandIds: [],
+    contextBrandId: outsiderBrand,
+    accessibleBrandIds: accessible,
+    defaultBrandId: brandB,
+  }), null);
+  assert.equal(resolveActiveBrandId({
+    pathname: "/dashboard/content/versions/ver-1",
+    brandIds: [],
+    contextBrandId: outsiderBrand,
+    accessibleBrandIds: [brandA],
+    defaultBrandId: brandA,
+  }), null);
 });
 
 test("buildBrandSwitchHref stays on module, replaces brandId or [id], and strips brand-specific params", () => {

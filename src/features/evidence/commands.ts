@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
+import { normalizeWorkspacePath } from "../../components/layout/workspace-section.ts";
 import { officialCitationRange, parseOfficialReceipt, type OfficialCitation } from "../../lib/ai/official-sampling.ts";
 import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
@@ -1165,6 +1166,43 @@ export async function reviseAnalysis(
 
 export function canReadOriginalAnswer(role: BrandScope["role"] | null, isPlatformAdmin = false) {
   return isPlatformAdmin || (role !== null && role !== "read_only");
+}
+
+const evidenceDetailPathPattern = /^\/dashboard\/monitoring\/evidence\/([^/]+)$/;
+
+export type DetailBrandResolution =
+  | { status: "matched"; pathname: string; brandId: string }
+  | { status: "unavailable" }
+  | { status: "ignored" };
+
+export async function resolveEvidenceDetailBrand(
+  db: QueryConnection,
+  actorId: string,
+  requestPath: string | null,
+): Promise<DetailBrandResolution> {
+  if (!requestPath) return { status: "ignored" };
+  const url = new URL(requestPath, "http://localhost");
+  const normPath = normalizeWorkspacePath(url.pathname);
+  const match = evidenceDetailPathPattern.exec(normPath);
+  if (!match) return { status: "ignored" };
+  let observationId: string;
+  try {
+    observationId = decodeURIComponent(match[1]);
+  } catch {
+    return { status: "unavailable" };
+  }
+  if (!observationId || observationId.length > 128) return { status: "unavailable" };
+  try {
+    const identity = await new EvidenceDao(db).observationIdentity(observationId);
+    if (!identity) return { status: "unavailable" };
+    const adopted = await authorizeBrandViewer(db, actorId, identity.brandId);
+    if (!adopted || !canReadOriginalAnswer(adopted.role, adopted.isPlatformAdmin) || adopted.ownerId !== identity.ownerId) {
+      return { status: "unavailable" };
+    }
+    return { status: "matched", pathname: normPath, brandId: identity.brandId };
+  } catch {
+    return { status: "ignored" };
+  }
 }
 
 function citationPassages(answer: string, saved: CitationRow[], captured: OfficialCitation[]) {

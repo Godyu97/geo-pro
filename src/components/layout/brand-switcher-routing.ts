@@ -35,15 +35,17 @@ const crossBrandQueryKeys = new Set([
 export function resolveActiveBrandId({
   pathname,
   brandIds,
+  contextBrandId,
   accessibleBrandIds,
   defaultBrandId,
 }: {
   pathname: string;
   brandIds: readonly string[];
+  contextBrandId?: string | null;
   accessibleBrandIds: readonly string[];
   defaultBrandId: string | null;
 }): string | null {
-  const urlBrandId = resolveSidebarBrandId(pathname, brandIds);
+  const urlBrandId = resolveSidebarBrandId(pathname, brandIds, contextBrandId);
   if (urlBrandId) {
     return accessibleBrandIds.includes(urlBrandId) ? urlBrandId : null;
   }

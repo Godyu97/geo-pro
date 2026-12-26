@@ -6,6 +6,7 @@ import { Building2, CheckIcon, ChevronsUpDown } from "lucide-react";
 import { cn } from "cn";
 
 import { buildBrandSwitchHref, resolveActiveBrandId } from "@/components/layout/brand-switcher-routing";
+import { useWorkspaceResourceBrandId } from "@/components/layout/workspace-brand-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -60,6 +61,7 @@ export function BrandSwitcher({
   const router = useRouter();
   const pathname = usePathname() ?? "/dashboard";
   const searchParams = useSearchParams();
+  const contextBrandId = useWorkspaceResourceBrandId(pathname);
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
 
@@ -84,6 +86,28 @@ export function BrandSwitcher({
 
   if (brands.length === 1) {
     const only = brands[0]!;
+    const activeBrandId = resolveActiveBrandId({
+      pathname,
+      brandIds: searchParams.getAll("brandId"),
+      contextBrandId,
+      accessibleBrandIds: [only.brandId],
+      defaultBrandId,
+    });
+    if (activeBrandId !== only.brandId) {
+      return (
+        <Link
+          href="/dashboard/brands"
+          prefetch={false}
+          aria-label={t("brandSwitcherLabel")}
+          data-brand-switcher="single"
+          data-current-brand-id=""
+          className="inline-flex min-h-9 max-w-full min-w-0 items-center gap-2 rounded-lg border border-dashed bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          <Building2 className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">{t("brandSwitcherSelect")}</span>
+        </Link>
+      );
+    }
     return (
       <Link
         href={`/dashboard/brands/${encodeURIComponent(only.brandId)}`}
@@ -110,6 +134,7 @@ export function BrandSwitcher({
   const activeBrandId = resolveActiveBrandId({
     pathname,
     brandIds: searchParams.getAll("brandId"),
+    contextBrandId,
     accessibleBrandIds: brands.map((brand) => brand.brandId),
     defaultBrandId,
   });
