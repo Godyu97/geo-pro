@@ -25,6 +25,8 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import { completeManualEvidence, readObservation } from "../../src/features/evidence/commands.ts";
 import { readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
 import { PromptDao } from "../../src/features/prompts/dao.ts";
+import { scopedWorkspaceBrandUnavailable } from "../../src/features/team-access/brand-scope.ts";
+import { changePlatformRole } from "../../src/features/team-access/platform-role.ts";
 import { memoryCache } from "../../src/lib/cache/store.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
@@ -738,6 +740,254 @@ for (const kind of ["sqlite", "postgresql"]) {
       const manualDetail = await readObservation(db, owner, manualObsId);
       assert.equal(manualDetail.observation.captureMethod, "manual");
       assert.equal(manualDetail.observation.sourceMode, "consumer_ui");
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test(`${kind}: cross-group admin reads non-empty capture sheets read-only while read_only masks originals and writes are denied`, async () => {
+    const fixture = await testDatabase(kind);
+    try {
+      const db = fixture.connection;
+      const cache = memoryCache();
+      const [owner, member, readonlyUser, outsider, admin] = await Promise.all([
+        account(db),
+        account(db),
+        account(db),
+        account(db),
+        account(db),
+      ]);
+      const adminBoot = await changePlatformRole(db, {
+        action: "grant",
+        operatorId: admin,
+        userId: admin,
+        reason: "initial-setup",
+      });
+      assert.equal(adminBoot.status, "allowed");
+
+      const brand = randomUUID();
+      const brands = new BrandDao(db);
+      await brands.insertBrand(owner, brand, time);
+      await brands.insertVersion(brand, 1, {
+        name: "GeoPro 跨组采集核验",
+        description: "用于跨组管理员只读核查采集题单的双库隔离测试",
+        website: "https://capture-cross-group.example.com",
+        aliases: ["GeoPro"],
+        region: "CN",
+        language: "zh-CN",
+        competitors: [],
+        questions: [],
+      }, time);
+
+      await queryWithParameters(
+        db,
+        `INSERT INTO brand_member_grant (id, user_id, brand_id, role, active, expires_at, created_at, revoked_at)
+         VALUES (?, ?, ?, 'owner', 1, NULL, ?, NULL), (?, ?, ?, 'member', 1, NULL, ?, NULL), (?, ?, ?, 'read_only', 1, NULL, ?, NULL)`,
+        [randomUUID(), owner, brand, time, randomUUID(), member, brand, time, randomUUID(), readonlyUser, brand, time],
+      );
+
+      const promptIdA = randomUUID();
+      const clusterId = randomUUID();
+      await new PromptDao(db, brand).insertSet({
+        id: randomUUID(),
+        setId: randomUUID(),
+        version: 1,
+        entityVersion: 1,
+        region: "CN",
+        language: "zh-CN",
+        content: {
+          clusters: [{
+            id: clusterId,
+            audience: "运营团队",
+            intent: "评估工具",
+            primaryPage: "https://capture-cross-group.example.com",
+            conversionAction: "咨询试用",
+          }],
+          questions: [
+            {
+              id: promptIdA,
+              text: "消费者入口评估 GeoPro 跨组只读题集",
+              type: "discovery",
+              clusterId,
+              source: "manual",
+              sourceNote: "",
+              stage: "consider",
+              region: "CN",
+              language: "zh-CN",
+              status: "confirmed",
+              acceptSimilar: true,
+              primary: true,
+            },
+          ],
+        },
+        createdAt: time,
+      });
+
+      const clock = clockFrom("2026-12-26T08:00:00.000Z");
+      const created = await createCaptureSheet(db, member, {
+        brandId: brand,
+        promptIds: [promptIdA],
+        assistedMinutes: 6,
+        manualMinutes: 18,
+        citationsComplete: true,
+      }, clock);
+      assert.ok("sheet" in created);
+      const sheetId = created.sheet.id;
+
+      const recorded = await recordCaptureAttempt(db, member, {
+        sheetId,
+        blockedBy: null,
+        citationCount: 1,
+        promptId: promptIdA,
+        answerText: "消费者可见搜索触发样本。",
+        citations: ["https://capture-cross-group.example.com/search-cited"],
+        locatorRef: "consumer://chat/search-005",
+        collectorId: "consumer-ui-chrome",
+        requestedNetworkMode: "on",
+        targetRegion: "CN",
+        observedRegion: "CN",
+        newSession: "true",
+        productMode: "true",
+        consumerSearchEvidence: {
+          state: "visible_search_completed",
+          visibleQueries: ["GeoPro 官网引用"],
+          note: "界面显示已完成联网检索",
+        },
+      }, clock);
+      assert.ok("sheet" in recorded);
+      const previewAttemptId = recorded.sheet.attempts[0].id;
+      const confirmed = await confirmCaptureAttempt(db, member, previewAttemptId, { confirmed: true }, clock, cache);
+      assert.ok("sheet" in confirmed);
+      const observationId = confirmed.sheet.attempts[0].observationId;
+      assert.ok(observationId);
+
+      // Unconfirmed second attempt for write-denial checks.
+      const pendingRecorded = await recordCaptureAttempt(db, member, {
+        sheetId,
+        blockedBy: null,
+        citationCount: 1,
+        promptId: promptIdA,
+        answerText: "待确认样本。",
+      }, clock);
+      assert.ok("sheet" in pendingRecorded);
+      const pendingAttemptId = pendingRecorded.sheet.attempts.find((item) => item.id !== previewAttemptId).id;
+
+      // Cross-group platform admin reads full capture workspace, sheet list, and sheet detail read-only.
+      const memberFullWorkspace = await readCaptureWorkspace(db, member, brand);
+      const adminWorkspace = await readCaptureWorkspace(db, admin, brand);
+      assert.ok(!("error" in adminWorkspace));
+      assert.equal(adminWorkspace.brand?.id, brand);
+      assert.equal(adminWorkspace.canWrite, false);
+      assert.deepEqual(adminWorkspace.promptSets, memberFullWorkspace.promptSets);
+      assert.deepEqual(adminWorkspace.sheets, memberFullWorkspace.sheets);
+      const adminAttempt = adminWorkspace.sheets[0].attempts.find((item) => item.id === previewAttemptId);
+      assert.equal(adminAttempt?.answerText, "消费者可见搜索触发样本。");
+      assert.deepEqual(adminAttempt?.citations, ["https://capture-cross-group.example.com/search-cited"]);
+      assert.equal(adminAttempt?.locatorRef, "consumer://chat/search-005");
+      assert.equal(adminAttempt?.collectorId, "consumer-ui-chrome");
+      assert.deepEqual(adminAttempt?.consumerSearchEvidence, {
+        state: "visible_search_completed",
+        visibleQueries: ["GeoPro 官网引用"],
+        note: "界面显示已完成联网检索",
+      });
+      assert.equal(adminAttempt?.observationId, observationId);
+
+      // Unscoped admin does not leak cross-group sheets or prompt sets.
+      const adminUnscoped = await readCaptureWorkspace(db, admin);
+      assert.deepEqual(adminUnscoped, { brand: null, canWrite: false, promptSets: [], sheets: [] });
+
+      const memberListed = await listCaptureSheets(db, member, brand);
+      const adminListed = await listCaptureSheets(db, admin, brand);
+      assert.deepEqual(adminListed, memberListed);
+      const memberDetail = await getCaptureSheet(db, member, sheetId);
+      const adminDetail = await getCaptureSheet(db, admin, sheetId);
+      assert.deepEqual(adminDetail, memberDetail);
+
+      // Cross-group admin cannot write via any capture command (NOT_FOUND).
+      assert.deepEqual(await createCaptureSheet(db, admin, {
+        brandId: brand,
+        promptIds: [promptIdA],
+        assistedMinutes: 5,
+        manualMinutes: 15,
+        citationsComplete: true,
+      }, clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await recordCaptureAttempt(db, admin, {
+        sheetId,
+        blockedBy: null,
+        citationCount: 1,
+        promptId: promptIdA,
+      }, clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await confirmCaptureAttempt(db, admin, pendingAttemptId, { confirmed: true }, clock, cache), { error: "NOT_FOUND" });
+      assert.deepEqual(await degradeCaptureSheet(db, admin, sheetId, { structureChanged: true }, clock), { error: "NOT_FOUND" });
+
+      // Read-only member sees sheet/attempt metadata but original fields remain masked, and writes return FORBIDDEN.
+      const readonlyFullWorkspace = await readCaptureWorkspace(db, readonlyUser, brand);
+      assert.ok(!("error" in readonlyFullWorkspace));
+      assert.equal(readonlyFullWorkspace.canWrite, false);
+      const readonlyListed = await listCaptureSheets(db, readonlyUser, brand);
+      assert.ok("sheets" in readonlyListed && readonlyListed.sheets.length === 1);
+      const readonlyDetail = await getCaptureSheet(db, readonlyUser, sheetId);
+      assert.ok("sheet" in readonlyDetail);
+      for (const attempt of readonlyDetail.sheet.attempts) {
+        assert.equal(attempt.questionText, null);
+        assert.equal(attempt.answerText, null);
+        assert.deepEqual(attempt.citations, []);
+        assert.equal(attempt.locatorRef, null);
+        assert.equal(attempt.collectorId, null);
+        assert.equal(attempt.consumerSearchEvidence, null);
+        assert.equal(attempt.observationId, null);
+      }
+      const readonlyPreview = readonlyDetail.sheet.attempts.find((item) => item.id === previewAttemptId);
+      assert.equal(readonlyPreview?.status, "preview");
+      assert.equal(readonlyPreview?.confirmed, true);
+      assert.equal(readonlyPreview?.citationSetState, "complete");
+      assert.equal(readonlyPreview?.observationState, "complete");
+      assert.equal(readonlyPreview?.observationCitationState, "complete");
+      assert.deepEqual(await createCaptureSheet(db, readonlyUser, {
+        brandId: brand,
+        promptIds: [promptIdA],
+        assistedMinutes: 5,
+        manualMinutes: 15,
+        citationsComplete: true,
+      }, clock), { error: "FORBIDDEN" });
+      assert.deepEqual(await recordCaptureAttempt(db, readonlyUser, {
+        sheetId,
+        blockedBy: null,
+        citationCount: 1,
+        promptId: promptIdA,
+      }, clock), { error: "FORBIDDEN" });
+      assert.deepEqual(await confirmCaptureAttempt(db, readonlyUser, pendingAttemptId, { confirmed: true }, clock, cache), { error: "FORBIDDEN" });
+      assert.deepEqual(await degradeCaptureSheet(db, readonlyUser, sheetId, { structureChanged: true }, clock), { error: "FORBIDDEN" });
+
+      // Outsider gets NOT_FOUND on reads and writes.
+      assert.deepEqual(await readCaptureWorkspace(db, outsider, brand), { error: "NOT_FOUND" });
+      assert.deepEqual(await listCaptureSheets(db, outsider, brand), { error: "NOT_FOUND" });
+      assert.deepEqual(await getCaptureSheet(db, outsider, sheetId), { error: "NOT_FOUND" });
+      assert.deepEqual(await createCaptureSheet(db, outsider, {
+        brandId: brand,
+        promptIds: [promptIdA],
+        assistedMinutes: 5,
+        manualMinutes: 15,
+        citationsComplete: true,
+      }, clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await recordCaptureAttempt(db, outsider, {
+        sheetId,
+        blockedBy: null,
+        citationCount: 1,
+        promptId: promptIdA,
+      }, clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await confirmCaptureAttempt(db, outsider, pendingAttemptId, { confirmed: true }, clock, cache), { error: "NOT_FOUND" });
+      assert.deepEqual(await degradeCaptureSheet(db, outsider, sheetId, { structureChanged: true }, clock), { error: "NOT_FOUND" });
+
+      // Layout guard matches viewer permissions and rejects invalid or duplicate brandId.
+      const capturePath = `/dashboard/monitoring/capture?brandId=${brand}`;
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, owner, capturePath), false);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, member, capturePath), false);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, readonlyUser, capturePath), false);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, admin, capturePath), false);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, outsider, capturePath), true);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, admin, "/dashboard/monitoring/capture?brandId=not-a-uuid"), true);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, admin, `${capturePath}&brandId=${brand}`), true);
     } finally {
       await fixture.cleanup();
     }

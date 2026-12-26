@@ -159,7 +159,51 @@ export function CapturePanel({
       ) : null}
 
       {!canWrite ? (
-        <NoticeBanner notice={{ kind: "status", text: t("readOnlyNotice") }} />
+        <>
+          <NoticeBanner notice={{ kind: "status", text: t("readOnlyNotice") }} />
+          <section aria-labelledby="capture-frozen-prompt-sets" className="min-w-0 space-y-3">
+            <h2 id="capture-frozen-prompt-sets" className="text-lg font-semibold">
+              {t("frozenPromptSetsHeading")}
+            </h2>
+            {promptSets.length === 0 ? (
+              <p className="rounded-xl border border-dashed bg-card px-4 py-5 text-sm leading-6 text-muted-foreground">
+                {t("noPromptSetsReadOnly")}
+              </p>
+            ) : (
+              <ul className="space-y-3">
+                {promptSets.map((set) => (
+                  <li key={set.id}>
+                    <Card size="sm" className="min-w-0">
+                      <CardContent className="space-y-3">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <h3 id={`capture-prompt-set-${set.id}`} className="text-base font-semibold">
+                            {t("promptSetOption", { version: formatNumber(locale, set.version) })}
+                          </h3>
+                          <p className="text-xs text-muted-foreground">
+                            {t("createdAt", { time: when.format(new Date(set.createdAt)) })}
+                          </p>
+                        </div>
+                        <ul className="space-y-2">
+                          {set.questions.map((question) => (
+                            <li
+                              key={question.id}
+                              className="space-y-1 rounded-lg border border-dashed bg-muted/20 px-3 py-2 [overflow-wrap:anywhere]"
+                            >
+                              <p className="text-sm leading-6 [overflow-wrap:anywhere]">{question.text}</p>
+                              <code className="block font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                                {question.id}
+                              </code>
+                            </li>
+                          ))}
+                        </ul>
+                      </CardContent>
+                    </Card>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
       ) : (
         <CreateSheetForm brandId={brand.id} promptSets={promptSets} locale={locale} t={t} />
       )}
@@ -396,9 +440,11 @@ function CaptureSheetCard({
                       {attempt.status === "handoff" ? (
                         <div className="space-y-2 pt-1">
                           <p className="text-xs text-muted-foreground">{t("confirmHint")}</p>
-                          <Link href={manualEntryHref} prefetch={false} className={linkActionClass}>
-                            {t("openManualEntry")}
-                          </Link>
+                          {canWrite ? (
+                            <Link href={manualEntryHref} prefetch={false} className={linkActionClass}>
+                              {t("openManualEntry")}
+                            </Link>
+                          ) : null}
                         </div>
                       ) : !attempt.confirmed && canWrite ? (
                         <ConfirmAttemptForm
@@ -415,7 +461,7 @@ function CaptureSheetCard({
                               href={`/dashboard/monitoring/evidence/${attempt.observationId}?brandId=${encodeURIComponent(brand.id)}&sourceMode=consumer_ui`}
                               prefetch={false}
                             >
-                              {attempt.observationState === "draft_evidence"
+                              {attempt.observationState === "draft_evidence" && canWrite
                                 ? t("completeDraftDetail")
                                 : t("openEvidenceDetail")}
                             </Link>

@@ -210,6 +210,7 @@ const brandViewerWorkspacePaths = new Set([
   "/dashboard/commercial/orders",
   "/dashboard/monitoring/alerts",
   "/dashboard/monitoring/answers",
+  "/dashboard/monitoring/capture",
   "/dashboard/monitoring/competitors",
   "/dashboard/monitoring/plans",
   "/dashboard/monitoring/protocols",

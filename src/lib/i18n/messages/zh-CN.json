@@ -4073,6 +4073,8 @@
     "readOnlyNotice": "当前账号对这个品牌只有只读权限，可查看已保存题单但不能新增或确认。",
     "promptSetSelect": "从已冻结题集选题",
     "promptSetOption": "版本 {version}",
+    "frozenPromptSetsHeading": "已冻结题集",
+    "noPromptSetsReadOnly": "当前品牌还没有已冻结题集。",
     "noPromptSets": "当前品牌还没有冻结题集，可先前往监测问题页冻结，或手动粘贴题目 ID。",
     "promptSelectLabel": "对应冻结题目",
     "promptSelectPlaceholder": "未指定（可选）",

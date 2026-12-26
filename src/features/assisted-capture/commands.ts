@@ -19,7 +19,7 @@ import { resolveSamplingConditions, type ConsumerSearchEvidenceInput } from "../
 import { EvidenceDao, type AnalysisRow, type CitationRow, type ObservationRow } from "../evidence/dao.ts";
 import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { PromptDao } from "../prompts/dao.ts";
-import { authorizeBrandActor, workspaceBrand } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer, workspaceBrandViewer } from "../team-access/brand-scope.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
 import type {
   CaptureError,
@@ -230,7 +230,7 @@ function buildCaptureCitations(
 
 export async function readCaptureWorkspace(db: DatabaseConnection, ownerId: string, requestedBrandId?: string): Promise<CaptureWorkspaceView> {
   return db.transaction(async (tx) => {
-    const scope = await workspaceBrand(tx, ownerId, requestedBrandId, "read");
+    const scope = await workspaceBrandViewer(tx, ownerId, requestedBrandId);
     if (!scope) {
       return requestedBrandId ? { error: "NOT_FOUND" } : { brand: null, canWrite: false, promptSets: [], sheets: [] };
     }
@@ -256,7 +256,7 @@ export async function readCaptureWorkspace(db: DatabaseConnection, ownerId: stri
         region: brand.fields.region,
         language: brand.fields.language,
       },
-      canWrite: brandDutyAllows(scope.role, "write"),
+      canWrite: scope.role !== null && brandDutyAllows(scope.role, "write"),
       promptSets: versions.map((item) => ({
         id: item.id,
         version: item.version,
@@ -267,14 +267,14 @@ export async function readCaptureWorkspace(db: DatabaseConnection, ownerId: stri
           type: question.type,
         })),
       })),
-      sheets: sheets.map((sheet) => toSheet(sheet, attempts, canReadOriginalAnswer(scope.role), observations)),
+      sheets: sheets.map((sheet) => toSheet(sheet, attempts, canReadOriginalAnswer(scope.role, scope.isPlatformAdmin), observations)),
     };
   });
 }
 
 export async function listCaptureSheets(db: DatabaseConnection, ownerId: string, brandId: string): Promise<ListResult> {
   return db.transaction(async (tx) => {
-    const access = await authorizeBrandActor(tx, ownerId, brandId, "read");
+    const access = await authorizeBrandViewer(tx, ownerId, brandId);
     if (!access) return { error: "NOT_FOUND" as const };
     const dao = new CaptureDao(tx);
     const sheets = await dao.sheetsForBrand(access.ownerId, brandId);
@@ -284,7 +284,7 @@ export async function listCaptureSheets(db: DatabaseConnection, ownerId: string,
       brandId,
       attempts.flatMap((attempt) => attempt.observationId ? [attempt.observationId] : []),
     );
-    return { sheets: sheets.map((sheet) => toSheet(sheet, attempts, canReadOriginalAnswer(access.role), observations)) };
+    return { sheets: sheets.map((sheet) => toSheet(sheet, attempts, canReadOriginalAnswer(access.role, access.isPlatformAdmin), observations)) };
   });
 }
 
@@ -293,7 +293,7 @@ export async function getCaptureSheet(db: DatabaseConnection, ownerId: string, s
     const dao = new CaptureDao(tx);
     const scope = await dao.sheetScope(sheetId);
     if (!scope) return { error: "NOT_FOUND" as const };
-    const access = await authorizeBrandActor(tx, ownerId, scope.brandId, "read");
+    const access = await authorizeBrandViewer(tx, ownerId, scope.brandId);
     if (!access || access.ownerId !== scope.ownerId) return { error: "NOT_FOUND" as const };
     const sheet = await dao.sheetForOwner(access.ownerId, sheetId, false);
     if (!sheet) return { error: "NOT_FOUND" as const };
@@ -303,7 +303,7 @@ export async function getCaptureSheet(db: DatabaseConnection, ownerId: string, s
       sheet.brandId,
       attempts.flatMap((attempt) => attempt.observationId ? [attempt.observationId] : []),
     );
-    return { sheet: toSheet(sheet, attempts, canReadOriginalAnswer(access.role), observations) };
+    return { sheet: toSheet(sheet, attempts, canReadOriginalAnswer(access.role, access.isPlatformAdmin), observations) };
   });
 }
 

@@ -4073,6 +4073,8 @@
     "readOnlyNotice": "This account has read-only access for this brand and cannot create sheets or confirm captures.",
     "promptSetSelect": "Pick from frozen prompt sets",
     "promptSetOption": "Version {version}",
+    "frozenPromptSetsHeading": "Frozen prompt sets",
+    "noPromptSetsReadOnly": "No frozen prompt sets for this brand yet.",
     "noPromptSets": "No frozen prompt sets yet. Freeze questions on the monitoring questions page or paste question IDs manually.",
     "promptSelectLabel": "Frozen question",
     "promptSelectPlaceholder": "Unspecified (optional)",

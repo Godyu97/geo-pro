@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
 import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
+import { brandIdSchema } from "../brands/contracts";
 import { CapturePanel } from "./capture-panel";
 import { readCaptureWorkspace, type CaptureWorkspaceView } from "./commands";
 
@@ -33,9 +35,11 @@ export default async function CapturePage({
   const t = await getTranslator("assistedCapture");
   const messages = getMessages(locale).assistedCapture;
   const errorCode = typeof params.error === "string" ? params.error : undefined;
+  if (Array.isArray(params.brandId)) notFound();
   const requestedBrandId = typeof params.brandId === "string" && params.brandId.trim()
     ? params.brandId.trim()
     : undefined;
+  if (requestedBrandId !== undefined && !brandIdSchema.safeParse(requestedBrandId).success) notFound();
 
   let workspace: CaptureWorkspaceView | null = null;
   let traceId: string | null = null;
@@ -46,8 +50,12 @@ export default async function CapturePage({
     console.error("assisted-capture-page-unavailable", { traceId });
   }
 
+  if (workspace && "error" in workspace && workspace.error === "NOT_FOUND") notFound();
+
   if (!workspace || "error" in workspace) {
     const alertText = !workspace ? t("SERVICE_UNAVAILABLE") : t(workspace.error);
+    const reloadHref = requestedBrandId ? `${capturePath}?brandId=${encodeURIComponent(requestedBrandId)}` : capturePath;
+    const fallbackOverviewHref = requestedBrandId ? `${overviewPath}?brandId=${encodeURIComponent(requestedBrandId)}` : overviewPath;
     return (
       <div className="min-w-0 space-y-6">
         <header className="min-w-0 space-y-3">
@@ -55,10 +63,10 @@ export default async function CapturePage({
           <p role="alert" className="max-w-2xl text-sm leading-7 text-destructive">{alertText}</p>
           <div className="flex flex-wrap gap-2">
             <Button asChild className={actionClass}>
-              <a href={capturePath}>{t("reload")}</a>
+              <a href={reloadHref}>{t("reload")}</a>
             </Button>
             <Button asChild variant="outline" className={actionClass}>
-              <Link href={overviewPath} prefetch={false}>{t("backOverview")}</Link>
+              <Link href={fallbackOverviewHref} prefetch={false}>{t("backOverview")}</Link>
             </Button>
           </div>
           {traceId ? (

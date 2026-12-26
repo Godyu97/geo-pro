@@ -901,6 +901,108 @@ test("persistent development workspace", async (t) => {
     check.diagnostic("Verified operating loop card and role isolation on /dashboard and /dashboard/brands/[id].");
   });
 
+  await t.test("administrator can read cross-group brand capture helper from overview and answer list", async (check) => {
+    assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
+      "The persisted administrator and the selected brand must be in different groups.");
+    const capturePath = "/dashboard/monitoring/capture";
+    const overviewPath = "/dashboard/monitoring/overview";
+    const answersPath = "/dashboard/monitoring/answers";
+
+    const adminConsole = await request(base, "/dashboard/admin", { cookie: adminCookie });
+    assert.equal(adminConsole.status, 200, "administrator console");
+    const adminOverview = await request(base, overviewPath, { cookie: adminCookie, query });
+    assert.equal(adminOverview.status, 200, "cross-group monitoring overview");
+    assert.ok((await adminOverview.text()).includes(`href="${capturePath}?brandId=${brand.id}"`),
+      "Overview must link to capture helper with the cross-group brandId.");
+    const adminAnswers = await request(base, answersPath, { cookie: adminCookie, query });
+    assert.equal(adminAnswers.status, 200, "cross-group answer list");
+    assert.ok((await adminAnswers.text()).includes(`href="${capturePath}?brandId=${brand.id}"`),
+      "Answer list must link to capture helper with the cross-group brandId.");
+
+    const ownerPage = await request(base, capturePath, { cookie: ownerCookie, query });
+    assert.equal(ownerPage.status, 200, "owner capture helper");
+    const ownerHtml = await ownerPage.text();
+    const selectMarkup = /<select[^>]*id="capture-prompt-set"[^>]*>([\s\S]*?)<\/select>/.exec(ownerHtml)?.[1] ?? "";
+    const ownerSetIds = Array.from(selectMarkup.matchAll(/<option[^>]*value="([a-f0-9-]{36})"/gi), ([, id]) => id);
+    assert.ok(ownerSetIds.length > 0, "Expected at least one frozen prompt set on the primary brand.");
+
+    const readOnlySetIds = (html) => Array.from(html.matchAll(/id="capture-prompt-set-([a-f0-9-]{36})"/gi), ([, id]) => id);
+    const adminPage = await request(base, capturePath, { cookie: adminCookie, query });
+    assert.equal(adminPage.status, 200, "administrator capture helper");
+    const adminHtml = await adminPage.text();
+    const adminRefresh = await request(base, capturePath, { cookie: adminCookie, query });
+    assert.equal(adminRefresh.status, 200, "administrator capture helper refresh");
+    const adminRefreshHtml = await adminRefresh.text();
+
+    for (const html of [adminHtml, adminRefreshHtml]) {
+      assert.ok(html.includes(brand.name), "Cross-group capture helper must show the selected brand name.");
+      assert.ok(isDeepStrictEqual(readOnlySetIds(html), ownerSetIds),
+        "Cross-group administrator must see the same frozen prompt sets as the owner.");
+      assert.ok(html.includes(`href="${overviewPath}?brandId=${brand.id}&amp;sourceMode=consumer_ui"`),
+        "Capture helper must preserve brandId when returning to overview.");
+      assert.ok(html.includes(`href="${answersPath}?brandId=${brand.id}&amp;sourceMode=consumer_ui"`),
+        "Capture helper must preserve brandId when returning to answer list.");
+      assert.ok(!html.includes("<form"), "Cross-group administrator capture helper must not render forms.");
+      assert.ok(!html.includes('id="capture-create-heading"'), "Cross-group view must hide sheet creation heading.");
+      assert.ok(!html.includes('id="capture-prompt-ids"'), "Cross-group view must hide sheet creation textarea.");
+    }
+
+    const readOnlyPage = await request(base, capturePath, { cookie: readOnlyCookie, query });
+    assert.equal(readOnlyPage.status, 200, "read-only capture helper");
+    const readOnlyHtml = await readOnlyPage.text();
+    assert.ok(readOnlyHtml.includes(brand.name), "Read-only capture helper must show the selected brand name.");
+    assert.ok(isDeepStrictEqual(readOnlySetIds(readOnlyHtml), ownerSetIds),
+      "Read-only member must see the same frozen prompt sets.");
+    assert.ok(!readOnlyHtml.includes("<form"), "Read-only capture helper must not render forms.");
+
+    const unscopedAdmin = await request(base, capturePath, { cookie: adminCookie });
+    assert.equal(unscopedAdmin.status, 200, "unscoped administrator capture helper");
+    const unscopedHtml = await unscopedAdmin.text();
+    assert.ok(!unscopedHtml.includes(brand.name), "Unscoped administrator must not see the cross-group brand name.");
+    for (const setId of ownerSetIds) {
+      assert.ok(!unscopedHtml.includes(setId), "Unscoped administrator must not see cross-group prompt set IDs.");
+    }
+
+    const createPayload = {
+      brandId: brand.id,
+      promptIds: [crypto.randomUUID()],
+      assistedMinutes: null,
+      manualMinutes: null,
+      citationsComplete: false,
+    };
+    const adminCreate = await readJson(await request(base, "/api/monitoring/capture/sheets", {
+      cookie: adminCookie, method: "POST", body: createPayload,
+    }), 404, "administrator capture sheet create");
+    assert.equal(adminCreate.error?.code, "NOT_FOUND");
+    const adminAttempt = await readJson(await request(base, "/api/monitoring/capture/attempts", {
+      cookie: adminCookie,
+      method: "POST",
+      body: { sheetId: crypto.randomUUID(), blockedBy: null, citationCount: 0 },
+    }), 404, "administrator capture attempt create");
+    assert.equal(adminAttempt.error?.code, "NOT_FOUND");
+    const adminConfirm = await readJson(await request(base, `/api/monitoring/capture/attempts/${crypto.randomUUID()}/confirm`, {
+      cookie: adminCookie, method: "POST", body: { confirmed: true },
+    }), 404, "administrator capture attempt confirm");
+    assert.equal(adminConfirm.error?.code, "NOT_FOUND");
+    const adminDegrade = await readJson(await request(base, `/api/monitoring/capture/sheets/${crypto.randomUUID()}/degrade`, {
+      cookie: adminCookie, method: "POST", body: { structureChanged: true },
+    }), 404, "administrator capture sheet degrade");
+    assert.equal(adminDegrade.error?.code, "NOT_FOUND");
+
+    const readOnlyCreate = await readJson(await request(base, "/api/monitoring/capture/sheets", {
+      cookie: readOnlyCookie, method: "POST", body: createPayload,
+    }), 403, "read-only capture sheet create");
+    assert.equal(readOnlyCreate.error?.code, "FORBIDDEN");
+
+    const outsiderPage = await request(base, capturePath, { cookie: outsiderCookie, query });
+    assert.equal(outsiderPage.status, 404, "outsider capture helper page");
+    const outsiderCreate = await readJson(await request(base, "/api/monitoring/capture/sheets", {
+      cookie: outsiderCookie, method: "POST", body: createPayload,
+    }), 404, "outsider capture sheet create");
+    assert.equal(outsiderCreate.error?.code, "NOT_FOUND");
+    check.diagnostic(`Verified cross-group capture helper read-only view with ${ownerSetIds.length} frozen prompt sets.`);
+  });
+
   await t.test("persisted outsider cannot read the selected brand", async () => {
     const cookie = outsiderCookie;
     const result = await readJson(await request(base, "/api/content", { cookie, query }), 404, "outsider content request");
@@ -938,5 +1040,7 @@ test("persistent development workspace", async (t) => {
       body: { brandId: brand.id, snapshotId: crypto.randomUUID(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
     }), 404, "outsider share create");
     assert.equal(shareCreateDenied.error?.code, "NOT_FOUND");
+    const capturePage = await request(base, "/dashboard/monitoring/capture", { cookie, query });
+    assert.equal(capturePage.status, 404, "outsider capture helper");
   });
 });

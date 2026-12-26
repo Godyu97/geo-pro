@@ -268,6 +268,7 @@ test("monitoring run confirmation keeps header actions, shared cards, wrapping, 
 test("assisted capture keeps header actions, shared cards, wrapping, and read recovery in the workspace canvas", () => {
   const page = read("../../src/features/assisted-capture/capture-page.tsx");
   const panel = read("../../src/features/assisted-capture/capture-panel.tsx");
+  const brandScope = read("../../src/features/team-access/brand-scope.ts");
   assert.doesNotMatch(page, /<main\b/);
   assert.doesNotMatch(panel, /<main\b/);
   assert.match(page, /<header\b/);
@@ -275,8 +276,12 @@ test("assisted capture keeps header actions, shared cards, wrapping, and read re
   assert.match(page, /reload/);
   assert.match(page, /backOverview/);
   assert.match(page, /openBrand/);
+  assert.match(page, /brandIdSchema/);
+  assert.match(page, /notFound\(\)/);
   assert.match(page, /whitespace-normal/);
   assert.match(page, /\[overflow-wrap:anywhere\]/);
+  assert.match(brandScope, /"\/dashboard\/monitoring\/capture"/);
+  assert.match(panel, /capture-frozen-prompt-sets/);
   assert.match(panel, /<Card/);
   assert.match(panel, /<CardContent/);
   assert.match(panel, /<Badge/);
