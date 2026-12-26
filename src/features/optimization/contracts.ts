@@ -91,6 +91,8 @@ export const updateTaskSchema = z.strictObject({
   retestConclusion: z.string().min(1).max(2000).optional(),
   manualRank: z.int().positive().optional(),
   reorderReason: z.string().min(1).max(1000).optional(),
+  publicationId: brandIdSchema.nullable().optional(),
+  pageCheckId: brandIdSchema.nullable().optional(),
 });
 export type UpdateTaskInput = z.infer<typeof updateTaskSchema>;
 

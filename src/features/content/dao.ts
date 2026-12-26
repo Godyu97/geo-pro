@@ -231,6 +231,19 @@ const publicationRow = z.object({
   updatedAt: z.iso.datetime({ precision: 3 }),
 });
 
+const publicationWithTitleRow = z.object({
+  id: brandIdSchema,
+  brandId: brandIdSchema,
+  contentVersionId: brandIdSchema,
+  contentTitle: z.string(),
+  targetAccount: z.string().min(1),
+  pageUrl: z.string().min(1),
+  status: publicationStatusSchema,
+  effectiveAt: z.iso.datetime({ precision: 3 }).nullable(),
+  evidenceGrade: publicationEvidenceGradeSchema.nullable(),
+  updatedAt: z.iso.datetime({ precision: 3 }),
+});
+
 const publicationCheckRow = z.object({
   id: brandIdSchema,
   publicationId: brandIdSchema,
@@ -289,6 +302,7 @@ export type AssetRow = z.infer<typeof assetRow>;
 export type PackageRow = z.infer<typeof packageRow>;
 export type ExportJobRow = z.infer<typeof exportJobRow>;
 export type PublicationRow = z.infer<typeof publicationRow>;
+export type PublicationWithTitleRow = z.infer<typeof publicationWithTitleRow>;
 export type PublicationCheckRow = z.infer<typeof publicationCheckRow>;
 export type PublicationActionRow = z.infer<typeof publicationActionRow>;
 export type ChannelVariantRow = z.infer<typeof channelVariantRow>;
@@ -1518,6 +1532,40 @@ export class ContentDao {
       [ownerId, brandId, limit],
     );
     return z.array(publicationRow).parse(rows);
+  }
+
+  async listVerifiedPublicationsWithTitleForBrand(ownerId: string, brandId: string, limit: number) {
+    const rows = await this.query(
+      `SELECT p.id, p.brand_id AS "brandId", p.content_version_id AS "contentVersionId",
+              v.title AS "contentTitle", p.target_account AS "targetAccount",
+              p.page_url AS "pageUrl", p.status, p.effective_at AS "effectiveAt",
+              p.evidence_grade AS "evidenceGrade", p.updated_at AS "updatedAt"
+       FROM content_publication p
+       JOIN content_version v
+         ON v.id = p.content_version_id AND v.brand_id = p.brand_id AND v.owner_id = p.owner_id
+       WHERE p.owner_id = ? AND p.brand_id = ?
+         AND p.status IN ('verified_public', 'verified_manual')
+         AND p.effective_at IS NOT NULL
+         AND p.evidence_grade IN ('public', 'manual')
+       ORDER BY p.effective_at DESC, p.updated_at DESC, p.id DESC LIMIT ?`,
+      [ownerId, brandId, limit],
+    );
+    return z.array(publicationWithTitleRow).parse(rows);
+  }
+
+  async getPublicationWithTitle(ownerId: string, brandId: string, publicationId: string) {
+    const [row] = await this.query(
+      `SELECT p.id, p.brand_id AS "brandId", p.content_version_id AS "contentVersionId",
+              v.title AS "contentTitle", p.target_account AS "targetAccount",
+              p.page_url AS "pageUrl", p.status, p.effective_at AS "effectiveAt",
+              p.evidence_grade AS "evidenceGrade", p.updated_at AS "updatedAt"
+       FROM content_publication p
+       JOIN content_version v
+         ON v.id = p.content_version_id AND v.brand_id = p.brand_id AND v.owner_id = p.owner_id
+       WHERE p.owner_id = ? AND p.brand_id = ? AND p.id = ?`,
+      [ownerId, brandId, publicationId],
+    );
+    return row ? publicationWithTitleRow.parse(row) : null;
   }
 
   async listPublicationsByIds(ownerId: string, brandId: string, publicationIds: readonly string[]): Promise<PublicationRow[]> {

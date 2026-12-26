@@ -55,6 +55,8 @@ const taskRow = z.object({
   completionNote: z.string().nullable(),
   dismissReason: z.string().nullable(),
   retestConclusion: z.string().nullable(),
+  publicationId: brandIdSchema.nullable(),
+  pageCheckId: brandIdSchema.nullable(),
   createdAt: z.iso.datetime({ precision: 3 }),
   updatedAt: z.iso.datetime({ precision: 3 }),
 });
@@ -145,6 +147,7 @@ const taskColumns = `id, brand_id AS "brandId", owner_id AS "ownerId",
   priority_bucket AS "priorityBucket", manual_rank AS "manualRank",
   reorder_reason AS "reorderReason", completion_note AS "completionNote",
   dismiss_reason AS "dismissReason", retest_conclusion AS "retestConclusion",
+  publication_id AS "publicationId", page_check_id AS "pageCheckId",
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 const actionDraftColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", evidence_ids AS "evidenceIds",
@@ -204,18 +207,19 @@ export class OptimizationDao {
     );
   }
 
-  async insertTask(row: TaskRow) {
+  async insertTask(row: Omit<TaskRow, "publicationId" | "pageCheckId"> & Partial<Pick<TaskRow, "publicationId" | "pageCheckId">>) {
     await queryWithParameters(
       this.db,
       `INSERT INTO optimization_task (
         id, brand_id, owner_id, primary_finding_id, gap_type, question_cluster, target_page,
         title, status, priority_bucket, manual_rank, reorder_reason, completion_note,
-        dismiss_reason, retest_conclusion, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        dismiss_reason, retest_conclusion, publication_id, page_check_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id, row.brandId, row.ownerId, row.primaryFindingId, row.gapType, row.questionCluster,
         row.targetPage, row.title, row.status, row.priorityBucket, row.manualRank, row.reorderReason,
-        row.completionNote, row.dismissReason, row.retestConclusion, row.createdAt, row.updatedAt,
+        row.completionNote, row.dismissReason, row.retestConclusion,
+        row.publicationId ?? null, row.pageCheckId ?? null, row.createdAt, row.updatedAt,
       ],
     );
   }
@@ -343,14 +347,25 @@ export class OptimizationDao {
       this.db,
       `UPDATE optimization_task SET
         status = ?, priority_bucket = ?, manual_rank = ?, reorder_reason = ?,
-        completion_note = ?, dismiss_reason = ?, retest_conclusion = ?, updated_at = ?
+        completion_note = ?, dismiss_reason = ?, retest_conclusion = ?,
+        publication_id = ?, page_check_id = ?, updated_at = ?
        WHERE id = ? AND brand_id = ? AND owner_id = ?`,
       [
         row.status, row.priorityBucket, row.manualRank, row.reorderReason,
-        row.completionNote, row.dismissReason, row.retestConclusion, row.updatedAt,
+        row.completionNote, row.dismissReason, row.retestConclusion,
+        row.publicationId, row.pageCheckId, row.updatedAt,
         row.id, row.brandId, row.ownerId,
       ],
     );
+  }
+
+  async getPageCheck(ownerId: string, brandId: string, pageCheckId: string) {
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT ${pageColumns} FROM page_check_record WHERE owner_id = ? AND brand_id = ? AND id = ?`,
+      [ownerId, brandId, pageCheckId],
+    );
+    return row ? pageCheckRow.parse(row) : null;
   }
 
   async insertPageCheck(row: PageCheckRow) {
@@ -450,6 +465,7 @@ export class OptimizationDao {
                 t.manual_rank AS "manualRank", t.reorder_reason AS "reorderReason",
                 t.completion_note AS "completionNote", t.dismiss_reason AS "dismissReason",
                 t.retest_conclusion AS "retestConclusion",
+                t.publication_id AS "publicationId", t.page_check_id AS "pageCheckId",
                 t.created_at AS "createdAt", t.updated_at AS "updatedAt",
                 f.business_importance AS "businessImportance",
                 f.verified_evidence AS "verifiedEvidence",

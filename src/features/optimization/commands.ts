@@ -15,6 +15,7 @@ import {
 import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { ContentDao } from "../content/dao.ts";
 import { canReadOriginalAnswer, readObservation } from "../evidence/commands.ts";
 import type { ObservationRow } from "../evidence/dao.ts";
 import { authorizeBrandActor, authorizeBrandViewer, type BrandScope } from "../team-access/brand-scope.ts";
@@ -135,6 +136,8 @@ export async function insertDraftTasks(
       completionNote: null,
       dismissReason: null,
       retestConclusion: null,
+      publicationId: null,
+      pageCheckId: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -370,6 +373,16 @@ export async function checkPages(
   return stored;
 }
 
+export function isVerifiedPublication(pub: {
+  status: string;
+  effectiveAt: string | null;
+  evidenceGrade: string | null;
+}): boolean {
+  return (pub.status === "verified_public" || pub.status === "verified_manual")
+    && pub.effectiveAt !== null
+    && (pub.evidenceGrade === "public" || pub.evidenceGrade === "manual");
+}
+
 export async function updateTask(
   db: DatabaseConnection,
   actorId: string,
@@ -393,26 +406,55 @@ export async function updateTask(
 
     const next = { ...task, updatedAt: now };
 
+    if (input.publicationId !== undefined) {
+      if (input.publicationId === null) {
+        next.publicationId = null;
+      } else {
+        const pub = await new ContentDao(tx).getPublicationById(input.publicationId);
+        if (!pub || pub.ownerId !== effectiveOwnerId || pub.brandId !== input.brandId) {
+          return denied("NOT_FOUND");
+        }
+        if (!isVerifiedPublication(pub) && input.publicationId !== task.publicationId) {
+          return denied("INVALID_INPUT");
+        }
+        next.publicationId = pub.id;
+      }
+    }
+
+    if (input.pageCheckId !== undefined) {
+      if (input.pageCheckId === null) {
+        next.pageCheckId = null;
+      } else {
+        const check = await dao.getPageCheck(effectiveOwnerId, input.brandId, input.pageCheckId);
+        if (!check) return denied("NOT_FOUND");
+        next.pageCheckId = check.id;
+      }
+    }
+
     if (input.manualRank != null) {
       if (!input.reorderReason) return denied("INVALID_INPUT");
       next.manualRank = input.manualRank;
       next.reorderReason = input.reorderReason;
     }
 
+    if (input.completionNote) next.completionNote = input.completionNote;
+    if (input.retestConclusion) next.retestConclusion = input.retestConclusion;
+
     if (input.status) {
       if (input.status === "dismissed") {
         if (!input.dismissReason) return denied("INVALID_INPUT");
         next.status = "dismissed";
         next.dismissReason = input.dismissReason;
-      } else if (input.status === "implemented" || input.status === "retest_pending" || input.status === "closed") {
-        if (!input.completionNote && !task.completionNote) return denied("INVALID_INPUT");
-        next.status = input.status;
       } else {
         next.status = input.status;
       }
     }
-    if (input.completionNote) next.completionNote = input.completionNote;
-    if (input.retestConclusion) next.retestConclusion = input.retestConclusion;
+
+    if (next.status === "implemented" || next.status === "retest_pending" || next.status === "closed") {
+      if (!next.completionNote && !next.publicationId && !next.pageCheckId) {
+        return denied("INVALID_INPUT");
+      }
+    }
 
     await dao.updateTask(next);
     return { task: next, ownerId: effectiveOwnerId };
@@ -591,6 +633,8 @@ export async function batchUpdateTasks(
         (input.status === "implemented" || input.status === "retest_pending" || input.status === "closed")
         && !input.completionNote
         && !task.completionNote
+        && !task.publicationId
+        && !task.pageCheckId
       ) {
         results.push({
           taskId: item.taskId,
@@ -736,9 +780,12 @@ export async function readTaskDetail(
   if (!access || access.ownerId !== identity.ownerId) return denied("NOT_FOUND");
   const task = await dao.getTask(access.ownerId, identity.brandId, taskId);
   if (!task) return denied("NOT_FOUND");
-  const [rows, checks] = await Promise.all([
+  const contentDao = new ContentDao(db);
+  const [rows, checks, linkedPublication, linkedPageCheck] = await Promise.all([
     dao.listFindingsForTask(task),
     dao.listPageChecks(access.ownerId, task.brandId, task.id),
+    task.publicationId ? contentDao.getPublicationWithTitle(access.ownerId, task.brandId, task.publicationId) : null,
+    task.pageCheckId ? dao.getPageCheck(access.ownerId, task.brandId, task.pageCheckId) : null,
   ]);
   const originalAnswerIds = new Set<string>();
   const canOpenAnswer = canReadOriginalAnswer(access.role, access.isPlatformAdmin);
@@ -746,5 +793,17 @@ export async function readTaskDetail(
     if (canOpenAnswer && originalAnswerId) originalAnswerIds.add(originalAnswerId);
     return finding;
   });
-  return { task, findings, checks, originalAnswerIds };
+  return { task, findings, checks, originalAnswerIds, linkedPublication, linkedPageCheck };
+}
+
+export async function readTaskEvidenceOptions(
+  db: QueryConnection,
+  ownerId: string,
+  brandId: string,
+) {
+  const [verifiedPublications, brandPageChecks] = await Promise.all([
+    new ContentDao(db).listVerifiedPublicationsWithTitleForBrand(ownerId, brandId, 50),
+    new OptimizationDao(db).listPageChecks(ownerId, brandId),
+  ]);
+  return { verifiedPublications, brandPageChecks };
 }

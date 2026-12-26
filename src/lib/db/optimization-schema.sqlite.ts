@@ -55,6 +55,8 @@ export const optimizationTask = sqliteTable("optimization_task", {
   retestConclusion: text("retest_conclusion"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
+  publicationId: text("publication_id"),
+  pageCheckId: text("page_check_id"),
 }, (table) => [
   foreignKey({
     name: "optimization_task_finding_fk",

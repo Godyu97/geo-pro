@@ -1009,6 +1009,8 @@ CREATE TABLE `optimization_task` (
 	`retest_conclusion` text,
 	`created_at` text NOT NULL,
 	`updated_at` text NOT NULL,
+	`publication_id` text,
+	`page_check_id` text,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`primary_finding_id`) REFERENCES `optimization_finding`(`id`) ON UPDATE no action ON DELETE restrict,
 	CONSTRAINT "optimization_task_state_check" CHECK("optimization_task"."gap_type" in ('fact_error', 'name_confusion', 'key_content_missing', 'page_unreadable', 'citation_gap', 'needs_evidence')

@@ -880,6 +880,8 @@ CREATE TABLE "optimization_task" (
 	"retest_conclusion" text,
 	"created_at" text NOT NULL,
 	"updated_at" text NOT NULL,
+	"publication_id" text,
+	"page_check_id" text,
 	CONSTRAINT "optimization_task_state_check" CHECK ("optimization_task"."gap_type" in ('fact_error', 'name_confusion', 'key_content_missing', 'page_unreadable', 'citation_gap', 'needs_evidence')
     and "optimization_task"."status" in ('todo', 'doing', 'blocked', 'implemented', 'retest_pending', 'closed', 'dismissed')
     and "optimization_task"."priority_bucket" in ('urgent', 'normal')

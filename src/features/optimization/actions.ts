@@ -68,6 +68,10 @@ export type OptimizationUpdateResult = "saved" | OptimizationError;
 
 export async function updateOptimizationAction(formData: FormData): Promise<OptimizationUpdateResult> {
   const session = await requireSession();
+  const rawPublicationId = formData.get("publicationId");
+  const publicationId = rawPublicationId === null ? undefined : String(rawPublicationId).trim() || null;
+  const rawPageCheckId = formData.get("pageCheckId");
+  const pageCheckId = rawPageCheckId === null ? undefined : String(rawPageCheckId).trim() || null;
   const parsed = updateTaskSchema.safeParse({
     action: "update-task",
     brandId: String(formData.get("brandId") ?? ""),
@@ -79,6 +83,8 @@ export async function updateOptimizationAction(formData: FormData): Promise<Opti
     retestConclusion: String(formData.get("retestConclusion") ?? "") || undefined,
     manualRank: formData.get("manualRank") ? Number(formData.get("manualRank")) : undefined,
     reorderReason: String(formData.get("reorderReason") ?? "") || undefined,
+    publicationId,
+    pageCheckId,
   });
   if (!parsed.success) return "INVALID_INPUT";
   try {
