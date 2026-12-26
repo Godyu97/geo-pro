@@ -457,7 +457,7 @@ export type CoverageAnswer = {
 
 export type CoverageSummary = {
   status: "ready" | "na";
-  reason: "no-frozen-plan-slots" | "no-due-slots" | "channel-selection-required" | null;
+  reason: "no-frozen-plan-slots" | "no-due-slots" | "channel-selection-required" | "condition-selection-required" | null;
   planned: number;
   valid: number;
   eligible: number;

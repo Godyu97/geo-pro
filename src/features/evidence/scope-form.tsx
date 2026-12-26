@@ -3,7 +3,7 @@ import type { AnswerListFilter } from "./answer-list";
 import { citationSetStates } from "./contracts";
 import { KeywordField } from "./keyword-field";
 import type { OverviewPayload } from "./overview-cache";
-import { unknownOfficialChannel, type OverviewUrlScope } from "./overview-contracts";
+import { unknownOfficialChannel, type OverviewConditionOption, type OverviewUrlScope } from "./overview-contracts";
 
 export type ScopeTranslator = ((key:
   | "track"
@@ -12,6 +12,19 @@ export type ScopeTranslator = ((key:
   | "officialChannelVersion"
   | "unknownOfficialChannelVersion"
   | "automaticChannelVersion"
+  | "conditionScopeTitle"
+  | "automaticConditionScope"
+  | "unavailableConditionOption"
+  | "incompleteConditionBadge"
+  | "conditionNoProtocol"
+  | "conditionPolicyAutoOptional"
+  | "conditionPolicyAutoRequired"
+  | "conditionPolicyForcedRequired"
+  | "conditionPolicyForced"
+  | "conditionPolicyOff"
+  | "conditionPolicyMissing"
+  | "conditionPolicyMissingLegacy"
+  | "conditionPolicyMismatch"
   | "region"
   | "regionHint"
   | "regionPlaceholder"
@@ -26,7 +39,11 @@ export type ScopeTranslator = ((key:
   | "to"
   | "timeHint"
   | "applyFilters") => string)
-  & ((key: "channelVersionOption", params: { name: string; version: string }) => string);
+  & ((key: "channelVersionOption", params: { name: string; version: string }) => string)
+  & ((key: "conditionProtocolVersion", params: { protocol: string; version: string }) => string)
+  & ((key: "conditionTool", params: { tool: string; version: string }) => string)
+  & ((key: "conditionToolWithSources", params: { tool: string; version: string; sources: string }) => string)
+  & ((key: "conditionNetwork", params: { mode: string }) => string);
 
 const fieldClass = "h-10 w-full min-w-0 rounded-md border bg-background px-3 sm:w-auto";
 
@@ -34,6 +51,49 @@ export function channelVersionLabel(value: string, displayName: string | null, t
   if (value === unknownOfficialChannel) return t("unknownOfficialChannelVersion");
   const [id, version] = value.split("@");
   return t("channelVersionOption", { name: displayName ?? id, version });
+}
+
+export function conditionScopeLabel(
+  option: OverviewConditionOption,
+  t: ScopeTranslator,
+  options: { includeIncompleteSuffix?: boolean } = {},
+) {
+  const { includeIncompleteSuffix = true } = options;
+  const modeText = option.requestedNetworkMode === "on"
+    ? t("networkOn")
+    : option.requestedNetworkMode === "off"
+      ? t("networkOff")
+      : t("networkUnknown");
+  const policyText = option.policyMismatch
+    ? t("conditionPolicyMismatch")
+    : option.searchPolicy === "auto"
+      ? (option.searchRequired ? t("conditionPolicyAutoRequired") : t("conditionPolicyAutoOptional"))
+      : option.searchPolicy === "forced"
+        ? (option.searchRequired ? t("conditionPolicyForcedRequired") : t("conditionPolicyForced"))
+        : option.searchPolicy === "off"
+          ? t("conditionPolicyOff")
+          : option.requestedNetworkMode === "on"
+            ? t("conditionPolicyMissing")
+            : t("conditionPolicyMissingLegacy");
+  const protocolText = option.protocolId && option.protocolVersion
+    ? t("conditionProtocolVersion", { protocol: option.protocolId.slice(0, 8), version: String(option.protocolVersion) })
+    : t("conditionNoProtocol");
+  const parts = [
+    t("conditionNetwork", { mode: modeText }),
+    policyText,
+    protocolText,
+  ];
+  if (option.searchTool && option.searchToolVersion) {
+    parts.push(option.searchToolSources?.length
+      ? t("conditionToolWithSources", {
+        tool: option.searchTool,
+        version: option.searchToolVersion,
+        sources: option.searchToolSources.join(","),
+      })
+      : t("conditionTool", { tool: option.searchTool, version: option.searchToolVersion }));
+  }
+  if (includeIncompleteSuffix && option.incomplete) parts.push(t("incompleteConditionBadge"));
+  return parts.join(" · ");
 }
 
 export type AnswerListForm = {
@@ -87,15 +147,18 @@ export function OverviewScopeForm({
   t,
   list,
   channelOptions = [],
+  conditionOptions = [],
 }: {
   scope: OverviewUrlScope;
   t: ScopeTranslator;
   list?: AnswerListForm;
   channelOptions?: OverviewPayload["channelOptions"];
+  conditionOptions?: OverviewPayload["conditionOptions"];
 }) {
   const options = scope.channel && !channelOptions.some((option) => option.value === scope.channel)
     ? [...channelOptions, { value: scope.channel, displayName: null }]
     : channelOptions;
+  const hasMissingCondition = Boolean(scope.condition && !conditionOptions.some((option) => option.value === scope.condition));
 
   return (
     <form className="flex min-w-0 max-w-full flex-wrap items-end gap-3 rounded-2xl border bg-secondary/40 p-4" method="get">
@@ -128,6 +191,26 @@ export function OverviewScopeForm({
             {options.map(({ value, displayName }) => (
               <option key={value} value={value}>{channelVersionLabel(value, displayName, t)}</option>
             ))}
+          </select>
+        </label>
+      ) : null}
+      {scope.sourceMode === "model_api" && (conditionOptions.length > 0 || scope.condition) ? (
+        <label className="min-w-0 max-w-full break-words text-sm" htmlFor="overview-condition">
+          <span className="mb-1 block text-muted-foreground">{t("conditionScopeTitle")}</span>
+          <select
+            id="overview-condition"
+            name="condition"
+            key={scope.condition ?? ""}
+            defaultValue={scope.condition ?? ""}
+            className={`${fieldClass} sm:max-w-96`}
+          >
+            <option value="">{t("automaticConditionScope")}</option>
+            {conditionOptions.map((option) => (
+              <option key={option.value} value={option.value}>{conditionScopeLabel(option, t)}</option>
+            ))}
+            {hasMissingCondition && scope.condition ? (
+              <option value={scope.condition}>{t("unavailableConditionOption")}</option>
+            ) : null}
           </select>
         </label>
       ) : null}

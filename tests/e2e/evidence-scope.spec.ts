@@ -519,6 +519,211 @@ test("evidence scope stays on overview, answers and detail in both locales", asy
       expect((await context.request.get(`${apiURL}&observedRegion=SG&observedRegion=CN`)).status()).toBe(400);
       expect((await context.request.get(`${apiURL}&observedRegion=Singapore`)).status()).toBe(400);
     });
+
+    await test.step("Multiple frozen search policies under one official channel stay separated across overview, answers, detail, and home", async () => {
+      const condChannelId = randomUUID();
+      const condChannel = `${condChannelId}@1`;
+      const condSetId = randomUUID();
+      const condClusterId = randomUUID();
+      const condQ1 = randomUUID();
+      const pAutoOpt = randomUUID();
+      const pAutoReq = randomUUID();
+      const pForcedReq = randomUUID();
+      const autoOptObs = randomUUID();
+      const autoReqObs = randomUUID();
+      const forcedObs = randomUUID();
+      const legacyObs = randomUUID();
+      const nativeJson = JSON.stringify({ tool: "web_search", version: "1", forced: true, includeSources: true });
+      const triggeredReceipt = JSON.stringify({
+        responseId: "resp-trig",
+        reportedModel: { state: "not_provided" },
+        networkTrigger: "triggered",
+        citationSetState: "complete",
+        citations: [],
+        searchEvidence: {
+          reason: "completed",
+          actions: [{ id: "ws1", type: "search", status: "completed", access: "web", error: false, queries: ["测试"], sources: [] }],
+          truncated: false,
+        },
+      });
+      const notTriggeredReceipt = JSON.stringify({
+        responseId: "resp-notrig",
+        reportedModel: { state: "not_provided" },
+        networkTrigger: "not_triggered",
+        citationSetState: "complete",
+        citations: [],
+        searchEvidence: {
+          reason: "exhaustive",
+          actions: [],
+          truncated: false,
+        },
+      });
+
+      const sql = postgres(localDatabaseURL(), { max: 1 });
+      try {
+        try {
+          await sql`insert into capability_channel (id, vendor_id, kind, created_at)
+            values (${condChannelId}, 'cond-fixture', 'model_api', ${day})`;
+          await sql`insert into capability_version (
+            channel_id, version, operation_id, fingerprint, actor_id, reason, status, display_name,
+            product_entry, mode, model_version, availability, native_search, search_required, citation_capability,
+            region_target, region_actual, limits_summary, sop_summary, verified_at, expires_at, public_visible, changed_at
+          ) values (
+            ${condChannelId}, 1, ${randomUUID()}, ${sha("cond-cap")}, ${userId}, 'verification', 'verified',
+            'Condition Fixture API', 'official-responses', 'official-api', 'fixture-model', 'up',
+            ${nativeJson}, 0, 'complete', 'CN', 'unknown', '', '', ${day}, '2027-12-01T00:00:00.000Z', 0, ${day}
+          )`;
+          await sql`insert into prompt_set (brand_id, id, set_id, version, entity_version, region, language, content, created_at)
+            values (${brandId!}, ${condSetId}, ${condSetId}, 1, 1, 'CN', 'zh-CN', ${JSON.stringify({
+              clusters: [{ id: condClusterId, audience: "买家", intent: "对比", primaryPage: "", conversionAction: "" }],
+              questions: [{
+                id: condQ1, clusterId: condClusterId, text: "策略分离验证题", source: "manual", sourceNote: "",
+                type: "discovery", stage: "awareness", region: "CN", language: "zh-CN",
+                status: "confirmed", acceptSimilar: false, primary: true,
+              }],
+            })}, ${day})`;
+
+          for (const [protoId, policy, required] of [
+            [pAutoOpt, "auto", 0], [pAutoReq, "auto", 1], [pForcedReq, "forced", 1],
+          ] as const) {
+            await sql`insert into sampling_protocol (
+              id, protocol_id, brand_id, owner_id, version, new_session_required, search_policy, search_required,
+              target_region, timezone, status, fingerprint, operation_id, created_at
+            ) values (
+              ${randomUUID()}, ${protoId}, ${brandId!}, ${userId}, 1, 0, ${policy}, ${required},
+              'CN', 'UTC', 'frozen', ${sha(protoId)}, ${randomUUID()}, ${day}
+            )`;
+          }
+
+          for (const [obsId, protoId, policy, receipt, trigger, rec] of [
+            [autoOptObs, pAutoOpt, "auto", notTriggeredReceipt, "not_triggered", "true"],
+            [autoReqObs, pAutoReq, "auto", triggeredReceipt, "triggered", "false"],
+            [forcedObs, pForcedReq, "forced", triggeredReceipt, "triggered", "true"],
+            [legacyObs, null, null, notTriggeredReceipt, "not_triggered", "true"],
+          ] as const) {
+            const runId = randomUUID();
+            const slotId = randomUUID();
+            const attemptId = randomUUID();
+            await sql`insert into monitoring_run (
+              id, brand_id, owner_id, operation_id, fingerprint, track, prompt_set_id, prompt_set_version,
+              repeat_count, question_count, natural_count, channel_count, slot_count, region, language,
+              search_policy, requested_network_mode, currency, upper_minor, estimate_high_minor,
+              customer_payable_minor, status, sampling_complete, created_at
+            ) values (
+              ${runId}, ${brandId!}, ${userId}, ${randomUUID()}, ${sha(runId)}, 'model_api', ${condSetId}, 1,
+              1, 1, 1, 1, 1, 'CN', 'zh-CN', ${policy}, 'on', 'CNY', 10, 10, 0, 'succeeded', 1, ${day}
+            )`;
+            if (protoId) {
+              await sql`insert into run_protocol_pin (run_id, brand_id, owner_id, protocol_id, version, created_at)
+                values (${runId}, ${brandId!}, ${userId}, ${protoId}, 1, ${day})`;
+            }
+            await sql`insert into monitoring_slot (
+              id, run_id, brand_id, question_id, natural_question, channel_id, channel_version,
+              repeat_index, status, created_at, adopted_attempt_id, late
+            ) values (
+              ${slotId}, ${runId}, ${brandId!}, ${condQ1}, 1, ${condChannelId}, 1, 1, 'succeeded', ${day}, ${attemptId}, 0
+            )`;
+            await sql`insert into monitoring_attempt (
+              id, slot_id, run_id, brand_id, kind, ordinal, transport, synthetic, disposition,
+              raw_text, cost_state, receipt, created_at
+            ) values (
+              ${attemptId}, ${slotId}, ${runId}, ${brandId!}, 'sampling', 1, 'official_api', 0,
+              'adopted', '策略分离隔离回答。', 'none', ${receipt}, ${day}
+            )`;
+            await sql`insert into answer_observation (
+              id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
+              fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state,
+              evidence_state, locator_ref, collector_id, missing_reason, created_at, target_region, observed_region,
+              new_session, product_mode, network_trigger
+            ) values (
+              ${obsId}, ${brandId!}, ${userId}, ${slotId}, ${attemptId}, 'model_api', 'official_api',
+              '策略分离验证题', '策略分离隔离回答。', ${sha(obsId)}, ${day}, 'CN', 'zh-CN', 'on', 1,
+              'complete', 'complete', null, null, null, ${day}, 'CN', 'unknown', 'true', 'unknown', ${trigger}
+            )`;
+            await sql`insert into answer_analysis_version (
+              id, observation_id, brand_id, version, entity_version, rule_version, mentioned, recommended,
+              official_site_cited, evidence_span, status, revised_from, reason, reviewer_id, created_at
+            ) values (
+              ${randomUUID()}, ${obsId}, ${brandId!}, 1, 1, 's-m0-06-v2', 'true', ${rec}, 'false',
+              null, 'classified', null, null, null, ${day}
+            )`;
+          }
+        } finally {
+          await sql.end();
+        }
+
+        const condScope = new URLSearchParams({
+          brandId: brandId!, sourceMode: "model_api", channel: condChannel, region: "CN", requestedNetworkMode: "on",
+        });
+        const overviewRes = await context.request.get(`/api/monitoring/overview?${condScope}`);
+        expect(overviewRes.status()).toBe(200);
+        const overviewJson = await overviewRes.json();
+        expect(overviewJson.conditionSelectionRequired).toBe(true);
+        expect(overviewJson.conditionOptions).toHaveLength(4);
+        expect(overviewJson.metrics.recommended.equalWeight).toBeNull();
+
+        const autoOpt = overviewJson.conditionOptions.find((o: { protocolId: string | null }) => o.protocolId === pAutoOpt);
+        const legacyOpt = overviewJson.conditionOptions.find((o: { protocolId: string | null }) => o.protocolId === null);
+        expect(legacyOpt.incomplete).toBe(true);
+
+        // Invalid & cross-brand condition checks
+        expect((await context.request.get(`/api/monitoring/overview?${condScope}&condition=bad`)).status()).toBe(400);
+        expect((await context.request.get(`/api/monitoring/answers?${condScope}&condition=bad`)).status()).toBe(400);
+        expect((await context.request.get(`/api/monitoring/overview?${condScope}&condition=${autoOpt.value}&condition=${legacyOpt.value}`)).status()).toBe(400);
+        const missingRes = await context.request.get(`/api/monitoring/overview?${condScope}&condition=cond_${"0".repeat(32)}`);
+        expect(missingRes.status()).toBe(200);
+        expect(await missingRes.json()).toMatchObject({ conditionNotFound: true, sampleCount: 0, answers: [] });
+
+        // Workspace home hides merged KPIs
+        await page.goto(`/dashboard?brandId=${brandId}`);
+        await expect(page.getByRole("heading", { name: "Recommendation rate", exact: true })).toHaveCount(0);
+
+        // Overview before selection hides merged KPIs and shows legacy incomplete badge
+        await page.goto(`/dashboard/monitoring/overview?${condScope}`);
+        await expect(page.getByRole("status").filter({ hasText: /multiple frozen search policies/i })).toBeVisible();
+        await expect(page.getByRole("heading", { name: "Recommendation rate", exact: true })).toHaveCount(0);
+        await expect(page.getByText("Incomplete conditions", { exact: true }).first()).toBeVisible();
+
+        // Select auto+optional via keyboard dropdown
+        const condSelect = page.getByRole("combobox", { name: "Frozen sampling condition", exact: true });
+        await condSelect.focus();
+        await condSelect.selectOption(autoOpt.value);
+        await page.getByRole("button", { name: "Apply filters", exact: true }).focus();
+        await page.keyboard.press("Enter");
+        await expect(page).toHaveURL(new RegExp(`condition=${autoOpt.value}`));
+        await expect(page.getByRole("heading", { name: "Recommendation rate", exact: true }).locator("..")).toContainText("100.0%");
+
+        // Drill down to answers -> evidence -> back to answers -> back to overview preserving condition
+        await page.getByRole("link", { name: "View answers for this condition", exact: true }).click();
+        await expect(page).toHaveURL(new RegExp(`condition=${autoOpt.value}`));
+        await expect(page.locator("li[id^='answer-']")).toHaveCount(1);
+        await expect(page.locator("li[id^='answer-']").first()).toHaveAttribute("id", `answer-${autoOptObs}`);
+        await page.getByRole("link", { name: "View evidence", exact: true }).click();
+        await expect(page).toHaveURL(new RegExp(`/evidence/${autoOptObs}.*condition=${autoOpt.value}`));
+        await page.getByLabel("Interface language", { exact: true }).selectOption("zh-CN");
+        await page.getByRole("link", { name: "返回回答列表", exact: true }).click();
+        await expect(page).toHaveURL(new RegExp(`condition=${autoOpt.value}`));
+        await page.getByRole("link", { name: "返回概览", exact: true }).click();
+        await expect(page).toHaveURL(new RegExp(`condition=${autoOpt.value}`));
+        for (const width of [375, 768, 1440]) {
+          await page.setViewportSize({ width, height: 900 });
+          await expectNoOverflow(page);
+        }
+
+        // Cross-brand/nonexistent condition renders status banner with 0 samples
+        await page.goto(`/dashboard/monitoring/overview?${condScope}&condition=cond_${"0".repeat(32)}`);
+        await expect(page.getByRole("status").filter({ hasText: "不会回退为全量统计" })).toBeVisible();
+        await expect(page.getByRole("heading", { name: "推荐率", exact: true })).toHaveCount(0);
+      } finally {
+        const cleanSql = postgres(localDatabaseURL(), { max: 1 });
+        try {
+          await cleanSql`delete from capability_version where channel_id = ${condChannelId}`;
+          await cleanSql`delete from capability_channel where id = ${condChannelId}`;
+        } finally {
+          await cleanSql.end();
+        }
+      }
+    });
   } finally {
     if (userId) cleanupAccount(userId, email, [channelId]);
   }

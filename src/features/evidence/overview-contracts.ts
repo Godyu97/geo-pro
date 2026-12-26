@@ -21,20 +21,38 @@ export function officialChannelKey(channelId: string | null, version: number | n
   return channelId && version ? `${channelId}@${version}` : unknownOfficialChannel;
 }
 
+export const officialConditionScopeSchema = z.string().regex(/^cond_[0-9a-f]{32}$/);
+export const overviewConditionOptionSchema = z.object({
+  value: officialConditionScopeSchema,
+  protocolId: brandIdSchema.nullable(),
+  protocolVersion: z.int().positive().nullable(),
+  searchTool: z.string().nullable(),
+  searchToolVersion: z.string().nullable(),
+  searchToolSources: z.array(z.string()).nullable(),
+  requestedNetworkMode: z.enum(networkModes),
+  searchPolicy: z.enum(["off", "auto", "forced"]).nullable(),
+  policyMismatch: z.boolean(),
+  searchRequired: z.boolean(),
+  incomplete: z.boolean(),
+});
+export type OverviewConditionOption = z.infer<typeof overviewConditionOptionSchema>;
+
 export const overviewScopeSchema = z.strictObject({
   brandId: brandIdSchema,
   sourceMode: z.enum(sourceModes),
   channel: officialChannelScopeSchema.optional(),
   channelId: channelIdSchema.optional(),
+  condition: officialConditionScopeSchema.optional(),
   region: overviewRegionSchema.optional(),
   requestedNetworkMode: z.enum(networkModes).optional(),
   from: z.iso.datetime({ precision: 3 }).optional(),
   to: z.iso.datetime({ precision: 3 }).optional(),
   hasOfficialWebsite: z.boolean().optional(),
 }).refine((scope) => {
-  if (!scope.channel) return true;
-  return scope.sourceMode === "model_api"
-    && (!scope.channelId || scope.channel.startsWith(`${scope.channelId}@`));
+  if (scope.channel && scope.sourceMode !== "model_api") return false;
+  if (scope.channel && scope.channelId && !scope.channel.startsWith(`${scope.channelId}@`)) return false;
+  if (scope.condition && scope.sourceMode !== "model_api") return false;
+  return true;
 });
 export type OverviewScope = z.infer<typeof overviewScopeSchema>;
 export type OverviewUrlScope = Omit<OverviewScope, "hasOfficialWebsite">;
@@ -64,11 +82,15 @@ export function overviewScopeFromSearch(
   fallback: { brandId?: string; sourceMode?: OverviewScope["sourceMode"] } = {},
 ) {
   const sourceMode = searchValue(params, "track") ?? searchValue(params, "sourceMode") ?? fallback.sourceMode ?? "model_api";
+  const condition = sourceMode === "model_api"
+    ? (Array.isArray(params.condition) ? params.condition : searchValue(params, "condition"))
+    : undefined;
   const parsed = overviewScopeSchema.safeParse({
     brandId: searchValue(params, "brandId") ?? fallback.brandId,
     sourceMode,
     channel: sourceMode === "model_api" ? searchValue(params, "channel") : undefined,
     channelId: searchValue(params, "channelId"),
+    condition,
     region: canonicalOverviewRegion(searchValue(params, "region")),
     requestedNetworkMode: searchValue(params, "requestedNetworkMode"),
     from: searchValue(params, "from"),
@@ -86,6 +108,7 @@ export function overviewScopeQuery(scope: OverviewUrlScope) {
   params.set("sourceMode", scope.sourceMode);
   if (scope.sourceMode === "model_api" && scope.channel) params.set("channel", scope.channel);
   if (scope.channelId) params.set("channelId", scope.channelId);
+  if (scope.sourceMode === "model_api" && scope.condition) params.set("condition", scope.condition);
   if (scope.region) params.set("region", scope.region);
   if (scope.requestedNetworkMode) params.set("requestedNetworkMode", scope.requestedNetworkMode);
   if (scope.from) params.set("from", scope.from);
@@ -106,6 +129,7 @@ export function overviewScopeForReturn(
       track: params.track,
       channel: params.channel,
       channelId: params.channelId,
+      condition: params.condition,
       region: params.region,
       requestedNetworkMode: params.requestedNetworkMode,
     },

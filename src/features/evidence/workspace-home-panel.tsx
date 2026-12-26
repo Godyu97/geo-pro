@@ -10,6 +10,7 @@ import { CollectionLine, CoverageCard, MetricCard } from "./metric-card.tsx";
 import type { RateBreakdown } from "./metrics.ts";
 import { OperatingLoopCard } from "./operating-loop-card.tsx";
 import { overviewScopePath } from "./overview-contracts.ts";
+import { conditionScopeLabel } from "./scope-form.tsx";
 import { readWorkspaceHome } from "./workspace-home.ts";
 
 const entryOrder = ["brands", "monitoring", "optimization", "content", "reports"] as const;
@@ -61,6 +62,12 @@ export async function WorkspaceHomePanel({
   }
 
   const view = home.overview;
+  const selectionBlocked = view.channelSelectionRequired || view.conditionSelectionRequired;
+  const homeChannelScope = {
+    brandId: view.scope.brandId,
+    sourceMode: view.scope.sourceMode,
+    ...(view.channelOptions.length === 1 ? { channel: view.channelOptions[0].value } : {}),
+  };
   const scopedEntries = brandId
     ? entryOrder.map((id) => ({
       id,
@@ -108,22 +115,80 @@ export async function WorkspaceHomePanel({
             sourceMode: view.scope.sourceMode,
           })}>{overview("title")}</Link>
         </p>
+      ) : view.conditionSelectionRequired ? (
+        <section aria-label={overview("conditionScopeTitle")} className="min-w-0 space-y-3 rounded-xl border border-dashed bg-card px-4 py-4 text-sm" role="status">
+          <p className="break-words leading-6">
+            {overview("conditionSelectionRequired")}{" "}
+            <Link className="underline underline-offset-4" href={overviewScopePath("/dashboard/monitoring/overview", homeChannelScope)}>
+              {overview("title")}
+            </Link>
+          </p>
+          <nav aria-label={overview("conditionScopeTitle")} className="flex min-w-0 flex-wrap gap-2">
+            {view.conditionOptions.map((option) => (
+              <Link
+                key={option.value}
+                href={overviewScopePath("/dashboard/monitoring/overview", {
+                  ...homeChannelScope,
+                  condition: option.value,
+                })}
+                prefetch={false}
+                className={[
+                  "inline-flex min-h-10 min-w-0 max-w-full flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs leading-5 break-words outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+                  option.incomplete
+                    ? "border-amber-300 bg-amber-50/70 text-foreground"
+                    : "bg-background hover:bg-secondary/50",
+                ].join(" ")}
+              >
+                <span className="min-w-0 wrap-anywhere">{conditionScopeLabel(option, overview, { includeIncompleteSuffix: false })}</span>
+                {option.incomplete ? (
+                  <span className="shrink-0 rounded-md border border-amber-400/70 bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">
+                    {overview("incompleteConditionBadge")}
+                  </span>
+                ) : null}
+              </Link>
+            ))}
+          </nav>
+        </section>
       ) : (
-        <CollectionLine
-          capture={view.collection.lastCapturedAt
-            ? overview("lastCapture", { time: formatDateTime(locale, new Date(view.collection.lastCapturedAt)) })
-            : overview("noCapture")}
-          expired={view.collection.capabilityExpired ? overview("capabilityExpired") : null}
-        />
+        <div className="space-y-2">
+          {view.activeCondition ? (
+            <p className="flex min-w-0 flex-wrap items-center gap-2 rounded-xl border bg-secondary/70 px-4 py-2.5 text-xs leading-5">
+              <span className="min-w-0 font-medium break-words wrap-anywhere">
+                {overview("activeConditionSummary", { condition: conditionScopeLabel(view.activeCondition, overview, { includeIncompleteSuffix: false }) })}
+              </span>
+              {view.activeCondition.incomplete ? (
+                <span className="shrink-0 rounded-md border border-amber-400/70 bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">
+                  {overview("incompleteConditionBadge")}
+                </span>
+              ) : null}
+              <Link
+                href={overviewScopePath("/dashboard/monitoring/overview", {
+                  ...homeChannelScope,
+                  condition: view.activeCondition.value,
+                })}
+                prefetch={false}
+                className="shrink-0 text-primary underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {overview("openConditionOverview")}
+              </Link>
+            </p>
+          ) : null}
+          <CollectionLine
+            capture={view.collection.lastCapturedAt
+              ? overview("lastCapture", { time: formatDateTime(locale, new Date(view.collection.lastCapturedAt)) })
+              : overview("noCapture")}
+            expired={view.collection.capabilityExpired ? overview("capabilityExpired") : null}
+          />
+        </div>
       )}
 
-      {view.smallSample ? (
+      {view.smallSample && !selectionBlocked ? (
         <p className="rounded-xl border border-dashed px-4 py-3 text-sm text-muted-foreground" role="status">
           {overview("smallSample")}
         </p>
       ) : null}
 
-      {view.channelSelectionRequired ? null : <div className="space-y-3">
+      {selectionBlocked ? null : <div className="space-y-3">
         <h3 className="text-base font-semibold">{dashboard("metricsTitle")}</h3>
         <div className="grid gap-4 lg:grid-cols-4">
           <CoverageCard
@@ -141,7 +206,12 @@ export async function WorkspaceHomePanel({
                 eligible: formatNumber(locale, view.coverage.eligible),
                 planned: formatNumber(locale, view.coverage.planned),
               })
-              : null}
+              : (view.searchEligibility.valid > 0
+                ? overview("scopeValidEligible", {
+                  valid: formatNumber(locale, view.searchEligibility.valid),
+                  eligible: formatNumber(locale, view.searchEligibility.eligible),
+                })
+                : null)}
             counts={view.coverage.status === "ready"
               ? overview("coverageCounts", {
                 valid: formatNumber(locale, view.coverage.valid),
@@ -153,6 +223,32 @@ export async function WorkspaceHomePanel({
             network={view.coverage.status === "ready"
               ? overview("coverageNetworkUnknown", { count: formatNumber(locale, view.coverage.networkUnknown) })
               : null}
+            distribution={(() => {
+              const dist = view.coverage.status === "ready"
+                ? view.coverage.searchDistribution
+                : view.searchEligibility.searchDistribution;
+              const total = dist.triggered + dist.notTriggered + dist.unknown;
+              return total > 0
+                ? overview("searchDistributionLine", {
+                  triggered: formatNumber(locale, dist.triggered),
+                  notTriggered: formatNumber(locale, dist.notTriggered),
+                  unknown: formatNumber(locale, dist.unknown),
+                })
+                : null;
+            })()}
+            reasons={(() => {
+              const reasonCounts = view.coverage.status === "ready"
+                ? view.coverage.ineligibleReasons
+                : view.searchEligibility.ineligibleReasons;
+              const entries = Object.entries(reasonCounts).filter(([, count]) => count > 0);
+              if (entries.length === 0) return null;
+              return overview("ineligibleReasonsLine", {
+                items: entries
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([reason, count]) => `${overview(`ineligibleReason_${reason}` as Parameters<typeof overview>[0])} ${formatNumber(locale, count)}`)
+                  .join(" · "),
+              });
+            })()}
           />
           {metrics.map(([key, metric]) => {
             const labels = homeMetricLabels(overview, locale, metric);

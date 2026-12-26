@@ -35,7 +35,14 @@ import {
   storeOverviewCache,
   type OverviewPayload,
 } from "./overview-cache.ts";
-import { officialChannelKey, overviewScopePath, unknownOfficialChannel, type OverviewScope } from "./overview-contracts.ts";
+import {
+  officialChannelKey,
+  overviewScopePath,
+  unknownOfficialChannel,
+  type OverviewConditionOption,
+  type OverviewScope,
+} from "./overview-contracts.ts";
+import { resolveOfficialCondition, sortOfficialConditions } from "./overview-condition.ts";
 import { analysisRuleVersion, consumerSearchFacts } from "./rules.ts";
 import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 
@@ -91,7 +98,7 @@ export async function readEvidenceAnswerList(
   const overview = await readOverviewForOwner(db, adopted.ownerId, scope, cache, now);
   if ("error" in overview) return overview;
 
-  const { answers, channelOptions, channelSelectionRequired } = overview;
+  const { answers, channelOptions, channelSelectionRequired, conditionOptions, conditionSelectionRequired, conditionNotFound, activeCondition } = overview;
   const matchingIds = observedRegion && answers.length > 0
     ? await new EvidenceDao(db).listScopedObservationIds({ ...scope, ownerId: adopted.ownerId, observedRegion })
     : null;
@@ -99,6 +106,10 @@ export async function readEvidenceAnswerList(
     scope: { ...overview.scope, ...(observedRegion && { observedRegion }) },
     channelOptions,
     channelSelectionRequired,
+    conditionOptions,
+    conditionSelectionRequired,
+    conditionNotFound,
+    activeCondition,
     hasScopedAnswers: answers.length > 0,
     answers: matchingIds ? answers.filter((answer) => matchingIds.has(answer.observationId)) : answers,
   };
@@ -129,6 +140,7 @@ async function readOverviewForOwner(
     sourceMode: scope.sourceMode,
     channel: scope.channel,
     channelId: scope.channelId,
+    condition: scope.condition,
     hasOfficialWebsite,
   });
   if (cached) return cached;
@@ -176,15 +188,88 @@ async function readOverviewForOwner(
       if (key !== unknownOfficialChannel && related.some((link) => linkInScope(link, scope))) channelKeys.add(key);
     }
   }
-  const channelSelectionRequired = !scope.channel && channelKeys.size > 1;
-  const rows = channelSelectionRequired ? [] : scopedRows;
-  const slotIds = rows.flatMap((row) => row.questionId && row.observation.slotId ? [row.observation.slotId] : []);
-  const observationIds = rows.map((row) => row.observation.id);
-  const [refs, ownership, channelKinds, capabilities] = await Promise.all([
-    slotIds.length ? dao.adoptedPromptRefs(ownerId, scope.brandId, slotIds) : new Map(),
-    observationIds.length ? dao.citationOwnership(scope.brandId, observationIds) : new Map<string, string[]>(),
+  const channelSelectionRequired = scope.sourceMode === "model_api" && !scope.channel && channelKeys.size > 1;
+  const [channelKinds, capabilities] = await Promise.all([
     dao.channelKinds(planChannelIds),
     dao.overviewCapabilities(channelIds),
+  ]);
+
+  type ScopedRow = (typeof scopedRows)[number];
+  const rowConditionCache = new Map<string, OverviewConditionOption>();
+  function rowCondition(row: ScopedRow): OverviewConditionOption {
+    const existing = rowConditionCache.get(row.observation.id);
+    if (existing) return existing;
+    const computed = resolveOfficialCondition({
+      protocolId: row.protocol?.id ?? null,
+      protocolVersion: row.protocol?.version ?? null,
+      nativeSearch: row.channelNativeSearch,
+      requestedNetworkMode: row.observation.requestedNetworkMode,
+      runSearchPolicy: row.runSearchPolicy,
+      protocolSearchPolicy: row.protocolSearchPolicy,
+      searchRequired: row.searchRequired,
+    });
+    rowConditionCache.set(row.observation.id, computed);
+    return computed;
+  }
+
+  function linkCondition(link: PlanLink): OverviewConditionOption {
+    const capKey = link.channelVersion ? officialChannelKey(link.channelId, link.channelVersion) : link.channelId;
+    return resolveOfficialCondition({
+      protocolId: link.protocolId,
+      protocolVersion: link.protocolVersion,
+      nativeSearch: capabilities.get(capKey)?.nativeSearch ?? null,
+      requestedNetworkMode: link.requestedNetworkMode ?? "unknown",
+      runSearchPolicy: link.runSearchPolicy,
+      protocolSearchPolicy: link.protocolSearchPolicy,
+      searchRequired: link.searchRequired,
+    });
+  }
+
+  const conditionMap = new Map<string, OverviewConditionOption>();
+  if (scope.sourceMode === "model_api" && !channelSelectionRequired) {
+    for (const row of scopedRows) {
+      if (row.naturalQuestion === 0) continue;
+      const cond = rowCondition(row);
+      if (!conditionMap.has(cond.value)) conditionMap.set(cond.value, cond);
+    }
+    for (const slot of scopedPlanSlots) {
+      if ((scope.from && slot.at < scope.from) || (scope.to && slot.at > scope.to)) continue;
+      if (channelKinds.get(slot.channelId) !== "model_api") continue;
+      const allLinks = linksBySlot.get(slot.id) ?? [];
+      if (scope.channel && planChannel(slot.channelId, allLinks) !== scope.channel) continue;
+      for (const link of allLinks) {
+        if (link.channelId !== slot.channelId || !linkInScope(link, scope) || !link.runId || !link.requestedNetworkMode) continue;
+        const cond = linkCondition(link);
+        if (!conditionMap.has(cond.value)) conditionMap.set(cond.value, cond);
+      }
+    }
+  }
+  const conditionOptions = sortOfficialConditions([...conditionMap.values()]);
+  const conditionSelectionRequired = scope.sourceMode === "model_api"
+    && !channelSelectionRequired
+    && !scope.condition
+    && conditionOptions.length > 1;
+  const conditionNotFound = scope.sourceMode === "model_api"
+    && !channelSelectionRequired
+    && Boolean(scope.condition)
+    && !conditionMap.has(scope.condition!);
+  const activeCondition = scope.sourceMode === "model_api" && !channelSelectionRequired
+    ? (scope.condition
+      ? (conditionMap.get(scope.condition) ?? null)
+      : (conditionOptions.length === 1 ? conditionOptions[0] : null))
+    : null;
+  const selectionBlocked = channelSelectionRequired || conditionSelectionRequired || conditionNotFound;
+
+  const rows = selectionBlocked
+    ? []
+    : (scope.sourceMode === "model_api" && scope.condition
+      ? scopedRows.filter((row) => row.naturalQuestion !== 0 && rowCondition(row).value === scope.condition)
+      : scopedRows);
+  const slotIds = rows.flatMap((row) => row.questionId && row.observation.slotId ? [row.observation.slotId] : []);
+  const observationIds = rows.map((row) => row.observation.id);
+  const [refs, ownership] = await Promise.all([
+    slotIds.length ? dao.adoptedPromptRefs(ownerId, scope.brandId, slotIds) : new Map(),
+    observationIds.length ? dao.citationOwnership(scope.brandId, observationIds) : new Map<string, string[]>(),
   ]);
   const sources = await readAnswerClusterSources(db, scope.brandId, [
     ...rows.map((row) => row.promptSetId),
@@ -285,11 +370,20 @@ async function readOverviewForOwner(
 
   const coverageSlots: CoveragePlanSlot[] = [];
   const watchedChannels: string[] = [];
-  for (const slot of channelSelectionRequired ? [] : scopedPlanSlots) {
+  for (const slot of selectionBlocked ? [] : scopedPlanSlots) {
     const kind = channelKinds.get(slot.channelId);
     if (kind !== "model_api" && kind !== "consumer_ui") continue;
     const allLinks = linksBySlot.get(slot.id) ?? [];
     if (scope.channel && planChannel(slot.channelId, allLinks) !== scope.channel) continue;
+    if (scope.sourceMode === "model_api" && scope.condition) {
+      const matched = allLinks.some((link) =>
+        link.channelId === slot.channelId
+        && linkInScope(link, scope)
+        && Boolean(link.runId)
+        && Boolean(link.requestedNetworkMode)
+        && linkCondition(link).value === scope.condition);
+      if (!matched) continue;
+    }
     const related = scope.channel
       ? allLinks.filter((link) => link.channelId === slot.channelId && linkInScope(link, scope))
       : allLinks;
@@ -320,6 +414,7 @@ async function readOverviewForOwner(
     now: capturedNow,
   });
   if (channelSelectionRequired) coverage.reason = "channel-selection-required";
+  else if (conditionSelectionRequired) coverage.reason = "condition-selection-required";
   const watchedVersion = scope.channel ?? (channelKeys.size === 1 ? [...channelKeys][0] : undefined);
   const collection = {
     lastCapturedAt: latestCompleteCapture(captured),
@@ -398,7 +493,7 @@ async function readOverviewForOwner(
   const answerHref = overviewScopePath("/dashboard/monitoring/answers", scope);
   const tasksHref = `/dashboard/optimization?brandId=${scope.brandId}`;
   const nextActions: Array<{ id: string; kind: "start_monitoring" | "view_answers" | "view_tasks"; href: string }> = [];
-  if (metrics.viewStatus === "empty" && !channelSelectionRequired && answers.length === 0) {
+  if (metrics.viewStatus === "empty" && !selectionBlocked && answers.length === 0) {
     nextActions.push({
       id: "start",
       kind: "start_monitoring",
@@ -432,6 +527,7 @@ async function readOverviewForOwner(
       sourceMode: scope.sourceMode,
       channel: scope.channel ?? null,
       ...(scope.channelId ? { channelId: scope.channelId } : {}),
+      condition: scope.condition ?? null,
       region: scope.region ?? null,
       requestedNetworkMode: scope.requestedNetworkMode ?? null,
       from: scope.from ?? null,
@@ -444,6 +540,10 @@ async function readOverviewForOwner(
       value,
       displayName: capabilities.get(value)?.displayName ?? null,
     })),
+    conditionSelectionRequired,
+    conditionNotFound,
+    conditionOptions,
+    activeCondition,
     questionClusters: summarizeQuestionClusters(metrics.metrics, clusters),
     recommendationRepeats: summarizeRecommendationRepeats(recommendationSlots),
     coverage,

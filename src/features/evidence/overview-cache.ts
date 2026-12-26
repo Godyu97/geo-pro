@@ -8,9 +8,15 @@ import { priorityBuckets, taskStatuses } from "../optimization/contracts.ts";
 import { networkTriggers, sourceModes, triStateSchema } from "./contracts.ts";
 import { analysisRuleVersion } from "./rules.ts";
 import { frozenQuestionSchema } from "./answer-list.ts";
-import { officialChannelScopeSchema, overviewScopeSchema, type OverviewScope } from "./overview-contracts.ts";
+import {
+  officialChannelScopeSchema,
+  officialConditionScopeSchema,
+  overviewConditionOptionSchema,
+  overviewScopeSchema,
+  type OverviewScope,
+} from "./overview-contracts.ts";
 
-export const overviewRuleVersion = "s-m0-07-v10";
+export const overviewRuleVersion = "s-m0-07-v11";
 export const overviewCacheTtlSeconds = 60;
 const chunkChars = 3500;
 const indexLimit = 30;
@@ -58,6 +64,7 @@ export const overviewPayloadSchema = z.object({
     sourceMode: z.enum(sourceModes),
     channel: officialChannelScopeSchema.nullable(),
     channelId: overviewScopeSchema.shape.channelId.unwrap().nullable().optional(),
+    condition: officialConditionScopeSchema.nullable(),
     region: z.string().nullable(),
     requestedNetworkMode: z.enum(networkModes).nullable(),
     from: z.string().nullable(),
@@ -69,6 +76,10 @@ export const overviewPayloadSchema = z.object({
     value: officialChannelScopeSchema,
     displayName: z.string().nullable(),
   })),
+  conditionSelectionRequired: z.boolean(),
+  conditionNotFound: z.boolean(),
+  conditionOptions: z.array(overviewConditionOptionSchema),
+  activeCondition: overviewConditionOptionSchema.nullable(),
   viewStatus: z.enum(["empty", "partial", "ready", "insufficient"]),
   eligibleCount: z.number(),
   sampleCount: z.number(),
@@ -114,7 +125,7 @@ export const overviewPayloadSchema = z.object({
   })),
   coverage: z.object({
     status: z.enum(["ready", "na"]),
-    reason: z.enum(["no-frozen-plan-slots", "no-due-slots", "channel-selection-required"]).nullable(),
+    reason: z.enum(["no-frozen-plan-slots", "no-due-slots", "channel-selection-required", "condition-selection-required"]).nullable(),
     planned: z.number(),
     valid: z.number(),
     eligible: z.number(),
@@ -207,6 +218,7 @@ export function overviewCacheIdentity(input: {
     input.scope.sourceMode,
     input.scope.channel ?? "",
     ...(input.scope.channelId ? [`channelId=${input.scope.channelId}`] : []),
+    input.scope.condition ?? "",
     input.scope.region ?? "",
     input.scope.requestedNetworkMode ?? "",
     input.scope.from ?? "",
@@ -250,7 +262,7 @@ async function deleteStored(cache: CacheStore, key: string) {
 export async function readOverviewCache(
   cache: CacheStore,
   identity: string,
-  expected: Pick<OverviewScope, "brandId" | "sourceMode" | "channel" | "channelId"> & { hasOfficialWebsite: boolean },
+  expected: Pick<OverviewScope, "brandId" | "sourceMode" | "channel" | "channelId" | "condition"> & { hasOfficialWebsite: boolean },
 ): Promise<OverviewPayload | null> {
   const key = metaKey(identity);
   let logged = false;
@@ -295,6 +307,7 @@ export async function readOverviewCache(
       || payload.scope.sourceMode !== expected.sourceMode
       || payload.scope.channel !== (expected.channel ?? null)
       || (payload.scope.channelId ?? null) !== (expected.channelId ?? null)
+      || payload.scope.condition !== (expected.condition ?? null)
       || payload.scope.hasOfficialWebsite !== expected.hasOfficialWebsite) {
       return null;
     }

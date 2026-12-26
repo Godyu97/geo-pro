@@ -1,0 +1,289 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1240" width="1440" height="1240" role="img" aria-labelledby="title desc">
+  <title id="title">Issue #380 证据概览与工作台首页按冻结采样条件分开统计设计图</title>
+  <desc id="desc">展示同一官方通道版本内多组冻结搜索策略与合格条件的切换、主指标合并拦截、已选条件下的覆盖与下钻、工作台首页状态、375px 窄屏回流以及非法和无归属条件的异常处理。</desc>
+  <style>
+    text { font-family: Arial, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #1b2433; }
+    .mono { font-family: "SFMono-Regular", Consolas, monospace; }
+    .muted { fill: #526075; }
+    .primary { fill: #4f46c5; }
+    .sec-text { fill: #3730a3; }
+    .white { fill: #ffffff; }
+    .warn-text { fill: #92400e; }
+    .danger { fill: #b42318; }
+    .h1 { font-size: 20px; font-weight: 700; }
+    .h2 { font-size: 14px; font-weight: 700; }
+    .h3 { font-size: 13px; font-weight: 600; }
+    .body { font-size: 12px; }
+    .sm { font-size: 11px; }
+    .xs { font-size: 10px; }
+  </style>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="1440" height="1240" fill="#f4f6fb"/>
+
+  <!-- Top Header -->
+  <rect x="32" y="20" width="1376" height="58" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <rect x="48" y="35" width="28" height="28" rx="8" fill="#eceafd"/>
+  <text x="62" y="54" text-anchor="middle" class="sec-text h2">G</text>
+  <text x="88" y="45" class="h1">可解释概览 · 冻结搜索策略与合格条件分范围统计 (#380)</text>
+  <text x="88" y="64" class="muted sm">设计基准：ui-visual-v1 · 仅使用字段名、空态与脱敏占位 · 无外链与脚本</text>
+  <rect x="1156" y="35" width="112" height="28" rx="8" fill="#eceafd"/>
+  <text x="1212" y="53" text-anchor="middle" class="sec-text sm" font-weight="600">zh-CN / en</text>
+  <rect x="1278" y="35" width="114" height="28" rx="8" fill="#eef1f8"/>
+  <text x="1335" y="53" text-anchor="middle" class="muted sm" font-weight="600">无外链静态稿</text>
+
+  <!-- PANEL A: Desktop 1440px /dashboard/monitoring/overview -->
+  <rect x="32" y="96" width="960" height="726" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="56" y="124" class="h2">A · 桌面端（1440px）· /dashboard/monitoring/overview</text>
+  <text x="56" y="142" class="muted sm">同一官方通道版本内存在多种冻结条件时，选择前隐藏合并主值；选定后全页指标、P/V/E、逐题与下钻共享同一条件</text>
+
+  <!-- OverviewScopeForm -->
+  <rect x="56" y="156" width="912" height="84" rx="12" fill="#f7f9fc" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="177" class="muted xs">轨道</text>
+  <rect x="72" y="184" width="116" height="36" rx="6" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="84" y="206" class="body">官方 API</text>
+  <text x="172" y="206" class="muted sm">▾</text>
+
+  <text x="200" y="177" class="muted xs">官方通道版本</text>
+  <rect x="200" y="184" width="210" height="36" rx="6" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="212" y="206" class="body">v&lt;N&gt; · 示例通道名称</text>
+  <text x="394" y="206" class="muted sm">▾</text>
+
+  <text x="422" y="177" class="muted xs">冻结采样条件</text>
+  <rect x="422" y="184" width="330" height="36" rx="6" fill="#ffffff" stroke="#4f46c5" stroke-width="1.5"/>
+  <text x="434" y="206" class="body">自动（有多种条件时先选择）</text>
+  <text x="736" y="206" class="muted sm">▾</text>
+
+  <text x="764" y="177" class="muted xs">目标地区 / 联网</text>
+  <rect x="764" y="184" width="96" height="36" rx="6" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="776" y="206" class="body">CN · 开</text>
+
+  <rect x="872" y="184" width="80" height="36" rx="6" fill="#ffffff" stroke="#4f46c5" stroke-width="1.2"/>
+  <text x="912" y="206" text-anchor="middle" class="primary body" font-weight="600">应用筛选</text>
+  <text x="72" y="233" class="muted xs">注：仅 model_api 显示冻结采样条件筛选；切换轨道或通道时清空不匹配的旧条件，避免串用。</text>
+
+  <!-- Sub-state A1: Before selection (multi-condition suppression) -->
+  <rect x="56" y="254" width="912" height="224" rx="12" fill="#fbfcfe" stroke="#d5dceb" stroke-dasharray="5 4" stroke-width="1"/>
+  <text x="72" y="276" class="h3">A1 · 选择前（同一通道版本内存在多种冻结条件）</text>
+  <rect x="72" y="288" width="880" height="40" rx="8" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="86" y="312" class="body">状态提示（role="status"）：当前官方通道范围包含多种冻结搜索策略或合格条件。请选择一组条件后再查看指标、覆盖、逐题与回答。</text>
+
+  <!-- Condition Switcher Card Grid (4 groups) -->
+  <text x="72" y="348" class="muted xs" font-weight="600">冻结采样条件切换（点击即写入 ?condition=cond_... 并刷新）</text>
+
+  <!-- Option 1 -->
+  <rect x="72" y="358" width="432" height="48" rx="8" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="86" y="378" class="body" font-weight="600">联网开 · 自主搜索（不要求实际搜索）</text>
+  <text x="86" y="395" class="muted xs">协议 &lt;P1&gt; v1 · 工具 web_search@v1</text>
+  <rect x="434" y="370" width="58" height="22" rx="6" fill="#eceafd"/>
+  <text x="463" y="385" text-anchor="middle" class="sec-text xs" font-weight="600">查看该组</text>
+
+  <!-- Option 2 -->
+  <rect x="520" y="358" width="432" height="48" rx="8" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="534" y="378" class="body" font-weight="600">联网开 · 自主搜索（要求实际搜索）</text>
+  <text x="534" y="395" class="muted xs">协议 &lt;P2&gt; v1 · 工具 web_search@v1</text>
+  <rect x="882" y="370" width="58" height="22" rx="6" fill="#eceafd"/>
+  <text x="911" y="385" text-anchor="middle" class="sec-text xs" font-weight="600">查看该组</text>
+
+  <!-- Option 3 -->
+  <rect x="72" y="416" width="432" height="48" rx="8" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="86" y="436" class="body" font-weight="600">联网开 · 强制搜索（要求实际搜索）</text>
+  <text x="86" y="453" class="muted xs">协议 &lt;P3&gt; v1 · 工具 web_search@v1</text>
+  <rect x="434" y="428" width="58" height="22" rx="6" fill="#eceafd"/>
+  <text x="463" y="443" text-anchor="middle" class="sec-text xs" font-weight="600">查看该组</text>
+
+  <!-- Option 4 (legacy incomplete) -->
+  <rect x="520" y="416" width="432" height="48" rx="8" fill="#fffbeb" stroke="#f59e0b" stroke-width="1"/>
+  <text x="534" y="436" class="body" font-weight="600">联网开 · 历史缺策略（不按 on 推断）</text>
+  <text x="534" y="453" class="warn-text xs">未固定协议 · 工具未登记</text>
+  <rect x="822" y="428" width="58" height="22" rx="6" fill="#fef3c7" stroke="#f59e0b" stroke-width="0.8"/>
+  <text x="851" y="443" text-anchor="middle" class="warn-text xs" font-weight="600">条件不全</text>
+  <rect x="888" y="428" width="52" height="22" rx="6" fill="#eceafd"/>
+  <text x="914" y="443" text-anchor="middle" class="sec-text xs" font-weight="600">查看</text>
+
+  <!-- Sub-state A2: After selection (active condition + P/V/E + KPI + drill-down) -->
+  <rect x="56" y="492" width="912" height="314" rx="12" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="514" class="h3">A2 · 选择后（或仅存在一组条件时可直接读数）</text>
+
+  <!-- Active Condition Banner -->
+  <rect x="72" y="526" width="880" height="44" rx="8" fill="#eceafd" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="86" y="546" class="sec-text body" font-weight="600">当前冻结条件：联网开 · 自主搜索（要求实际搜索）· 协议 &lt;P2&gt; v1 · 工具 web_search@v1</text>
+  <text x="86" y="562" class="sec-text xs">实际触发仍逐条按 #329 判定，不因查看结果改门槛 · 如为历史缺策略组，此处附加“条件不全”提示</text>
+  <rect x="810" y="535" width="128" height="26" rx="6" fill="#4f46c5"/>
+  <text x="874" y="552" text-anchor="middle" class="white xs" font-weight="600">查看该条件回答列表</text>
+
+  <!-- Coverage + 4 Metric Cards -->
+  <rect x="72" y="582" width="212" height="106" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="86" y="602" class="body" font-weight="600">计划覆盖（所选条件）</text>
+  <text x="86" y="622" class="sm">有效覆盖 —%（V/P）</text>
+  <text x="86" y="640" class="sm">条件合格 —%（E/P）</text>
+  <text x="86" y="658" class="muted xs">搜索分布：已搜 — · 未搜 — · 未知 —</text>
+  <text x="86" y="675" class="muted xs">未合格原因：按本组统计列出</text>
+
+  <rect x="296" y="582" width="156" height="106" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="310" y="602" class="body" font-weight="600">提及率</text>
+  <text x="310" y="636" class="h1">—%</text>
+  <text x="310" y="656" class="muted xs">题等权 · —/— 题</text>
+  <text x="310" y="674" class="muted xs">样本池化：—（—/—）</text>
+
+  <rect x="464" y="582" width="156" height="106" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="478" y="602" class="body" font-weight="600">推荐率</text>
+  <text x="478" y="636" class="h1">—%</text>
+  <text x="478" y="656" class="muted xs">题等权 · —/— 题</text>
+  <text x="478" y="674" class="muted xs">可判断 Jr/E</text>
+
+  <rect x="632" y="582" width="154" height="106" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="646" y="602" class="body" font-weight="600">官网引用率</text>
+  <text x="646" y="636" class="h1">N/A</text>
+  <text x="646" y="656" class="muted xs">分母为 0 时标明原因</text>
+  <text x="646" y="674" class="muted xs">完整引用 C/E · Jc/C</text>
+
+  <rect x="798" y="582" width="154" height="106" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="812" y="602" class="body" font-weight="600">自有页引用率</text>
+  <text x="812" y="636" class="h1">N/A</text>
+  <text x="812" y="656" class="muted xs">未知归属不算未引用</text>
+  <text x="812" y="674" class="muted xs">Jo/C</text>
+
+  <!-- Per-question Table Preview -->
+  <rect x="72" y="700" width="880" height="92" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <rect x="72" y="700" width="880" height="28" rx="10" fill="#f7f9fc"/>
+  <text x="86" y="718" class="muted xs" font-weight="600">逐题明细 · 仅含当前条件样本</text>
+  <text x="350" y="718" class="muted xs" font-weight="600">提及率</text>
+  <text x="460" y="718" class="muted xs" font-weight="600">推荐率</text>
+  <text x="570" y="718" class="muted xs" font-weight="600">官网引用</text>
+  <text x="680" y="718" class="muted xs" font-weight="600">自有页引用</text>
+  <text x="800" y="718" class="muted xs" font-weight="600">下钻（保留 condition）</text>
+  <line x1="72" y1="760" x2="952" y2="760" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="86" y="748" class="sm">问题占位 A（固定题）</text>
+  <text x="350" y="748" class="sm muted">num/den</text>
+  <text x="460" y="748" class="sm muted">num/den</text>
+  <text x="570" y="748" class="sm muted">N/A</text>
+  <text x="680" y="748" class="sm muted">N/A</text>
+  <text x="800" y="748" class="primary sm" text-decoration="underline">查看版本 v1 回答</text>
+  <text x="86" y="780" class="sm muted">问题簇链接、重复采样详情及回答详情返回均携带 channel=...&amp;condition=cond_...</text>
+
+  <!-- PANEL B: Desktop 1440px /dashboard Workspace Home -->
+  <rect x="1012" y="96" width="396" height="446" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1034" y="124" class="h2">B · 工作台首页 · /dashboard</text>
+  <text x="1034" y="142" class="muted sm">与概览共用同一判定规则，禁止多条件混算</text>
+
+  <!-- B1: Multi-condition -->
+  <rect x="1034" y="158" width="352" height="196" rx="10" fill="#fbfcfe" stroke="#d5dceb" stroke-dasharray="5 4" stroke-width="1"/>
+  <text x="1048" y="179" class="h3">B1 · 多条件并存（隐藏合并主卡）</text>
+  <text x="1048" y="199" class="sm muted">当前官方通道包含多种冻结采样条件，</text>
+  <text x="1048" y="215" class="sm muted">请选择一组进入概览查看对应指标：</text>
+  <rect x="1048" y="226" width="324" height="32" rx="6" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="1060" y="246" class="sm primary">联网开 · 自主（不要求搜索）· P1 v1</text>
+  <rect x="1048" y="266" width="324" height="32" rx="6" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="1060" y="286" class="sm primary">联网开 · 强制（要求搜索）· P3 v1</text>
+  <rect x="1048" y="306" width="324" height="32" rx="6" fill="#fffbeb" stroke="#f59e0b" stroke-width="1"/>
+  <text x="1060" y="326" class="sm warn-text">历史缺策略（条件不全）· 未固定协议</text>
+
+  <!-- B2: Single condition -->
+  <rect x="1034" y="368" width="352" height="156" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1048" y="390" class="h3">B2 · 仅一组条件（直接读数）</text>
+  <rect x="1048" y="400" width="324" height="44" rx="8" fill="#eceafd"/>
+  <text x="1060" y="418" class="sec-text xs" font-weight="600">当前冻结条件：联网开 · 自主（要求实际搜索）</text>
+  <text x="1060" y="434" class="sec-text xs">协议 &lt;P2&gt; v1 · 查看完整概览 ↗</text>
+  <rect x="1048" y="454" width="156" height="54" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1060" y="474" class="xs" font-weight="600">计划覆盖</text>
+  <text x="1060" y="494" class="muted xs">P/V/E · 搜索分布</text>
+  <rect x="1216" y="454" width="156" height="54" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1228" y="474" class="xs" font-weight="600">指标主卡（4 项）</text>
+  <text x="1228" y="494" class="muted xs">仅计算该唯一条件</text>
+
+  <!-- PANEL C: Narrow 375px Reflow + Exception States -->
+  <rect x="1012" y="562" width="396" height="656" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1034" y="590" class="h2">C · 375px 窄屏回流</text>
+  <text x="1034" y="608" class="muted sm">字段纵向堆叠、条件标签换行、无横向溢出</text>
+
+  <!-- Simulated 375px phone frame -->
+  <rect x="1034" y="622" width="352" height="574" rx="16" fill="#f4f6fb" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="1050" y="646" class="h3">可解释概览</text>
+
+  <rect x="1050" y="658" width="320" height="172" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1064" y="678" class="xs muted">官方通道版本</text>
+  <rect x="1064" y="684" width="292" height="34" rx="6" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="1076" y="705" class="sm">v&lt;N&gt; · 示例通道名称</text>
+
+  <text x="1064" y="734" class="xs muted">冻结采样条件</text>
+  <rect x="1064" y="740" width="292" height="34" rx="6" fill="#ffffff" stroke="#4f46c5" stroke-width="2"/>
+  <text x="1076" y="761" class="sm">联网开 · 自主搜索（要求实际搜索）</text>
+
+  <rect x="1064" y="786" width="292" height="32" rx="6" fill="#ffffff" stroke="#4f46c5" stroke-width="1.2"/>
+  <text x="1210" y="806" text-anchor="middle" class="primary sm" font-weight="600">应用筛选（键盘焦点环）</text>
+
+  <!-- Wrapped condition links -->
+  <rect x="1050" y="844" width="320" height="122" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1064" y="864" class="xs muted" font-weight="600">条件选项换行（min-h-10 · break-words）</text>
+  <rect x="1064" y="874" width="292" height="40" rx="8" fill="#eceafd" stroke="#4f46c5" stroke-width="1"/>
+  <text x="1076" y="892" class="xs sec-text" font-weight="600">联网开 · 自主搜索（要求实际搜索）</text>
+  <text x="1076" y="906" class="xs sec-text">协议 &lt;P2&gt; v1 · 当前选中</text>
+  <rect x="1064" y="920" width="292" height="38" rx="8" fill="#fffbeb" stroke="#f59e0b" stroke-width="1"/>
+  <text x="1076" y="936" class="xs warn-text" font-weight="600">联网开 · 历史缺策略 · 条件不全</text>
+  <text x="1076" y="950" class="xs warn-text">不按 on 推断自主或强制</text>
+
+  <!-- Exception states inside phone -->
+  <rect x="1050" y="980" width="320" height="90" rx="10" fill="#fef2f2" stroke="#fca5a5" stroke-width="1"/>
+  <text x="1064" y="1002" class="xs danger" font-weight="700">异常 1 · 非法 condition 参数（HTTP 400）</text>
+  <text x="1064" y="1020" class="xs">role="alert"：筛选条件无效，请检查轨道、通道</text>
+  <text x="1064" y="1036" class="xs">版本、冻结采样条件与时间窗口。</text>
+  <rect x="1064" y="1044" width="76" height="20" rx="5" fill="#ffffff" stroke="#b42318" stroke-width="1"/>
+  <text x="1102" y="1058" text-anchor="middle" class="xs danger">清除筛选</text>
+
+  <rect x="1050" y="1082" width="320" height="100" rx="10" fill="#ffffff" stroke="#f59e0b" stroke-width="1"/>
+  <text x="1064" y="1104" class="xs warn-text" font-weight="700">异常 2 · 跨品牌或不存在的条件 ID</text>
+  <text x="1064" y="1122" class="xs">role="status"：当前品牌范围找不到该冻结条件，</text>
+  <text x="1064" y="1138" class="xs">不会回退为全量统计，也不会泄露他牌条件。</text>
+  <rect x="1064" y="1148" width="112" height="22" rx="5" fill="#eceafd"/>
+  <text x="1120" y="1163" text-anchor="middle" class="xs sec-text" font-weight="600">清除条件筛选</text>
+
+  <!-- PANEL D: State & Permission Invariants Summary -->
+  <rect x="32" y="842" width="960" height="376" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="56" y="870" class="h2">D · 交互流转、权限边界与缓存隔离</text>
+
+  <!-- Flow Boxes -->
+  <rect x="56" y="890" width="212" height="132" rx="10" fill="#f7f9fc" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="914" class="h3">1. 可解释概览</text>
+  <text x="72" y="934" class="sm muted">/dashboard/monitoring/overview</text>
+  <text x="72" y="956" class="xs">• 多条件隐藏主卡与覆盖</text>
+  <text x="72" y="974" class="xs">• 单条件直接读数并标记范围</text>
+  <text x="72" y="992" class="xs">• 切换语言与刷新保留 condition</text>
+  <text x="72" y="1010" class="xs">• 变更仅条件也隔离缓存键</text>
+
+  <text x="278" y="958" class="primary h1">→</text>
+
+  <rect x="304" y="890" width="212" height="132" rx="10" fill="#f7f9fc" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="320" y="914" class="h3">2. AI 回答列表</text>
+  <text x="320" y="934" class="sm muted">/dashboard/monitoring/answers</text>
+  <text x="320" y="956" class="xs">• 共用 channel 与 condition</text>
+  <text x="320" y="974" class="xs">• 生效筛选标签展示当前条件</text>
+  <text x="320" y="992" class="xs">• 多条件提示先选再计条数</text>
+  <text x="320" y="1010" class="xs">• 列表筛选不改概览指标</text>
+
+  <text x="526" y="958" class="primary h1">→</text>
+
+  <rect x="552" y="890" width="212" height="132" rx="10" fill="#f7f9fc" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="568" y="914" class="h3">3. 回答证据详情</text>
+  <text x="568" y="934" class="sm muted">/monitoring/evidence/[id]</text>
+  <text x="568" y="956" class="xs">• 仅获准角色可读原文</text>
+  <text x="568" y="974" class="xs">• 返回回答列表保留 condition</text>
+  <text x="568" y="992" class="xs">• 返回概览保留 condition</text>
+  <text x="568" y="1010" class="xs">• 锚点定位原回答卡片</text>
+
+  <rect x="784" y="890" width="184" height="132" rx="10" fill="#fbfcfe" stroke="#d5dceb" stroke-width="1"/>
+  <text x="800" y="914" class="h3">权限与隔离</text>
+  <text x="800" y="936" class="xs">• owner / member：可读聚合与原文</text>
+  <text x="800" y="956" class="xs">• read_only：仅聚合，原文按原权</text>
+  <text x="800" y="976" class="xs">• outsider：HTTP 404，零泄露</text>
+  <text x="800" y="996" class="xs">• consumer_ui：独立隔离</text>
+  <text x="800" y="1014" class="xs">• 冻结报告快照：字节不变</text>
+
+  <!-- Invariants footer bar -->
+  <rect x="56" y="1044" width="912" height="150" rx="10" fill="#f7f9fc" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="1068" class="h3">关键口径与反例保护</text>
+  <text x="72" y="1092" class="body">• 分组键（冻结，采样前确定）：协议 ID/版本、工具名/版本/来源、请求联网模式、搜索策略、策略冲突标志、是否要求实际搜索。</text>
+  <text x="72" y="1116" class="body">• 历史缺策略记录：searchPolicy 保持 null，显式标注“条件不全”，绝不按 requestedNetworkMode = "on" 推断为自主或强制。</text>
+  <text x="72" y="1140" class="body">• 旧链接兼容：不含 condition 参数的旧链接仍可打开；若仅一组条件直接读数，多组条件则要求选择，不静默合并。</text>
+  <text x="72" y="1164" class="body">• 缓存键版本升至 s-m0-07-v11，纳入 condition 与 run_protocol_pin 令牌；非法或重复参数返回 HTTP 400，跨品牌条件不回退全量。</text>
+</svg>

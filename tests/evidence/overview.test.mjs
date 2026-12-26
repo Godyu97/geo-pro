@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { BrandDao } from "../../src/features/brands/dao.ts";
+import { serializeOfficialReceipt } from "../../src/lib/ai/official-sampling.ts";
 import { reviseAnalysis, submitManualEvidence } from "../../src/features/evidence/commands.ts";
 import { filterAnswerList } from "../../src/features/evidence/answer-list.ts";
 import {
@@ -147,31 +148,36 @@ for (const kind of ["sqlite", "postgresql"]) {
     )`, [seeded.first[0]]);
     assert.equal(Number(retriedSlot.attempts), 3);
     const cache = memoryCache();
-    const overview = await readEvidenceOverview(db, ownerId, scope, cache, clock);
+    const overviewAll = await readEvidenceOverview(db, ownerId, scope, cache, clock);
+    assert.equal(overviewAll.conditionSelectionRequired, true);
+    assert.equal(overviewAll.conditionOptions.length, 3);
+    assert.deepEqual(overviewAll.answers, []);
+    const proto1Cond = overviewAll.conditionOptions.find((option) => option.protocolVersion === 1);
+    const proto2Cond = overviewAll.conditionOptions.find((option) => option.protocolVersion === 2);
+    assert.ok(proto1Cond && proto2Cond);
+    const overview = await readEvidenceOverview(db, ownerId, { ...scope, condition: proto1Cond.value }, cache, clock);
     const groups = overview.recommendationRepeats;
     const disagreement = groups.find((group) => group.status === "disagreement");
     assert.equal(disagreement.judged, 3);
     assert.deepEqual(disagreement.counts, { true: 2, false: 1, unknown: 1 });
     assert.deepEqual(disagreement.samples.map((item) => item.observationId).sort(), [...seeded.first].sort());
     assert.equal(groups.filter((group) => group.status === "disagreement").length, 1);
-    for (const [where, sampleId] of [
-      [(group) => group.conditions.promptSetId === seeded.secondSet, seeded.second],
-      [(group) => group.conditions.protocolVersion === 2, seeded.otherProtocol],
-    ]) {
-      const group = groups.find(where);
-      assert.equal(group.status, "insufficient");
-      assert.deepEqual(group.samples.map((item) => item.observationId), [sampleId]);
-    }
+    const secondGroup = groups.find((group) => group.conditions.promptSetId === seeded.secondSet);
+    assert.equal(secondGroup.status, "insufficient");
+    assert.deepEqual(secondGroup.samples.map((item) => item.observationId), [seeded.second]);
     const insufficient = groups.find((group) => group.questionKey === seeded.otherQuestionId);
     assert.equal(insufficient.status, "insufficient");
     assert.equal(insufficient.judged, 1);
     assert.deepEqual(insufficient.counts, { true: 1, false: 0, unknown: 1 });
     assert.deepEqual(insufficient.samples.map((item) => item.observationId).sort(), [seeded.other, seeded.otherUnknown].sort());
-    assert.deepEqual((await readEvidenceOverview(db, ownerId, scope, cache, clock)).recommendationRepeats, groups);
+    assert.deepEqual((await readEvidenceOverview(db, ownerId, { ...scope, condition: proto1Cond.value }, cache, clock)).recommendationRepeats, groups);
+    const proto2Overview = await readEvidenceOverview(db, ownerId, { ...scope, condition: proto2Cond.value }, cache, clock);
+    assert.deepEqual(proto2Overview.recommendationRepeats.flatMap((group) => group.samples.map((item) => item.observationId)),
+      [seeded.otherProtocol]);
     const differentChannel = await readEvidenceOverview(db, ownerId, { ...scope, channel: seeded.channelV2 }, cache, clock);
     assert.deepEqual(differentChannel.recommendationRepeats.flatMap((group) => group.samples.map((item) => item.observationId)),
       [seeded.otherChannel]);
-    const widerWindow = await readEvidenceOverview(db, ownerId, { ...scope, to: "2026-11-21T23:59:59.999Z" }, cache, clock);
+    const widerWindow = await readEvidenceOverview(db, ownerId, { ...scope, condition: proto1Cond.value, to: "2026-11-21T23:59:59.999Z" }, cache, clock);
     assert.equal(widerWindow.recommendationRepeats.find((group) => group.status === "disagreement").counts.false, 2);
     const outsider = await account(db);
     assert.deepEqual(await readEvidenceOverview(db, outsider, scope, cache, clock), { error: "NOT_FOUND" });
@@ -686,8 +692,20 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(consumerHref.searchParams.get("brandId"), brand);
 
     const china = await readEvidenceOverview(db, owner, { brandId: brand, sourceMode: "model_api", region: "CN" });
-    assert.deepEqual(answerIds(china), new Set([ids.targetCnObservedUs, ids.networkOn, ids.networkUnknown, ids.laterDay]));
-    assert.equal(answerIds(china).has(ids.targetUsObservedCn), false);
+    assert.equal(china.conditionSelectionRequired, true);
+    assert.equal(china.conditionOptions.length, 3);
+    assert.equal(china.answers.length, 0);
+    assert.equal(china.metrics.recommended.equalWeight, null);
+    for (const [mode, expected] of [
+      ["off", new Set([ids.targetCnObservedUs, ids.laterDay])],
+      ["on", new Set([ids.networkOn])],
+      ["unknown", new Set([ids.networkUnknown])],
+    ]) {
+      const option = china.conditionOptions.find((item) => item.requestedNetworkMode === mode);
+      assert.ok(option, `missing condition for ${mode}`);
+      const selected = await readEvidenceOverview(db, owner, { brandId: brand, sourceMode: "model_api", region: "CN", condition: option.value });
+      assert.deepEqual(answerIds(selected), expected);
+    }
 
     const offline = await readEvidenceOverview(db, owner, {
       brandId: brand, sourceMode: "model_api", region: "CN", requestedNetworkMode: "off",
@@ -817,9 +835,24 @@ for (const kind of ["sqlite", "postgresql"]) {
       const attemptId = randomUUID();
       await queryWithParameters(db, `INSERT INTO monitoring_attempt (
         id, slot_id, run_id, brand_id, kind, ordinal, transport, synthetic, disposition, raw_text,
-        cost_state, created_at
-      ) VALUES (?, ?, ?, ?, 'sampling', 1, 'official_api', 0, 'adopted', '合成测试回答', 'none', ?)`,
-      [attemptId, monitorId, runId, brand, day]);
+        cost_state, receipt, created_at
+      ) VALUES (?, ?, ?, ?, 'sampling', 1, 'official_api', 0, 'adopted', '隔离回答，只用于覆盖验收。', 'none', ?, ?)`,
+      [attemptId, monitorId, runId, brand, serializeOfficialReceipt({
+        responseId: null,
+        reportedModel: { state: "not_provided" },
+        networkTrigger: partial.networkTrigger,
+        citationSetState: partial.citationSetState ?? "complete",
+        citations: [],
+        searchEvidence: partial.networkTrigger === "triggered"
+          ? {
+            reason: "completed",
+            actions: [{ id: "ws1", type: "search", status: "completed", access: "web", error: false, queries: ["fixture"], sources: [] }],
+            truncated: false,
+          }
+          : partial.networkTrigger === "not_triggered"
+            ? { reason: partial.requestedNetworkMode === "off" ? "offGuaranteed" : "exhaustive", actions: [], truncated: false }
+            : { reason: "unverified", actions: [], truncated: false },
+      }), day]);
       await queryWithParameters(db, `UPDATE monitoring_slot
         SET status = 'succeeded', adopted_attempt_id = ? WHERE id = ?`, [attemptId, monitorId]);
       const observationId = randomUUID();
@@ -843,6 +876,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         newSession: "unknown",
         productMode: "unknown",
         networkTrigger: partial.networkTrigger,
+        consumerSearchEvidence: null,
         entityVersion: 1,
         citationSetState: partial.citationSetState ?? "complete",
         evidenceState: "complete",
@@ -904,27 +938,52 @@ for (const kind of ["sqlite", "postgresql"]) {
       networkTrigger: "not_triggered",
     });
 
-    const view = await readEvidenceOverview(db, owner, {
+    const viewAll = await readEvidenceOverview(db, owner, {
       brandId: brand,
       sourceMode: "model_api",
       from: "2026-11-20T00:00:00.000Z",
       to: "2026-11-30T00:00:00.000Z",
     }, undefined, () => now);
-    assert.equal(view.error, undefined);
-    assert.equal(view.coverage.planned, 4);
-    assert.equal(view.coverage.failed, 1);
-    assert.equal(view.coverage.pending, 1);
-    assert.equal(view.coverage.eligible, 2);
-    assert.equal(view.coverage.networkUnknown, 1);
-    assert.equal(view.coverage.eligibleRate, 0.5);
-    assert.notEqual(view.coverage.eligibleRate, 1);
-    assert.equal(view.metrics.mentioned.status, "ready");
-    assert.equal(view.metrics.officialSiteCited.equalWeight, 0);
-    assert.equal(view.metrics.ownedPageCited.pooled.denominator, 2);
-    assert.equal(view.metrics.ownedPageCited.pooled.numerator, 1);
-    assert.notEqual(view.metrics.ownedPageCited.equalWeight, view.metrics.officialSiteCited.equalWeight);
-    assert.equal(view.collection.lastCapturedAt, "2026-11-20T04:30:00.000Z");
-    assert.equal(view.collection.capabilityExpired, true);
+    assert.equal(viewAll.error, undefined);
+    assert.equal(viewAll.conditionSelectionRequired, true);
+    assert.equal(viewAll.conditionOptions.length, 2);
+    assert.equal(viewAll.coverage.reason, "condition-selection-required");
+    assert.equal(viewAll.answers.length, 0);
+    const onCond = viewAll.conditionOptions.find((item) => item.requestedNetworkMode === "on");
+    const offCond = viewAll.conditionOptions.find((item) => item.requestedNetworkMode === "off");
+    assert.ok(onCond && offCond);
+
+    const viewOn = await readEvidenceOverview(db, owner, {
+      brandId: brand,
+      sourceMode: "model_api",
+      condition: onCond.value,
+      from: "2026-11-20T00:00:00.000Z",
+      to: "2026-11-30T00:00:00.000Z",
+    }, undefined, () => now);
+    assert.equal(viewOn.coverage.planned, 1);
+    assert.equal(viewOn.coverage.valid, 1);
+    assert.equal(viewOn.coverage.eligible, 0);
+    assert.equal(viewOn.coverage.pending, 1);
+    assert.equal(viewOn.coverage.networkUnknown, 1);
+    assert.equal(viewOn.collection.capabilityExpired, true);
+
+    const viewOff = await readEvidenceOverview(db, owner, {
+      brandId: brand,
+      sourceMode: "model_api",
+      condition: offCond.value,
+      from: "2026-11-20T00:00:00.000Z",
+      to: "2026-11-30T00:00:00.000Z",
+    }, undefined, () => now);
+    assert.equal(viewOff.coverage.planned, 2);
+    assert.equal(viewOff.coverage.eligible, 2);
+    assert.equal(viewOff.coverage.eligibleRate, 1);
+    assert.equal(viewOff.metrics.mentioned.status, "ready");
+    assert.equal(viewOff.metrics.officialSiteCited.equalWeight, 0);
+    assert.equal(viewOff.metrics.ownedPageCited.pooled.denominator, 2);
+    assert.equal(viewOff.metrics.ownedPageCited.pooled.numerator, 1);
+    assert.notEqual(viewOff.metrics.ownedPageCited.equalWeight, viewOff.metrics.officialSiteCited.equalWeight);
+    assert.equal(viewOff.collection.lastCapturedAt, "2026-11-20T04:30:00.000Z");
+    assert.equal(viewOff.collection.capabilityExpired, true);
 
     const explainPrefix = kind === "sqlite" ? "EXPLAIN QUERY PLAN " : "EXPLAIN (COSTS OFF) ";
     const linkQuery = overviewPlanLinkQuery(owner, brand);

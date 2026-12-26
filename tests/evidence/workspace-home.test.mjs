@@ -85,6 +85,7 @@ function observation(ownerId, brandId, partial) {
     newSession: "unknown",
     productMode: "unknown",
     networkTrigger: "unknown",
+    consumerSearchEvidence: null,
     entityVersion: 1,
     citationSetState: "complete",
     evidenceState: "complete",

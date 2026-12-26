@@ -156,6 +156,8 @@ const overviewContextSchema = z.object({
   citationRevision: sqlText,
   capabilityAt: sqlText,
   latestPromptSetId: sqlText,
+  protocolPins: sqlCount,
+  protocolPinAt: sqlText,
 });
 
 const nullableMinor = z.preprocess(
@@ -391,6 +393,11 @@ export function overviewPlanLinkQuery(ownerId: string, brandId: string) {
   return {
     sql: `SELECT d.slot_id AS "planSlotId", r.id AS "runId", d.channel_id AS "channelId",
             r.region AS "region", r.requested_network_mode AS "requestedNetworkMode",
+            r.search_policy AS "runSearchPolicy",
+            p.protocol_id AS "protocolId",
+            p.version AS "protocolVersion",
+            p.search_policy AS "protocolSearchPolicy",
+            p.search_required AS "searchRequired",
             (SELECT CASE WHEN MIN(s.channel_version) = MAX(s.channel_version) THEN MIN(s.channel_version) END
              FROM monitoring_slot s
              WHERE s.run_id = r.id AND s.brand_id = d.brand_id AND s.channel_id = d.channel_id
@@ -398,6 +405,10 @@ export function overviewPlanLinkQuery(ownerId: string, brandId: string) {
           FROM sampling_due_run d
           LEFT JOIN monitoring_run r ON r.id = d.monitoring_run_id
             AND r.owner_id = d.owner_id AND r.brand_id = d.brand_id
+          LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id
+            AND pin.brand_id = d.brand_id AND pin.owner_id = d.owner_id
+          LEFT JOIN sampling_protocol p ON p.protocol_id = pin.protocol_id AND p.version = pin.version
+            AND p.brand_id = d.brand_id AND p.owner_id = d.owner_id AND p.status = 'frozen'
           WHERE d.owner_id = ? AND d.brand_id = ?
           ORDER BY d.slot_id ASC, d.id ASC`,
     values: [ownerId, brandId] as QueryValue[],
@@ -427,7 +438,8 @@ export function channelKindQuery(channelIds: readonly string[]) {
 
 export function capabilityExpiryQuery(channelIds: readonly string[]) {
   return {
-    sql: `SELECT channel_id AS "channelId", version, expires_at AS "expiresAt", display_name AS "displayName"
+    sql: `SELECT channel_id AS "channelId", version, expires_at AS "expiresAt", display_name AS "displayName",
+            native_search AS "nativeSearch"
           FROM capability_version
           WHERE channel_id IN (${channelIds.map(() => "?").join(", ")})
           ORDER BY channel_id ASC, version ASC`,
@@ -866,7 +878,9 @@ export class EvidenceDao {
               ), '') AS "citationRevision",
               (SELECT COALESCE(MAX(v.changed_at), '') FROM capability_version v) AS "capabilityAt",
               (SELECT p.id FROM prompt_set p WHERE p.brand_id = b.id
-                 ORDER BY p.created_at DESC, p.id DESC LIMIT 1) AS "latestPromptSetId"
+                 ORDER BY p.created_at DESC, p.id DESC LIMIT 1) AS "latestPromptSetId",
+              (SELECT COUNT(*) FROM run_protocol_pin pin WHERE pin.brand_id = b.id AND pin.owner_id = b.owner_id) AS "protocolPins",
+              (SELECT COALESCE(MAX(pin.created_at), '') FROM run_protocol_pin pin WHERE pin.brand_id = b.id AND pin.owner_id = b.owner_id) AS "protocolPinAt"
        FROM brand b
        LEFT JOIN brand_version v ON v.brand_id = b.id AND v.version = b.entity_version
        WHERE b.owner_id = ? AND b.id = ? AND b.frozen_at IS NULL`,
@@ -902,6 +916,8 @@ export class EvidenceDao {
       parsed.citationRevision,
       parsed.capabilityAt,
       parsed.latestPromptSetId,
+      parsed.protocolPins,
+      parsed.protocolPinAt,
     ].join("|");
     return {
       name: parsed.name ?? brandId,
@@ -922,6 +938,11 @@ export class EvidenceDao {
       channelVersion: z.coerce.number().int().positive().nullable(),
       region: z.string().nullable(),
       requestedNetworkMode: z.enum(networkModes).nullable(),
+      runSearchPolicy: searchPolicySchema.nullable().catch(null),
+      protocolId: brandIdSchema.nullable(),
+      protocolVersion: z.coerce.number().int().positive().nullable(),
+      protocolSearchPolicy: searchPolicySchema.nullable().catch(null),
+      searchRequired: z.preprocess((value) => Number(value) === 1, z.boolean()),
     })).parse(rows);
   }
 
@@ -957,7 +978,7 @@ export class EvidenceDao {
   }
 
   async overviewCapabilities(channelIds: readonly string[]) {
-    const capabilities = new Map<string, { expiresAt: string | null; displayName: string }>();
+    const capabilities = new Map<string, { expiresAt: string | null; displayName: string; nativeSearch: string | null }>();
     if (channelIds.length === 0) return capabilities;
     const built = capabilityExpiryQuery(channelIds);
     const rows = await this.query(built.sql, built.values);
@@ -966,8 +987,9 @@ export class EvidenceDao {
       version: z.coerce.number().int().positive(),
       expiresAt: z.string().nullable(),
       displayName: z.string(),
+      nativeSearch: z.string().nullable(),
     })).parse(rows)) {
-      const metadata = { expiresAt: row.expiresAt, displayName: row.displayName };
+      const metadata = { expiresAt: row.expiresAt, displayName: row.displayName, nativeSearch: row.nativeSearch };
       capabilities.set(row.channelId, metadata);
       capabilities.set(officialChannelKey(row.channelId, row.version), metadata);
     }

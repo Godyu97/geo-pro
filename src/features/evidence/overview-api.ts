@@ -37,7 +37,10 @@ export async function evidenceOverviewResponse(request: Request, view: "overview
       return failure("FORBIDDEN");
     }
     const url = new URL(request.url);
-    const parsed = overviewScopeFromSearch(Object.fromEntries(url.searchParams.entries()));
+    const searchParams: Record<string, string | string[]> = Object.fromEntries(url.searchParams.entries());
+    const conditions = url.searchParams.getAll("condition");
+    if (conditions.length > 1) searchParams.condition = conditions;
+    const parsed = overviewScopeFromSearch(searchParams);
     if (!parsed.success) return failure("INVALID_INPUT");
     const hasOfficialWebsite = url.searchParams.has("hasOfficialWebsite")
       ? url.searchParams.get("hasOfficialWebsite") === "1"
@@ -54,8 +57,29 @@ export async function evidenceOverviewResponse(request: Request, view: "overview
       if (!observedRegion.success) return failure("INVALID_INPUT");
       const result = await readEvidenceAnswerList(connection, actorId, scope, observedRegion.data);
       if ("error" in result) return failure(result.error);
-      const { scope: answerScope, channelOptions, channelSelectionRequired, answers } = result;
-      return Response.json({ scope: answerScope, channelOptions, channelSelectionRequired, answers }, { headers: privateHeaders });
+      const {
+        scope: answerScope,
+        channelOptions,
+        channelSelectionRequired,
+        conditionOptions,
+        conditionSelectionRequired,
+        conditionNotFound,
+        activeCondition,
+        answers,
+      } = result;
+      return Response.json(
+        {
+          scope: answerScope,
+          channelOptions,
+          channelSelectionRequired,
+          conditionOptions,
+          conditionSelectionRequired,
+          conditionNotFound,
+          activeCondition,
+          answers,
+        },
+        { headers: privateHeaders },
+      );
     }
     const result = await readEvidenceOverview(connection, actorId, scope);
     if ("error" in result) return failure(result.error);

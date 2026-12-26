@@ -23,7 +23,7 @@ import { ManualEvidenceForm } from "./manual-evidence-form";
 import { canReadOriginalAnswer, readManualEvidenceContext } from "./commands";
 import { readEvidenceAnswerList } from "./overview-commands";
 import { overviewScopeFromSearch, overviewScopePath } from "./overview-contracts";
-import { channelVersionLabel, OverviewScopeForm } from "./scope-form";
+import { channelVersionLabel, conditionScopeLabel, OverviewScopeForm } from "./scope-form";
 
 const actionClass = "h-auto max-w-full whitespace-normal text-left";
 const relatedClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 break-words outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
@@ -202,7 +202,7 @@ export default async function EvidenceAnswersPage({
     (index) => t("clusterUnnamed", { index: formatNumber(locale, index) }),
   );
   const overviewHref = overviewScopePath("/dashboard/monitoring/overview", parsed.data);
-  const { sourceMode, channel, channelId } = parsed.data;
+  const { sourceMode, channel, channelId, condition } = parsed.data;
   const trackFiltered = sourceMode === "consumer_ui";
   const listFiltered = answerListFilterActive(filters.data);
   const citationStateLabels = {
@@ -211,23 +211,32 @@ export default async function EvidenceAnswersPage({
     missing: te("citationMissing"),
     unsupported: te("citationUnsupported"),
   };
-  const canClearFilters = Boolean(channel || channelId || trackFiltered || listFiltered);
+  const canClearFilters = Boolean(channel || channelId || condition || trackFiltered || listFiltered);
   const clearScopePath = listFiltered ? scopePath : overviewScopePath("/dashboard/monitoring/answers", {
     ...parsed.data,
     sourceMode: "model_api",
     channel: undefined,
     channelId: undefined,
+    condition: undefined,
   });
   const selectedChannel = answerList.channelOptions.find((option) => option.value === channel);
+  const selectedCondition = answerList.conditionOptions.find((option) => option.value === condition);
   const selectedCluster = clusters.find((cluster) => cluster.id === filters.data.cluster);
   const selectedQuestion = filters.data.frozenQuestion;
   const questionAnswer = selectedQuestion ? answerList.answers.find((answer) => matchesFrozenQuestion(answer, selectedQuestion)) : undefined;
+  const selectionBlocked = answerList.channelSelectionRequired
+    || answerList.conditionSelectionRequired
+    || answerList.conditionNotFound;
   const activeFilters = [
     { label: t("track"), value: t(sourceMode === "model_api" ? "trackApi" : "trackConsumer") },
     ...(channel ? [{
       label: t("officialChannelVersion"),
       value: channelVersionLabel(channel, selectedChannel?.displayName ?? null, t),
     }] : channelId ? [{ label: t("channel"), value: channelId }] : []),
+    ...(condition ? [{
+      label: t("conditionScopeTitle"),
+      value: selectedCondition ? conditionScopeLabel(selectedCondition, t) : t("unavailableConditionOption"),
+    }] : []),
     ...(filters.data.observedRegion ? [{
       label: t("observedRegion"),
       value: filters.data.observedRegion === "unknown" ? te("unknown") : filters.data.observedRegion,
@@ -274,6 +283,7 @@ export default async function EvidenceAnswersPage({
         scope={parsed.data}
         t={t}
         channelOptions={answerList.channelOptions}
+        conditionOptions={answerList.conditionOptions}
         list={{
           filter: filters.data,
           clusters,
@@ -302,7 +312,7 @@ export default async function EvidenceAnswersPage({
             </li>
           ))}
         </ul>
-        {!answerList.channelSelectionRequired ? <p className="break-words text-sm text-muted-foreground">{answerCount}</p> : null}
+        {!selectionBlocked ? <p className="break-words text-sm text-muted-foreground">{answerCount}</p> : null}
         {canClearFilters ? (
           <Button asChild variant="outline" className={actionClass}>
             <Link href={clearScopePath} prefetch={false}>{t("clearListFilters")}</Link>
@@ -327,6 +337,43 @@ export default async function EvidenceAnswersPage({
 
       {answerList.channelSelectionRequired ? (
         <p className={emptyClass} role="status">{t("channelSelectionRequired")}</p>
+      ) : answerList.conditionSelectionRequired ? (
+        <section className="min-w-0 space-y-3 rounded-2xl border border-dashed bg-card p-5" role="status">
+          <p className="break-words text-sm leading-6">{t("conditionSelectionRequired")}</p>
+          <nav aria-label={t("conditionScopeTitle")} className="flex min-w-0 flex-wrap gap-2">
+            {answerList.conditionOptions.map((option) => (
+              <Link
+                key={option.value}
+                href={answerListPath("/dashboard/monitoring/answers", { ...parsed.data, condition: option.value }, filters.data)}
+                prefetch={false}
+                className={relatedClass}
+              >
+                {conditionScopeLabel(option, t)}
+              </Link>
+            ))}
+          </nav>
+        </section>
+      ) : answerList.conditionNotFound ? (
+        <section className="min-w-0 space-y-3 rounded-2xl border border-amber-300 bg-amber-50/70 p-5" role="status">
+          <p className="break-words text-sm leading-6">{t("conditionNotFound")}</p>
+          <div className="flex min-w-0 flex-wrap gap-2">
+            {answerList.conditionOptions.map((option) => (
+              <Link
+                key={option.value}
+                href={answerListPath("/dashboard/monitoring/answers", { ...parsed.data, condition: option.value }, filters.data)}
+                prefetch={false}
+                className={relatedClass}
+              >
+                {conditionScopeLabel(option, t)}
+              </Link>
+            ))}
+            <Button asChild variant="outline" className={actionClass}>
+              <Link href={overviewScopePath("/dashboard/monitoring/answers", { ...parsed.data, condition: undefined })} prefetch={false}>
+                {t("clearConditionFilter")}
+              </Link>
+            </Button>
+          </div>
+        </section>
       ) : !answerList.hasScopedAnswers ? (
         <p className={emptyClass}>{t("emptyAnswers")}</p>
       ) : visible.length === 0 ? (

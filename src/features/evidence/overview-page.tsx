@@ -17,7 +17,7 @@ import { questionMetricRows, type QuestionMetricCell, type RateBreakdown } from 
 import { readEvidenceOverview } from "./overview-commands";
 import { overviewScopeFromSearch, overviewScopePath } from "./overview-contracts";
 import { QuestionRecommendationRepeats } from "./question-recommendation-repeats";
-import { channelVersionLabel, OverviewScopeForm } from "./scope-form";
+import { channelVersionLabel, conditionScopeLabel, OverviewScopeForm } from "./scope-form";
 
 function formatRate(locale: Locale, value: number | null) {
   if (value == null) return "N/A";
@@ -206,9 +206,19 @@ export default async function EvidenceOverviewPage({
 
   const trackLabel = t(parsed.data.sourceMode === "model_api" ? "trackApi" : "trackConsumer");
   const answersHref = answerListPath("/dashboard/monitoring/answers", parsed.data, {});
-  const questionScope = overview.channelOptions.length === 1 && !parsed.data.channel
+  const baseChannelScope = overview.channelOptions.length === 1 && !parsed.data.channel
     ? { ...parsed.data, channel: overview.channelOptions[0].value }
     : parsed.data;
+  const drilldownScope = {
+    ...baseChannelScope,
+    ...(overview.activeCondition && !parsed.data.condition ? { condition: overview.activeCondition.value } : {}),
+  };
+  const selectionBlocked = overview.channelSelectionRequired
+    || overview.conditionSelectionRequired
+    || overview.conditionNotFound;
+  const showConditionSwitcher = parsed.data.sourceMode === "model_api"
+    && !overview.channelSelectionRequired
+    && (overview.conditionOptions.length > 1 || overview.conditionNotFound);
   const primaryIds = new Set(overview.sampleIds);
   const answersById = new Map(overview.answers.map((answer) => [answer.observationId, answer]));
   const channelNames = new Map(overview.channelOptions.map(({ value, displayName }) => [value, displayName]));
@@ -227,7 +237,7 @@ export default async function EvidenceOverviewPage({
     questionVersions.set(answer.questionKey, versions);
   }
   const hasSamples = overview.viewStatus !== "empty" || overview.answers.length > 0;
-  const showMetrics = hasSamples || (parsed.data.channel !== undefined && overview.coverage.status === "ready");
+  const showMetrics = hasSamples || ((parsed.data.channel !== undefined || parsed.data.condition !== undefined) && overview.coverage.status === "ready");
   const clusterByQuestion = new Map<string, string>();
   const clusterRows = overview.questionClusters.map((row, index) => {
     const label = row.cluster
@@ -246,7 +256,7 @@ export default async function EvidenceOverviewPage({
           <p className="max-w-full break-words text-sm font-medium">{overview.scope.brandName}</p>
         </>
       )}
-      primary={hasSamples ? (
+      primary={hasSamples && !selectionBlocked ? (
         <Button asChild className={actionClass}>
           <Link href={overviewScopePath("/dashboard/monitoring/answers", parsed.data)} prefetch={false}>{t("viewAnswers")}</Link>
         </Button>
@@ -254,7 +264,12 @@ export default async function EvidenceOverviewPage({
       relatedLabel={t("relatedEntries")}
       related={related}
     >
-      <OverviewScopeForm scope={parsed.data} t={t} channelOptions={overview.channelOptions} />
+      <OverviewScopeForm
+        scope={parsed.data}
+        t={t}
+        channelOptions={overview.channelOptions}
+        conditionOptions={overview.conditionOptions}
+      />
 
       <nav aria-label={t("viewAnswers")} className="flex min-w-0 flex-wrap gap-2">
         <Link href={answersHref} prefetch={false} className={relatedClass}>
@@ -263,7 +278,7 @@ export default async function EvidenceOverviewPage({
         {overview.channelOptions.map(({ value, displayName }) => (
           <Link
             key={value}
-            href={answerListPath("/dashboard/monitoring/answers", { ...parsed.data, channel: value }, {})}
+            href={answerListPath("/dashboard/monitoring/answers", { ...parsed.data, channel: value, condition: undefined }, {})}
             prefetch={false}
             className={relatedClass}
           >
@@ -272,24 +287,96 @@ export default async function EvidenceOverviewPage({
         ))}
       </nav>
 
+      {showConditionSwitcher ? (
+        <section aria-label={t("conditionScopeTitle")} className="min-w-0 space-y-3 rounded-2xl border bg-card p-4">
+          <h2 className="text-sm font-semibold">{t("conditionScopeTitle")}</h2>
+          <nav aria-label={t("conditionScopeTitle")} className="grid min-w-0 gap-2 md:grid-cols-2">
+            {overview.conditionOptions.map((option) => {
+              const selected = parsed.data.condition === option.value;
+              const href = overviewScopePath("/dashboard/monitoring/overview", {
+                ...baseChannelScope,
+                condition: option.value,
+              });
+              return (
+                <Link
+                  key={option.value}
+                  href={href}
+                  prefetch={false}
+                  aria-current={selected ? "page" : undefined}
+                  className={[
+                    "flex min-h-10 min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-sm leading-5 break-words outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+                    selected
+                      ? "border-primary bg-secondary text-foreground font-medium"
+                      : option.incomplete
+                        ? "border-amber-300 bg-amber-50/70 text-foreground"
+                        : "bg-background hover:bg-secondary/50",
+                  ].join(" ")}
+                >
+                  <span className="min-w-0 wrap-anywhere">{conditionScopeLabel(option, t, { includeIncompleteSuffix: false })}</span>
+                  {option.incomplete ? (
+                    <span className="shrink-0 rounded-md border border-amber-400/70 bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">
+                      {t("incompleteConditionBadge")}
+                    </span>
+                  ) : null}
+                </Link>
+              );
+            })}
+          </nav>
+        </section>
+      ) : null}
+
       {overview.channelSelectionRequired ? (
         <p className="rounded-xl border bg-card px-4 py-3 text-sm leading-6" role="status">{t("channelSelectionRequired")}</p>
+      ) : overview.conditionSelectionRequired ? (
+        <p className="rounded-xl border bg-card px-4 py-3 text-sm leading-6" role="status">{t("conditionSelectionRequired")}</p>
+      ) : overview.conditionNotFound ? (
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/70 px-4 py-3 text-sm leading-6" role="status">
+          <p className="min-w-0 break-words">{t("conditionNotFound")}</p>
+          <Button asChild variant="outline" className={actionClass}>
+            <Link href={overviewScopePath("/dashboard/monitoring/overview", { ...parsed.data, condition: undefined })} prefetch={false}>
+              {t("clearConditionFilter")}
+            </Link>
+          </Button>
+        </div>
       ) : (
-        <CollectionLine
-          capture={overview.collection.lastCapturedAt
-            ? t("lastCapture", { time: formatDateTime(locale, new Date(overview.collection.lastCapturedAt)) })
-            : t("noCapture")}
-          expired={overview.collection.capabilityExpired ? t("capabilityExpired") : null}
-        />
+        <>
+          {overview.activeCondition ? (
+            <div className="min-w-0 space-y-2 rounded-xl border bg-secondary/70 px-4 py-3 text-sm leading-6">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <p className="min-w-0 font-medium break-words wrap-anywhere">
+                  {t("activeConditionSummary", { condition: conditionScopeLabel(overview.activeCondition, t) })}
+                </p>
+                <Link
+                  href={answerListPath("/dashboard/monitoring/answers", drilldownScope, {})}
+                  prefetch={false}
+                  className="inline-flex min-h-9 shrink-0 items-center rounded-md border bg-background px-3 py-1 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {t("viewConditionAnswers")}
+                </Link>
+              </div>
+              {overview.activeCondition.incomplete ? (
+                <p className="break-words text-xs leading-5 text-amber-900">
+                  {overview.activeCondition.policyMismatch ? t("policyMismatchHint") : t("incompleteConditionHint")}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          <CollectionLine
+            capture={overview.collection.lastCapturedAt
+              ? t("lastCapture", { time: formatDateTime(locale, new Date(overview.collection.lastCapturedAt)) })
+              : t("noCapture")}
+            expired={overview.collection.capabilityExpired ? t("capabilityExpired") : null}
+          />
+        </>
       )}
 
-      {overview.smallSample ? (
+      {overview.smallSample && !selectionBlocked ? (
         <p className="break-words rounded-xl border border-dashed bg-card px-4 py-3 text-sm leading-6 text-muted-foreground" role="status">
           {t("smallSample")}
         </p>
       ) : null}
 
-      {overview.channelSelectionRequired ? null : !showMetrics ? (
+      {selectionBlocked ? null : !showMetrics ? (
         <section className="min-w-0 rounded-2xl border border-dashed bg-card px-4 py-8 text-center sm:px-6 sm:py-10">
           <h2 className="break-words font-medium">{t("emptyTitle")}</h2>
           <p className="mx-auto mt-2 max-w-lg break-words text-sm leading-7 text-muted-foreground">{t("emptyBody")}</p>
@@ -401,7 +488,7 @@ export default async function EvidenceOverviewPage({
 
           <ClusterMetricsTable
             rows={clusterRows}
-            scope={parsed.data}
+            scope={drilldownScope}
             hasOfficialWebsite={overview.scope.hasOfficialWebsite}
             locale={locale}
             t={t}
@@ -450,7 +537,7 @@ export default async function EvidenceOverviewPage({
                             .map((frozenQuestion) => frozenQuestion ? (
                               <li key={frozenQuestion.promptSetId}>
                                 <Link
-                                  href={answerListPath("/dashboard/monitoring/answers", questionScope, { frozenQuestion })}
+                                  href={answerListPath("/dashboard/monitoring/answers", drilldownScope, { frozenQuestion })}
                                   prefetch={false}
                                   className="inline-flex min-h-10 items-center rounded-sm text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring"
                                 >
@@ -464,7 +551,7 @@ export default async function EvidenceOverviewPage({
                         {parsed.data.sourceMode === "model_api" ? (
                           <QuestionRecommendationRepeats
                             groups={repeatsByQuestion.get(row.questionKey) ?? []}
-                            overviewScope={questionScope}
+                            overviewScope={drilldownScope}
                             answersById={answersById}
                             channels={channelNames}
                             canReadOriginal={canReadOriginal}
