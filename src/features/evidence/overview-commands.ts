@@ -36,7 +36,7 @@ import {
   type OverviewPayload,
 } from "./overview-cache.ts";
 import { officialChannelKey, overviewScopePath, unknownOfficialChannel, type OverviewScope } from "./overview-contracts.ts";
-import { analysisRuleVersion } from "./rules.ts";
+import { analysisRuleVersion, consumerSearchFacts } from "./rules.ts";
 import { authorizeBrandViewer } from "../team-access/brand-scope.ts";
 
 type Failure = { error: EvidenceError };
@@ -219,6 +219,7 @@ async function readOverviewForOwner(
 
     const link = row.runId && row.channelId ? linksByRunChannel.get(`${row.runId}:${row.channelId}`) : undefined;
     const frozenOfficial = scope.sourceMode === "model_api" && row.channelVersion !== null;
+    const consumer = row.observation.sourceMode === "consumer_ui";
     const ownedPageCited = ownedPageJudgement(
       row.observation.citationSetState,
       ownership.get(row.observation.id) ?? [],
@@ -229,14 +230,17 @@ async function readOverviewForOwner(
       evidenceState: row.observation.evidenceState,
       citationSetState: row.observation.citationSetState,
       requestedNetworkMode: row.observation.requestedNetworkMode,
-      networkTrigger: row.observation.networkTrigger,
       newSession: row.observation.newSession,
-      searchRequired: (frozenOfficial || Boolean(link)) && row.searchRequired,
-      newSessionRequired: (frozenOfficial || Boolean(link)) && row.newSessionRequired,
+      searchRequired: (consumer || frozenOfficial || Boolean(link)) && row.searchRequired,
+      newSessionRequired: (consumer || frozenOfficial || Boolean(link)) && row.newSessionRequired,
       frozenOfficial,
+      consumerSearch: consumer && Boolean(row.observation.consumerSearchEvidence),
       searchPolicy: row.runSearchPolicy,
       protocolSearchPolicy: row.protocolSearchPolicy,
       hasProtocol: row.protocol !== null,
+      ...(consumer ? consumerSearchFacts(row.observation.requestedNetworkMode, row.observation.consumerSearchEvidence) : {
+        networkTrigger: row.observation.networkTrigger,
+      }),
       ...(frozenOfficial ? {
         nativeSearch: row.channelNativeSearch,
         channelModelVersion: row.channelModelVersion,
@@ -267,7 +271,9 @@ async function readOverviewForOwner(
       evidenceState: row.observation.evidenceState,
       protocolQualified: frozenOfficial
         ? answerQuality(coverageAnswer).qualified
-        : (nonOfficialQuality?.ineligibleReasons.some((reason) => conflictReasons.has(reason)) ? false : undefined),
+        : consumer && (coverageAnswer.searchRequired || coverageAnswer.newSessionRequired)
+          ? nonOfficialQuality?.qualified
+          : (nonOfficialQuality?.ineligibleReasons.some((reason) => conflictReasons.has(reason)) ? false : undefined),
       citationSetState: row.observation.citationSetState,
       mentioned: row.mentioned ?? "unknown",
       recommended: row.recommended ?? "unknown",

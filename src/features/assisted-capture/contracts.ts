@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
-import { citationSetStates, observedRegionSchema, triStateSchema } from "../evidence/contracts.ts";
+import {
+  citationSetStates,
+  consumerSearchEvidenceInputSchema,
+  observedRegionSchema,
+  triStateSchema,
+} from "../evidence/contracts.ts";
 
 export const captureMinuteMax = 100_000;
 export const captureCitationMax = 1_000;
@@ -49,6 +54,7 @@ export const recordCaptureAttemptSchema = z.strictObject({
   locatorRef: optionalLocatorSchema,
   collectorId: optionalCollectorSchema,
   requestedNetworkMode: z.enum(networkModes).optional(),
+  consumerSearchEvidence: consumerSearchEvidenceInputSchema.nullable().optional(),
   targetRegion: optionalRegionSchema,
   observedRegion: observedRegionSchema.optional(),
   newSession: triStateSchema.optional(),
@@ -65,6 +71,7 @@ export const confirmCaptureAttemptSchema = z.strictObject({
   locatorRef: optionalLocatorSchema,
   collectorId: optionalCollectorSchema,
   requestedNetworkMode: z.enum(networkModes).optional(),
+  consumerSearchEvidence: consumerSearchEvidenceInputSchema.nullable().optional(),
   targetRegion: optionalRegionSchema,
   observedRegion: observedRegionSchema.optional(),
   newSession: triStateSchema.optional(),

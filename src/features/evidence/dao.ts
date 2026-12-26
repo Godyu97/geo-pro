@@ -34,6 +34,7 @@ const observationRow = z.object({
   newSession: triStateSchema,
   productMode: triStateSchema,
   networkTrigger: z.enum(networkTriggers),
+  consumerSearchEvidence: z.string().nullable(),
   entityVersion: z.int().positive(),
   citationSetState: z.enum(citationSetStates),
   evidenceState: z.enum(evidenceStates),
@@ -98,7 +99,8 @@ const observationColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", sl
   entity_version AS "entityVersion", citation_set_state AS "citationSetState", evidence_state AS "evidenceState",
   locator_ref AS "locatorRef", collector_id AS "collectorId", missing_reason AS "missingReason", created_at AS "createdAt",
   target_region AS "targetRegion", observed_region AS "observedRegion", new_session AS "newSession",
-  product_mode AS "productMode", network_trigger AS "networkTrigger"`;
+  product_mode AS "productMode", network_trigger AS "networkTrigger",
+  consumer_search_evidence AS "consumerSearchEvidence"`;
 
 const qualifiedObservationColumns = `o.id, o.brand_id AS "brandId", o.owner_id AS "ownerId", o.slot_id AS "slotId", o.attempt_id AS "attemptId",
   o.source_mode AS "sourceMode", o.capture_method AS "captureMethod", o.question_text AS "questionText", o.answer_text AS "answerText",
@@ -106,7 +108,8 @@ const qualifiedObservationColumns = `o.id, o.brand_id AS "brandId", o.owner_id A
   o.entity_version AS "entityVersion", o.citation_set_state AS "citationSetState", o.evidence_state AS "evidenceState",
   o.locator_ref AS "locatorRef", o.collector_id AS "collectorId", o.missing_reason AS "missingReason", o.created_at AS "createdAt",
   o.target_region AS "targetRegion", o.observed_region AS "observedRegion", o.new_session AS "newSession",
-  o.product_mode AS "productMode", o.network_trigger AS "networkTrigger"`;
+  o.product_mode AS "productMode", o.network_trigger AS "networkTrigger",
+  o.consumer_search_evidence AS "consumerSearchEvidence"`;
 
 const citationColumns = `id, observation_id AS "observationId", brand_id AS "brandId", raw_url AS "rawUrl",
   normalized_url AS "normalizedUrl", citation_origin AS "citationOrigin", position_label AS "positionLabel",
@@ -217,6 +220,7 @@ const scopedColumns = `o.id, o.brand_id AS "brandId", o.owner_id AS "ownerId", o
   o.locator_ref AS "locatorRef", o.collector_id AS "collectorId", o.missing_reason AS "missingReason", o.created_at AS "createdAt",
   o.target_region AS "targetRegion", o.observed_region AS "observedRegion", o.new_session AS "newSession",
   o.product_mode AS "productMode", o.network_trigger AS "networkTrigger",
+  o.consumer_search_evidence AS "consumerSearchEvidence",
   r.id AS "runId",
   CASE WHEN r.id IS NOT NULL THEN s.channel_id END AS "channelId",
   CASE WHEN r.id IS NOT NULL THEN s.channel_version END AS "channelVersion"`;
@@ -485,6 +489,16 @@ export class EvidenceDao {
     );
   }
 
+  async hasConsumerSlot(ownerId: string, brandId: string, slotId: string) {
+    const [slot] = await this.query(
+      `SELECT s.id FROM monitoring_slot s
+       JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = s.brand_id
+       WHERE s.id = ? AND s.brand_id = ? AND r.owner_id = ? AND r.track = 'consumer_ui'`,
+      [slotId, brandId, ownerId],
+    );
+    return Boolean(slot);
+  }
+
   async adoptedAttempt(ownerId: string, brandId: string, slotId: string) {
     const [row] = await this.query(
       `SELECT a.id AS "attemptId", a.slot_id AS "slotId", a.raw_text AS "rawText", a.transport,
@@ -566,7 +580,8 @@ export class EvidenceDao {
         question_text = ?, answer_text = ?, fingerprint = ?, region = ?, language = ?,
         requested_network_mode = ?, entity_version = ?, citation_set_state = ?, evidence_state = ?,
         locator_ref = ?, collector_id = ?, missing_reason = ?,
-        target_region = ?, observed_region = ?, new_session = ?, product_mode = ?
+        target_region = ?, observed_region = ?, new_session = ?, product_mode = ?,
+        network_trigger = ?, consumer_search_evidence = ?
        WHERE id = ? AND owner_id = ? AND brand_id = ? AND evidence_state = 'draft_evidence'
        RETURNING id`,
       [
@@ -574,6 +589,7 @@ export class EvidenceDao {
         row.requestedNetworkMode, row.entityVersion, row.citationSetState, row.evidenceState,
         row.locatorRef, row.collectorId, row.missingReason,
         row.targetRegion, row.observedRegion, row.newSession, row.productMode,
+        row.networkTrigger, row.consumerSearchEvidence,
         row.id, row.ownerId, row.brandId,
       ],
     );
@@ -596,14 +612,15 @@ export class EvidenceDao {
         id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
         fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state,
         evidence_state, locator_ref, collector_id, missing_reason, created_at,
-        target_region, observed_region, new_session, product_mode, network_trigger
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        target_region, observed_region, new_session, product_mode, network_trigger, consumer_search_evidence
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id, row.brandId, row.ownerId, row.slotId, row.attemptId, row.sourceMode, row.captureMethod,
         row.questionText, row.answerText, row.fingerprint, row.capturedAt, row.region, row.language,
         row.requestedNetworkMode, row.entityVersion, row.citationSetState, row.evidenceState,
         row.locatorRef, row.collectorId, row.missingReason, row.createdAt,
         row.targetRegion, row.observedRegion, row.newSession, row.productMode, row.networkTrigger,
+        row.consumerSearchEvidence,
       ],
     );
   }

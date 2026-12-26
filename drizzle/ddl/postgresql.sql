@@ -741,6 +741,7 @@ CREATE TABLE "answer_observation" (
 	"new_session" text DEFAULT 'unknown' NOT NULL,
 	"product_mode" text DEFAULT 'unknown' NOT NULL,
 	"network_trigger" text DEFAULT 'unknown' NOT NULL,
+	"consumer_search_evidence" text,
 	CONSTRAINT "answer_observation_state_check" CHECK ("answer_observation"."source_mode" in ('model_api', 'consumer_ui')
     and "answer_observation"."capture_method" in ('official_api', 'manual', 'assisted', 'isolated')
     and "answer_observation"."citation_set_state" in ('complete', 'partial', 'unsupported', 'missing')
@@ -2372,6 +2373,7 @@ CREATE TABLE "capture_attempt" (
 	"new_session" text,
 	"product_mode" text,
 	"observation_id" text,
+	"consumer_search_evidence" text,
 	CONSTRAINT "capture_attempt_state_check" CHECK ("capture_attempt"."status" in ('handoff', 'partial', 'preview')
     and "capture_attempt"."confirmed" in (0, 1)
     and "capture_attempt"."citation_count" between 0 and 1000

@@ -87,6 +87,7 @@ const savedSlotRow = z.object({
   citationSetState: z.string().nullable(),
   requestedNetworkMode: z.string().nullable(),
   networkTrigger: z.string().nullable(),
+  consumerSearchEvidence: z.string().nullable().optional(),
   newSession: z.string().nullable(),
   targetRegion: z.string().nullable(),
   observedRegion: z.string().nullable(),
@@ -221,6 +222,7 @@ export function formalSavedSlotsQuery(ownerId: string, brandId: string, frozenSe
       o.citation_set_state AS "citationSetState",
       o.requested_network_mode AS "requestedNetworkMode",
       o.network_trigger AS "networkTrigger",
+      o.consumer_search_evidence AS "consumerSearchEvidence",
       o.new_session AS "newSession",
       o.target_region AS "targetRegion",
       o.observed_region AS "observedRegion",
@@ -262,6 +264,7 @@ export function formalSavedSlotsQuery(ownerId: string, brandId: string, frozenSe
         WHERE o2.slot_id = s.id
           AND o2.brand_id = r.brand_id
           AND o2.owner_id = r.owner_id
+          AND o2.source_mode = r.track
         ORDER BY CASE
             WHEN o2.evidence_state IN ('complete', 'contested') THEN 0
             WHEN o2.evidence_state = 'incomplete' THEN 1

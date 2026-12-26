@@ -717,7 +717,10 @@ export async function listPrioritizedTasks(
 }
 
 /** Use the original answer already authorized by readObservation, including its effective owner. */
-export async function listTasksForObservation(db: QueryConnection, observation: ObservationRow) {
+export async function listTasksForObservation(
+  db: QueryConnection,
+  observation: Pick<ObservationRow, "ownerId" | "brandId" | "id">,
+) {
   return new OptimizationDao(db).listTasksForObservation(observation.ownerId, observation.brandId, observation.id);
 }
 

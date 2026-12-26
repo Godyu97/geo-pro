@@ -4,9 +4,18 @@ import { randomUUID } from "node:crypto";
 import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
+import { canReadOriginalAnswer } from "../evidence/commands.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { analysisRuleVersion, classifyLabels, fingerprintAnswer, normalizeUrl } from "../evidence/rules.ts";
-import { resolveSamplingConditions } from "../evidence/contracts.ts";
+import {
+  analysisRuleVersion,
+  classifyLabels,
+  evaluateConsumerSearchEvidence,
+  fingerprintAnswer,
+  normalizeConsumerSearchInput,
+  normalizeUrl,
+  serializeConsumerSearchEvidence,
+} from "../evidence/rules.ts";
+import { resolveSamplingConditions, type ConsumerSearchEvidenceInput } from "../evidence/contracts.ts";
 import { EvidenceDao, type AnalysisRow, type CitationRow, type ObservationRow } from "../evidence/dao.ts";
 import { invalidateEvidenceOverview } from "../evidence/overview-cache.ts";
 import { PromptDao } from "../prompts/dao.ts";
@@ -56,6 +65,7 @@ export type CaptureAttemptView = {
   observedRegion: CaptureAttemptRecord["observedRegion"];
   newSession: CaptureAttemptRecord["newSession"];
   productMode: CaptureAttemptRecord["productMode"];
+  consumerSearchEvidence: ConsumerSearchEvidenceInput | null;
   observationId: string | null;
   observationState: CaptureObservationSummary["evidenceState"] | null;
   observationCitationState: CaptureObservationSummary["citationSetState"] | null;
@@ -92,6 +102,7 @@ type ListResult = { sheets: CaptureSheetView[] } | { error: "NOT_FOUND" };
 
 function toAttempt(
   row: CaptureAttemptRecord,
+  canReadOriginal: boolean,
   observations?: ReadonlyMap<string, CaptureObservationSummary>,
 ): CaptureAttemptView {
   const ruled = assistedCapture({ blockedBy: row.blockedBy, citationCount: row.citationCount });
@@ -108,18 +119,19 @@ function toAttempt(
     silentEmptyCitations: ruled.silentEmptyCitations,
     saved: confirmation.saved,
     promptId: row.promptId,
-    questionText: row.questionText,
-    answerText: row.answerText,
-    citations: row.citations,
+    questionText: canReadOriginal ? row.questionText : null,
+    answerText: canReadOriginal ? row.answerText : null,
+    citations: canReadOriginal ? row.citations : [],
     citationSetState: row.citationSetState,
-    locatorRef: row.locatorRef,
-    collectorId: row.collectorId,
+    locatorRef: canReadOriginal ? row.locatorRef : null,
+    collectorId: canReadOriginal ? row.collectorId : null,
     requestedNetworkMode: row.requestedNetworkMode,
     targetRegion: row.targetRegion,
     observedRegion: row.observedRegion,
     newSession: row.newSession,
     productMode: row.productMode,
-    observationId: row.observationId,
+    consumerSearchEvidence: canReadOriginal ? row.consumerSearchEvidence : null,
+    observationId: canReadOriginal ? row.observationId : null,
     observationState: summary?.evidenceState ?? null,
     observationCitationState: summary?.citationSetState ?? null,
     createdAt: row.createdAt,
@@ -130,6 +142,7 @@ function toAttempt(
 function toSheet(
   row: CaptureSheetRecord,
   attempts: readonly CaptureAttemptRecord[],
+  canReadOriginal: boolean,
   observations?: ReadonlyMap<string, CaptureObservationSummary>,
 ): CaptureSheetView {
   const effort = effortComparison({
@@ -154,7 +167,7 @@ function toSheet(
     updatedAt: row.updatedAt,
     attempts: attempts
       .filter((attempt) => attempt.sheetId === row.id)
-      .map((attempt) => toAttempt(attempt, observations)),
+      .map((attempt) => toAttempt(attempt, canReadOriginal, observations)),
   };
 }
 
@@ -254,7 +267,7 @@ export async function readCaptureWorkspace(db: DatabaseConnection, ownerId: stri
           type: question.type,
         })),
       })),
-      sheets: sheets.map((sheet) => toSheet(sheet, attempts, observations)),
+      sheets: sheets.map((sheet) => toSheet(sheet, attempts, canReadOriginalAnswer(scope.role), observations)),
     };
   });
 }
@@ -271,7 +284,7 @@ export async function listCaptureSheets(db: DatabaseConnection, ownerId: string,
       brandId,
       attempts.flatMap((attempt) => attempt.observationId ? [attempt.observationId] : []),
     );
-    return { sheets: sheets.map((sheet) => toSheet(sheet, attempts, observations)) };
+    return { sheets: sheets.map((sheet) => toSheet(sheet, attempts, canReadOriginalAnswer(access.role), observations)) };
   });
 }
 
@@ -290,7 +303,7 @@ export async function getCaptureSheet(db: DatabaseConnection, ownerId: string, s
       sheet.brandId,
       attempts.flatMap((attempt) => attempt.observationId ? [attempt.observationId] : []),
     );
-    return { sheet: toSheet(sheet, attempts, observations) };
+    return { sheet: toSheet(sheet, attempts, canReadOriginalAnswer(access.role), observations) };
   });
 }
 
@@ -318,7 +331,7 @@ export async function createCaptureSheet(
       updatedAt: now,
     };
     await new CaptureDao(tx).insertSheet(sheet);
-    return { sheet: toSheet(sheet, []) };
+    return { sheet: toSheet(sheet, [], canReadOriginalAnswer(access.role)) };
   });
 }
 
@@ -343,7 +356,15 @@ export async function recordCaptureAttempt(
     const answerText = input.answerText?.trim() ? input.answerText : null;
     const locatorRef = input.locatorRef?.trim() || null;
     const collectorId = input.collectorId?.trim() || null;
-    if (hasCredentialText(input.questionText, answerText, locatorRef, collectorId)) {
+    const consumerSearchEvidence = normalizeConsumerSearchInput(input.consumerSearchEvidence);
+    if (hasCredentialText(
+      input.questionText,
+      answerText,
+      locatorRef,
+      collectorId,
+      consumerSearchEvidence?.note,
+      ...(consumerSearchEvidence?.visibleQueries ?? []),
+    )) {
       return { error: "INVALID_INPUT" as const };
     }
     if (input.promptId && !sheet.promptIds.includes(input.promptId)) {
@@ -400,6 +421,7 @@ export async function recordCaptureAttempt(
       observedRegion: normalizedObservedRegion,
       newSession: input.newSession ?? null,
       productMode: input.productMode ?? null,
+      consumerSearchEvidenceJson: consumerSearchEvidence ? JSON.stringify(consumerSearchEvidence) : null,
       observationId: null,
     });
     const attempts = await dao.attemptsForSheet(access.ownerId, sheet.id);
@@ -408,7 +430,7 @@ export async function recordCaptureAttempt(
       sheet.brandId,
       attempts.flatMap((attempt) => attempt.observationId ? [attempt.observationId] : []),
     );
-    return { sheet: toSheet(sheet, attempts, observations) };
+    return { sheet: toSheet(sheet, attempts, canReadOriginalAnswer(access.role), observations) };
   });
 }
 
@@ -455,11 +477,21 @@ export async function confirmCaptureAttempt(
       ? (input.collectorId?.trim() || null)
       : attempt.collectorId;
     const mergedCitations = input.citations !== undefined ? input.citations : attempt.citations;
+    const mergedConsumerSearchEvidence = input.consumerSearchEvidence !== undefined
+      ? normalizeConsumerSearchInput(input.consumerSearchEvidence)
+      : attempt.consumerSearchEvidence;
     const mergedCitationCount = input.citations !== undefined
       ? Math.max(attempt.citationCount, mergedCitations.length)
       : attempt.citationCount;
 
-    if (hasCredentialText(mergedQuestionText, mergedAnswerText, mergedLocatorRef, mergedCollectorId)) {
+    if (hasCredentialText(
+      mergedQuestionText,
+      mergedAnswerText,
+      mergedLocatorRef,
+      mergedCollectorId,
+      mergedConsumerSearchEvidence?.note,
+      ...(mergedConsumerSearchEvidence?.visibleQueries ?? []),
+    )) {
       return { result: { error: "INVALID_INPUT" as const }, createdObservation };
     }
 
@@ -486,6 +518,10 @@ export async function confirmCaptureAttempt(
         if (!conditions) return { result: { error: "INVALID_INPUT" as const }, createdObservation };
 
         const requestedNetworkMode = input.requestedNetworkMode ?? attempt.requestedNetworkMode ?? "unknown";
+        const consumerSearchEval = evaluateConsumerSearchEvidence({
+          requestedNetworkMode,
+          evidence: mergedConsumerSearchEvidence,
+        });
         const requestedCitationState = input.citationSetState ?? attempt.citationSetState;
         const citationSetState: ObservationRow["citationSetState"] = ruled.status === "partial" || mergedCitations.length === 0
           ? (requestedCitationState === "missing" || requestedCitationState === "unsupported"
@@ -531,7 +567,8 @@ export async function confirmCaptureAttempt(
           observedRegion: conditions.observedRegion,
           newSession: conditions.newSession,
           productMode: conditions.productMode,
-          networkTrigger: "unknown",
+          networkTrigger: consumerSearchEval.networkTrigger,
+          consumerSearchEvidence: serializeConsumerSearchEvidence(consumerSearchEval.stored),
           language: brand.fields.language,
           requestedNetworkMode,
           entityVersion: brand.entityVersion,
@@ -590,6 +627,9 @@ export async function confirmCaptureAttempt(
           observedRegion: conditions.observedRegion as CaptureAttemptRecord["observedRegion"],
           newSession: conditions.newSession,
           productMode: conditions.productMode,
+          consumerSearchEvidenceJson: mergedConsumerSearchEvidence
+            ? JSON.stringify(mergedConsumerSearchEvidence)
+            : null,
           observationId,
         };
         const wrote = await dao.markConfirmed(access.ownerId, attempt.id, now, patch);
@@ -606,7 +646,7 @@ export async function confirmCaptureAttempt(
       sheet.brandId,
       attempts.flatMap((item) => item.observationId ? [item.observationId] : []),
     );
-    return { result: { sheet: toSheet(sheet, attempts, observations) }, createdObservation };
+    return { result: { sheet: toSheet(sheet, attempts, canReadOriginalAnswer(access.role), observations) }, createdObservation };
   });
 
   if (outcome.createdObservation) {
@@ -646,6 +686,6 @@ export async function degradeCaptureSheet(
       sheet.brandId,
       attempts.flatMap((attempt) => attempt.observationId ? [attempt.observationId] : []),
     );
-    return { sheet: toSheet(current, attempts, observations) };
+    return { sheet: toSheet(current, attempts, canReadOriginalAnswer(access.role), observations) };
   });
 }

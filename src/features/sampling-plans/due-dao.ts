@@ -55,6 +55,7 @@ const observationRow = z.object({
   citationSetState: z.string(),
   requestedNetworkMode: z.string(),
   networkTrigger: z.string(),
+  consumerSearchEvidence: z.string().nullable().optional(),
   newSession: z.string().nullable().optional(),
   captureMethod: z.string().nullable().optional(),
   sourceMode: z.string().nullable().optional(),
@@ -73,6 +74,7 @@ const observationRow = z.object({
 const observationSelectColumns = `o.id, o.slot_id AS "slotId", o.captured_at AS "capturedAt",
   o.evidence_state AS "evidenceState", o.citation_set_state AS "citationSetState",
   o.requested_network_mode AS "requestedNetworkMode", o.network_trigger AS "networkTrigger",
+  o.consumer_search_evidence AS "consumerSearchEvidence",
   o.new_session AS "newSession", o.capture_method AS "captureMethod", o.source_mode AS "sourceMode",
   CASE WHEN r.id IS NOT NULL THEN s.channel_id END AS "channelId",
   CASE WHEN r.id IS NOT NULL THEN s.channel_version END AS "channelVersion",
@@ -86,7 +88,7 @@ const observationSelectColumns = `o.id, o.slot_id AS "slotId", o.captured_at AS 
 
 const observationSelectJoins = `FROM answer_observation o
   LEFT JOIN monitoring_slot s ON s.id = o.slot_id AND s.brand_id = o.brand_id
-  LEFT JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = o.brand_id AND r.owner_id = o.owner_id
+  LEFT JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = o.brand_id AND r.owner_id = o.owner_id AND r.track = o.source_mode
   LEFT JOIN monitoring_attempt adopted ON adopted.id = s.adopted_attempt_id AND adopted.id = o.attempt_id
     AND adopted.slot_id = s.id AND adopted.run_id = r.id AND adopted.brand_id = o.brand_id
     AND adopted.disposition = 'adopted' AND adopted.transport = 'official_api' AND adopted.synthetic = 0

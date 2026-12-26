@@ -30,6 +30,7 @@ export const answerObservation = pgTable("answer_observation", {
   newSession: text("new_session").notNull().default("unknown"),
   productMode: text("product_mode").notNull().default("unknown"),
   networkTrigger: text("network_trigger").notNull().default("unknown"),
+  consumerSearchEvidence: text("consumer_search_evidence"),
 }, (table) => [
   foreignKey({ name: "answer_observation_slot_fk", columns: [table.slotId], foreignColumns: [monitoringSlot.id] }).onDelete("set null"),
   foreignKey({ name: "answer_observation_attempt_fk", columns: [table.attemptId], foreignColumns: [monitoringAttempt.id] }).onDelete("set null"),

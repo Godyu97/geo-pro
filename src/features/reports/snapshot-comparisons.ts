@@ -6,6 +6,7 @@ import { searchPolicySchema } from "../../lib/ai/native-search.ts";
 import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
 import { queryWithParameters, type QueryConnection } from "../../lib/db/connection.ts";
 import { triStateSchema } from "../evidence/contracts.ts";
+import { consumerSearchFacts } from "../evidence/rules.ts";
 import {
   addReasonCount,
   buildSearchConditionScope,
@@ -55,6 +56,7 @@ const observationSchema = z.object({
   observedRegion: z.string(),
   requestedNetworkMode: z.string(),
   networkTrigger: z.string(),
+  consumerSearchEvidence: z.string().nullable().optional(),
   newSession: triStateSchema,
   productMode: triStateSchema,
   language: z.string(),
@@ -81,6 +83,7 @@ export function snapshotObservationsQuery(ownerId: string, brandId: string, ids:
       o.capture_method AS "captureMethod",
       o.captured_at AS "capturedAt", o.target_region AS "targetRegion", o.observed_region AS "observedRegion",
       o.requested_network_mode AS "requestedNetworkMode", o.network_trigger AS "networkTrigger",
+      o.consumer_search_evidence AS "consumerSearchEvidence",
       o.new_session AS "newSession", o.product_mode AS "productMode", o.language, o.entity_version AS "entityVersion",
       o.citation_set_state AS "citationSetState", o.evidence_state AS "evidenceState",
       s.question_id AS "questionId", s.natural_question AS "naturalQuestion",
@@ -245,15 +248,17 @@ function prepareWindow(
       summary.valid += 1;
       const search = evaluateSearchEligibility({
         requestedNetworkMode: row.requestedNetworkMode,
-        networkTrigger: row.networkTrigger,
         searchRequired: row.searchRequired === 1,
         searchPolicy: row.runSearchPolicy ?? null,
         protocolSearchPolicy: row.protocolSearchPolicy ?? null,
         hasProtocol: row.protocolId !== null,
-        nativeSearch: row.channelNativeSearch ?? null,
-        channelModelVersion: row.channelModelVersion ?? null,
-        officialReceipt: row.officialReceipt ?? null,
-        officialApi: row.captureMethod === "official_api" && row.track === "model_api",
+        ...(row.track === "consumer_ui" ? consumerSearchFacts(row.requestedNetworkMode, row.consumerSearchEvidence) : {
+          networkTrigger: row.networkTrigger,
+          nativeSearch: row.channelNativeSearch ?? null,
+          channelModelVersion: row.channelModelVersion ?? null,
+          officialReceipt: row.officialReceipt ?? null,
+          officialApi: row.captureMethod === "official_api" && row.track === "model_api",
+        }),
       });
       recordSearchTrigger(summary.searchDistribution, search.effectiveTrigger);
       const sessionOk = row.newSessionRequired !== 1 || row.newSession === "true";

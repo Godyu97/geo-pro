@@ -143,3 +143,14 @@ OpenSpec 开始时有 21 份主规格、0 个活动变更。`workspace-general-a
 - 工程门禁：`pnpm lint`（0 errors，2 个既有无关 warning）、`pnpm typecheck`、`pnpm build`（59/59 路由）、`pnpm check:i18n`（5,223 键）、`pnpm test:i18n`（7/7）、`pnpm check:feature-map`（75/75 页面、535 路径）及 `python3 docs/tools/validate_docs.py` 全部通过。
 - 开发环境 Chrome 与 API 走查（生产构建 `pnpm start` 经 `https://fedora.local:3000` 访问，未写入持久化开发记录）：品牌 A（`674a4755-…`）负责人与获准成员读取真实已入证观察 `26e0063d-…` 均为 HTTP 200（`citationSetState=complete`，`officialSiteCited=false`，`basis=complete_empty_native`）；`readonly` 与 `outsider` 读取详情 API 与 `POST analysis-drafts`（`generate`/`dismiss`/`apply`）均返回 HTTP 404（`NOT_FOUND`），详情页触发 Next.js `not-found` 边界且零指纹/原文泄露；系统 Chrome 在 `zh-CN` / `en` 与 375/768/1440px 共 6 组合均为 HTTP 200、`lang` 正确、横向溢出 `0px`、`Tab` 焦点可达、0 `pageerror` 且可见双语合同提示。
 - 既有未决项与环境差异（非本单引入）：`pnpm test:live` 因 `tmp/dev/accounts.json`（`http://fedora.local:3000`）与 `.env.local` `BETTER_AUTH_URL`（`https://fedora.local:3000`）协议不一致受阻（同 #329/#330）。`tests/assisted-capture/capture.test.mjs:642` 存在既有失败（`#267` 推荐归属规则变更后断言 `recommended='true'` 实得 `'unknown'`，先于 `officialSiteCited` 断言触发）。
+
+<a id="consumer-search-evidence"></a>
+## 2026-12-26 消费者可见搜索证据与冲突判定
+
+[#335](https://github.com/Godyu97/geo-pro/issues/335) · R-M0-06（AC-M0-06-2）、R-M2-01。人工录入、草稿补全和采集助手共用搜索依据表单。可填写界面显示的查询和说明。服务端按[采集条件](../04-产品功能规格-SPEC.md#search-evidence)区分可见完成、确认未搜、仅见开关、仅查缓存和不可观察。关闭联网却可见搜索完成时保留原始依据，实际触发记为未知并排除出 E。概览、计划窗口、报告比较和正式复测按[搜索资格](../07-指标与证据合同.md#search-eligibility)处理。缺字段的历史消费者回答按未知显示，不回填原文或指纹。禁止人工记录占用官方槽位或从官方回执补证。
+
+- 工程检查通过。执行了 `pnpm lint`（0 错误，历史测试 `issue-161.test.mjs` 有 2 个未使用参数警告）、`pnpm typecheck`、`pnpm build`、`pnpm check:i18n`（5,294 键）、`pnpm test:i18n`（7/7）、`pnpm check:feature-map`。执行 `node --conditions=react-server --test tests/evidence/consumer-search-evidence.test.mjs` 通过 5/5，覆盖输入边界、状态与资格、变更请求模式后重判及双库结构。既有 `search-eligibility.test.mjs` 的两项纯规则检查通过。
+- 数据库结构。PostgreSQL 0119、SQLite3 0118 分别给 `answer_observation`、`capture_attempt` 追加可空文本列。`pnpm db:generate` 无新增差异，`pnpm db:ddl` 与 `pnpm db:ddl:check` 通过。隔离双库对这两张表分别核对前一版本升级、重复迁移、空库迁移和全量 DDL 导入，结构一致。两库均用 EXPLAIN 编译两表的新增和更新 SQL，未执行写入。全库 `dual-database.test.mjs` 的升级对照仍有 2 项失败，差异限于 #328 涉及的 `capability_version`、`monitoring_run`、`sampling_protocol` 列顺序，未改历史迁移。
+- 真实回读。默认 `pnpm test:live` 因私有清单与认证地址协议不一致未启动用例。仅在本机回环开发实例和临时清单副本中对齐地址，沿用登记账号及 PostgreSQL，重新执行 `tests/live/workspace-readback.test.mjs` 通过 27/27。主品牌回读 6 条官方回答。对已锁定的官方回答及所属槽位，人工提交和补全接口均拒绝只读成员（403）与组外账号（404），两者读取原文详情均返回 404。负责人提交至官方槽位返回 404，尝试补全已锁定回答返回 409。
+- Chrome 走查。负责人从回答列表进入人工表单，在 `zh-CN` 和 `en`、375/768/1440px 下用键盘切换五种状态、核对冲突提示出现与消失、Tab 焦点顺序、语言刷新保留和页面宽度。采集助手入口核对冻结题集选择与布局。写成员可见两个入口的表单，只读和组外账号不可见。
+- 待补验。登记的两个品牌没有消费者回答、草稿或采集单。尚未实测真实消费者写入、确认后回读、历史消费者原文及同范围下游统计。SQLite3 无登记的持久化业务目标。待有获准的真实消费者存证和相应目标后补验，工单保持开放。

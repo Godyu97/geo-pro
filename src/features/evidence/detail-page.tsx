@@ -61,7 +61,7 @@ export default async function EvidenceDetailPage({
   }
   if (!detail) notFound();
 
-  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages, searchEvidence, officialSiteCitation } = detail;
+  const { observation, citations, analyses, latestAnalysis, citationPool, drafts, capture, source, officialModels, citationPassages, searchEvidence, consumerSearchEvidence, officialSiteCitation } = detail;
   const { requestedModel, reportedModel } = officialModels ?? {};
   const isDraft = observation.evidenceState === "draft_evidence";
   const evidenceMessages = getMessages(locale).evidence;
@@ -293,6 +293,42 @@ export default async function EvidenceDetailPage({
             {searchEvidence?.truncated && <p>{t("searchTruncated")}</p>}
           </div>
         )}
+        {observation.sourceMode === "consumer_ui" && (
+          <div id="consumer-search-evidence" className="space-y-2 border-t pt-3 text-sm wrap-anywhere">
+            <h3 className="font-medium">{t("consumerSearchBasis")}</h3>
+            <p className="font-medium">
+              {t(observation.networkTrigger === "triggered"
+                ? "consumerSearchTriggerTrue"
+                : observation.networkTrigger === "not_triggered"
+                  ? "consumerSearchTriggerFalse"
+                  : "consumerSearchTriggerUnknown")}
+            </p>
+            {consumerSearchEvidence ? (
+              <div className="space-y-1.5">
+                <p>
+                  {t("consumerSearchObservedStateLabel")} · {t(`consumerSearchState_${consumerSearchEvidence.state}`)}
+                </p>
+                <p
+                  role={consumerSearchEvidence.conflict ? "status" : undefined}
+                  className={consumerSearchEvidence.conflict
+                    ? "rounded-lg border border-destructive/40 bg-card p-3 text-destructive"
+                    : undefined}
+                >
+                  {t(`consumerSearchReason_${consumerSearchEvidence.reason}`)}
+                </p>
+                <p>
+                  {t("searchQueries")} · {consumerSearchEvidence.visibleQueries.join(" / ") || t("searchMissing")}
+                </p>
+                {consumerSearchEvidence.note ? (
+                  <p>{t("consumerSearchNoteLabel")} · {consumerSearchEvidence.note}</p>
+                ) : null}
+              </div>
+            ) : (
+              <p className="text-muted-foreground">{t("consumerSearchLegacy")}</p>
+            )}
+            <p className="text-xs text-muted-foreground">{t("consumerSearchNoOfficialBackfill")}</p>
+          </div>
+        )}
       </section>
       <section className={panelClass}>
         <h2 className="font-semibold">{t("citationPool")}</h2>
@@ -442,6 +478,7 @@ export default async function EvidenceDetailPage({
             newSession: observation.newSession,
             productMode: observation.productMode,
             requestedNetworkMode: observation.requestedNetworkMode,
+            consumerSearchEvidence,
             citationSetState: observation.citationSetState,
             citationUrls: citations
               .filter((item) => item.citationOrigin === "consumer_visible")

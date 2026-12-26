@@ -77,6 +77,38 @@ export const analysisStatuses = ["pending", "classified", "needs_review", "revis
 export const analysisDraftStatuses = ["draft", "applied", "dismissed"] as const;
 export const sourceModes = ["model_api", "consumer_ui"] as const;
 export const networkTriggers = ["triggered", "not_triggered", "unknown"] as const;
+export const consumerSearchEvidenceStates = [
+  "visible_search_completed",
+  "visible_no_search",
+  "toggle_only",
+  "cache_only",
+  "unavailable",
+] as const;
+export type ConsumerSearchEvidenceState = (typeof consumerSearchEvidenceStates)[number];
+
+const consumerSearchReasonCodes = [...consumerSearchEvidenceStates, "off_visible_search_conflict"] as const;
+
+export const consumerSearchQueryMax = 20;
+export const consumerSearchQueryLengthMax = 200;
+export const consumerSearchNoteLengthMax = 500;
+
+export const consumerSearchEvidenceInputSchema = z.strictObject({
+  state: z.enum(consumerSearchEvidenceStates),
+  visibleQueries: z.array(z.string().trim().min(1).max(consumerSearchQueryLengthMax)).max(consumerSearchQueryMax).optional(),
+  note: z.string().trim().max(consumerSearchNoteLengthMax).nullable().optional(),
+});
+export type ConsumerSearchEvidenceInput = z.infer<typeof consumerSearchEvidenceInputSchema>;
+
+export const storedConsumerSearchEvidenceSchema = z.strictObject({
+  version: z.literal(1),
+  state: z.enum(consumerSearchEvidenceStates),
+  visibleQueries: z.array(z.string().min(1).max(consumerSearchQueryLengthMax)).max(consumerSearchQueryMax),
+  note: z.string().min(1).max(consumerSearchNoteLengthMax).nullable(),
+  reason: z.enum(consumerSearchReasonCodes),
+  conflict: z.boolean(),
+  networkTrigger: z.enum(networkTriggers),
+});
+export type StoredConsumerSearchEvidence = z.infer<typeof storedConsumerSearchEvidenceSchema>;
 export const captureMethods = ["official_api", "manual", "assisted", "isolated"] as const;
 
 export const evidenceErrors = {
@@ -138,6 +170,7 @@ export const submitManualSchema = z.strictObject({
   region: z.string().length(2),
   language: z.string().min(2).max(40),
   requestedNetworkMode: z.enum(networkModes),
+  consumerSearchEvidence: consumerSearchEvidenceInputSchema.nullable().optional(),
   targetRegion: z.string().length(2).optional(),
   observedRegion: observedRegionSchema.optional(),
   newSession: triStateSchema.optional(),

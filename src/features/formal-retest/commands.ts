@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
 import { statisticsTimeZone } from "../../lib/i18n/format.ts";
 import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
+import { consumerSearchFacts } from "../evidence/rules.ts";
 import { authorizeRetestWrite, type RetestResourceRef } from "./brand-access.ts";
 import { SamplingProtocolDao } from "../monitoring/protocol-dao.ts";
 import { draftContent, primaryTypes } from "../prompts/contracts.ts";
@@ -269,7 +270,6 @@ function mapSavedSlots(rows: readonly SavedFormalSlotRow[]): FormalSlotSample[] 
             evidenceState: row.evidenceState,
             citationSetState: row.citationSetState,
             requestedNetworkMode: row.requestedNetworkMode,
-            networkTrigger: row.networkTrigger,
             newSession: row.newSession,
             targetRegion: row.targetRegion,
             observedRegion: row.observedRegion,
@@ -284,10 +284,13 @@ function mapSavedSlots(rows: readonly SavedFormalSlotRow[]): FormalSlotSample[] 
             searchPolicy: row.runSearchPolicy ?? null,
             protocolSearchPolicy: row.protocolSearchPolicy ?? null,
             hasProtocol: Boolean(row.protocolId),
-            nativeSearch: row.channelNativeSearch ?? null,
-            channelModelVersion: row.channelModelVersion ?? null,
-            officialReceipt: row.officialReceipt ?? null,
-            officialApi: row.captureMethod === "official_api" && row.sourceMode === "model_api",
+            ...(row.sourceMode === "consumer_ui" ? consumerSearchFacts(row.requestedNetworkMode, row.consumerSearchEvidence) : {
+              networkTrigger: row.networkTrigger,
+              nativeSearch: row.channelNativeSearch ?? null,
+              channelModelVersion: row.channelModelVersion ?? null,
+              officialReceipt: row.officialReceipt ?? null,
+              officialApi: row.captureMethod === "official_api" && row.sourceMode === "model_api",
+            }),
           }
         : null,
       analysis: row.analysisId && row.analysisVersion !== null && row.analysisEntityVersion !== null

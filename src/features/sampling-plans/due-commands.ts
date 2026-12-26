@@ -5,6 +5,7 @@ import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { officialChannelKey } from "../evidence/overview-contracts.ts";
+import { consumerSearchFacts } from "../evidence/rules.ts";
 import { parseNativeSearchProfile, type SearchDistribution } from "../evidence/search-eligibility.ts";
 import { PromptDao } from "../prompts/dao.ts";
 import { recordQualityAlert } from "../quality-alerts/commands.ts";
@@ -324,7 +325,6 @@ async function loadFacts(
       evidenceState: row.evidenceState,
       citationSetState: row.citationSetState,
       requestedNetworkMode: row.requestedNetworkMode,
-      networkTrigger: row.networkTrigger,
       recommended: analyses.get(row.id)?.recommended ?? null,
       searchRequired: Boolean(row.searchRequired),
       searchPolicy: row.runSearchPolicy ?? null,
@@ -332,10 +332,13 @@ async function loadFacts(
       hasProtocol: Boolean(row.hasProtocol),
       newSession: row.newSession ?? "unknown",
       newSessionRequired: Boolean(row.newSessionRequired),
-      nativeSearch: row.channelNativeSearch ?? null,
-      channelModelVersion: row.channelModelVersion ?? null,
-      officialReceipt: row.officialReceipt ?? null,
-      officialApi: row.captureMethod === "official_api" && row.sourceMode === "model_api",
+      ...(row.sourceMode === "consumer_ui" ? consumerSearchFacts(row.requestedNetworkMode, row.consumerSearchEvidence) : {
+        networkTrigger: row.networkTrigger,
+        nativeSearch: row.channelNativeSearch ?? null,
+        channelModelVersion: row.channelModelVersion ?? null,
+        officialReceipt: row.officialReceipt ?? null,
+        officialApi: row.captureMethod === "official_api" && row.sourceMode === "model_api",
+      }),
       channelKey: row.channelId && row.channelVersion ? officialChannelKey(row.channelId, row.channelVersion) : null,
       searchToolIdentity: profile ? `${profile.tool}@${profile.version}` : null,
     });

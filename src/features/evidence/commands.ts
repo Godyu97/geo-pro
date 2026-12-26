@@ -34,11 +34,15 @@ import {
   analysisRuleVersion,
   citationPoolEligibility,
   classifyLabels,
+  evaluateConsumerSearchEvidence,
   evaluateOfficialSiteCitation,
   fingerprintAnswer,
+  networkTriggerToTriState,
   normalizeUrl,
   officialAttemptCapture,
   officialSearchEvidence,
+  parseStoredConsumerSearchEvidence,
+  serializeConsumerSearchEvidence,
   type OfficialSiteCitationNotice,
 } from "./rules.ts";
 
@@ -152,8 +156,15 @@ function buildCitations(
   return rows;
 }
 
-function resolveManualWrite(input: SubmitManualInput | CompleteManualInput) {
-  if (credentialPattern.test(`${input.answerText}\n${input.locatorRef ?? ""}`)) return denied("INVALID_INPUT");
+function resolveManualWrite(
+  input: SubmitManualInput | CompleteManualInput,
+  existingConsumerSearchRaw?: string | null,
+) {
+  const searchNote = input.consumerSearchEvidence?.note ?? "";
+  const searchQueries = (input.consumerSearchEvidence?.visibleQueries ?? []).join("\n");
+  if (credentialPattern.test(`${input.answerText}\n${input.locatorRef ?? ""}\n${searchNote}\n${searchQueries}`)) {
+    return denied("INVALID_INPUT");
+  }
   const missingAnswer = input.answerText.trim().length === 0;
   const missingCitation = input.citationSetState === "missing";
   const missingLocator = !input.locatorRef;
@@ -168,6 +179,12 @@ function resolveManualWrite(input: SubmitManualInput | CompleteManualInput) {
     productMode: input.productMode,
   });
   if (!conditions) return denied("INVALID_INPUT");
+  const consumerSearch = evaluateConsumerSearchEvidence({
+    requestedNetworkMode: input.requestedNetworkMode,
+    evidence: input.consumerSearchEvidence === undefined
+      ? parseStoredConsumerSearchEvidence(existingConsumerSearchRaw)
+      : input.consumerSearchEvidence,
+  });
   const missingReason = incomplete
     ? [
       missingAnswer ? "answer-missing" : null,
@@ -176,7 +193,7 @@ function resolveManualWrite(input: SubmitManualInput | CompleteManualInput) {
       missingCollector ? "collector-missing" : null,
     ].filter(Boolean).join(",")
     : null;
-  return { evidenceState, conditions, missingReason };
+  return { evidenceState, conditions, missingReason, consumerSearch };
 }
 
 function manualAnalysis(
@@ -212,11 +229,21 @@ function detailPayload(
 ) {
   const latest = analyses.at(-1) ?? null;
   const pool = citationPoolEligibility(observation.citationSetState);
+  const { consumerSearchEvidence: rawEvidence, ...original } = observation;
+  const consumer = observation.sourceMode === "consumer_ui"
+    ? evaluateConsumerSearchEvidence({
+      requestedNetworkMode: observation.requestedNetworkMode,
+      evidence: parseStoredConsumerSearchEvidence(rawEvidence),
+    })
+    : null;
+  const networkTrigger = consumer?.networkTrigger ?? observation.networkTrigger;
   return {
-    observation,
+    observation: { ...original, networkTrigger },
     citations,
     analyses,
     latestAnalysis: latest,
+    consumerSearchEvidence: consumer?.stored ?? null,
+    searchTriggered: networkTriggerToTriState(networkTrigger),
     citationPool: {
       inC: pool.inC,
       cited: qualifiesForC(observation.citationSetState) && citations.some(
@@ -330,6 +357,7 @@ async function persistAdoptedSlot(
     newSession: conditions.newSession,
     productMode: conditions.productMode,
     networkTrigger: captured?.networkTrigger ?? "unknown",
+    consumerSearchEvidence: null,
     language: adopted.language,
     requestedNetworkMode: adopted.requestedNetworkMode,
     entityVersion: targetEntityVersion,
@@ -628,6 +656,14 @@ export async function ingestAdoptedRunObservations(
   return payload;
 }
 
+async function replayManualOperation(dao: EvidenceDao, actorId: string, input: SubmitManualInput | CompleteManualInput) {
+  const existing = await dao.operationRecord(actorId, input.operationId);
+  if (!existing) return null;
+  if (existing.fingerprint !== operationFingerprint(input)) return denied("OPERATION_CONFLICT");
+  const stored = JSON.parse(existing.result) as ReturnType<typeof detailPayload> & { incomplete: boolean };
+  return { ...stored, replayed: true as const, ...(stored.incomplete && { error: "EVIDENCE_INCOMPLETE" as const }) };
+}
+
 export async function submitManualEvidence(
   db: DatabaseConnection,
   actorId: string,
@@ -641,15 +677,18 @@ export async function submitManualEvidence(
     if ("error" in access) return access;
 
     const dao = new EvidenceDao(tx);
-    const existing = await dao.operation(actorId, input.operationId);
-    if (existing) return JSON.parse(existing) as ReturnType<typeof detailPayload> & { replayed: true };
+    const replay = await replayManualOperation(dao, actorId, input);
+    if (replay) return replay;
 
     const brand = await owned(dao, access.ownerId, input.brandId);
     if ("error" in brand) return brand;
 
+    if (input.slotId && !await dao.hasConsumerSlot(access.ownerId, input.brandId, input.slotId)) {
+      return denied("NOT_FOUND");
+    }
     const resolved = resolveManualWrite(input);
     if ("error" in resolved) return resolved;
-    const { evidenceState, conditions, missingReason } = resolved;
+    const { evidenceState, conditions, missingReason, consumerSearch } = resolved;
 
     const observationId = randomUUID();
     const citations = evidenceState === "draft_evidence" && input.citationSetState === "missing"
@@ -684,7 +723,8 @@ export async function submitManualEvidence(
       observedRegion: conditions.observedRegion,
       newSession: conditions.newSession,
       productMode: conditions.productMode,
-      networkTrigger: "unknown",
+      networkTrigger: consumerSearch.networkTrigger,
+      consumerSearchEvidence: serializeConsumerSearchEvidence(consumerSearch.stored),
       language: input.language,
       requestedNetworkMode: input.requestedNetworkMode,
       entityVersion: input.entityVersion,
@@ -734,17 +774,11 @@ export async function completeManualEvidence(
     const current = await dao.lockObservation(access.ownerId, input.observationId);
     if (!current || current.brandId !== input.brandId) return denied("NOT_FOUND");
 
-    const existing = await dao.operation(actorId, input.operationId);
-    if (existing) {
-      const stored = JSON.parse(existing) as ReturnType<typeof detailPayload>;
-      return { ...stored, replayed: true as const };
-    }
+    const replay = await replayManualOperation(dao, actorId, input);
+    if (replay) return replay;
 
     const brand = await owned(dao, access.ownerId, input.brandId);
     if ("error" in brand) return brand;
-
-    const resolved = resolveManualWrite(input);
-    if ("error" in resolved) return resolved;
 
     if (
       current.evidenceState !== "draft_evidence"
@@ -753,8 +787,13 @@ export async function completeManualEvidence(
     ) {
       return denied("EVIDENCE_LOCKED");
     }
+    if (current.slotId && !await dao.hasConsumerSlot(access.ownerId, input.brandId, current.slotId)) {
+      return denied("NOT_FOUND");
+    }
+    const resolved = resolveManualWrite(input, current.consumerSearchEvidence);
+    if ("error" in resolved) return resolved;
 
-    const { evidenceState, conditions, missingReason } = resolved;
+    const { evidenceState, conditions, missingReason, consumerSearch } = resolved;
     const built = evidenceState === "draft_evidence" && input.citationSetState === "missing"
       ? []
       : buildCitations(current.id, input.brandId, now, input.citations);
@@ -793,6 +832,8 @@ export async function completeManualEvidence(
       observedRegion: conditions.observedRegion,
       newSession: conditions.newSession,
       productMode: conditions.productMode,
+      networkTrigger: consumerSearch.networkTrigger,
+      consumerSearchEvidence: serializeConsumerSearchEvidence(consumerSearch.stored),
     };
     const updated = await dao.updateDraftObservation(observation);
     if (!updated) return denied("EVIDENCE_LOCKED");
@@ -1135,24 +1176,24 @@ export async function readObservation(
       : Promise.resolve(null),
   ]);
   const known = cost?.costState === "known" && cost.actualMinor !== null && cost.currency;
-  const receipt = parseOfficialReceipt(origin?.officialReceipt ?? null);
+  const official = observation.sourceMode === "model_api" && observation.captureMethod === "official_api";
+  const receipt = official ? parseOfficialReceipt(origin?.officialReceipt ?? null) : null;
   const reportedModel = receipt && "reportedModel" in receipt
     ? receipt.reportedModel
     : { state: receipt ? "legacy" : "unavailable" } as const;
-  const official = observation.sourceMode === "model_api" && observation.captureMethod === "official_api";
   const boundReceipt = official && origin?.officialRawText === observation.answerText ? receipt : null;
+  const effectiveObservation: ObservationRow = official
+    ? { ...observation, networkTrigger: boundReceipt?.networkTrigger ?? "unknown" }
+    : observation;
   const officialSiteCitation = evaluateOfficialSiteCitation({
     citationSetState: observation.citationSetState,
     officialWebsite: parseOfficialWebsite(brandContent),
     citations,
   });
   return {
-    ...detailPayload(official ? {
-      ...observation,
-      networkTrigger: boundReceipt?.networkTrigger ?? "unknown",
-    } : observation, citations, analyses),
+    ...detailPayload(effectiveObservation, citations, analyses),
     officialSiteCitation,
-    searchEvidence: officialSearchEvidence(boundReceipt),
+    searchEvidence: official ? officialSearchEvidence(boundReceipt) : null,
     drafts,
     capture: {
       costState: cost?.costState ?? "none",

@@ -1,11 +1,91 @@
 import { createHash } from "node:crypto";
 import { parseOfficialReceipt } from "../../lib/ai/official-sampling.ts";
-import { citationSetStates, isNativeCitationOrigin, networkTriggers, type TriState } from "./contracts.ts";
+import {
+  citationSetStates,
+  isNativeCitationOrigin,
+  networkTriggers,
+  storedConsumerSearchEvidenceSchema,
+  type ConsumerSearchEvidenceInput,
+  type StoredConsumerSearchEvidence,
+  type TriState,
+} from "./contracts.ts";
+import type { SearchReceiptAnomaly } from "./search-eligibility.ts";
 
 export { normalizeUrl } from "./normalize-url.ts";
 
 type CitationSetState = (typeof citationSetStates)[number];
 type NetworkTrigger = (typeof networkTriggers)[number];
+
+export function networkTriggerToTriState(trigger: NetworkTrigger): TriState {
+  if (trigger === "triggered") return "true";
+  if (trigger === "not_triggered") return "false";
+  return "unknown";
+}
+
+export function normalizeConsumerSearchInput(
+  input: ConsumerSearchEvidenceInput | null | undefined,
+): ConsumerSearchEvidenceInput | null {
+  if (!input) return null;
+  const visibleQueries = [...new Set(input.visibleQueries?.map((query) => query.trim()).filter(Boolean))];
+  return { state: input.state, visibleQueries, note: input.note?.trim() || null };
+}
+
+export function evaluateConsumerSearchEvidence(input: {
+  requestedNetworkMode: string;
+  evidence: ConsumerSearchEvidenceInput | null | undefined;
+}): { networkTrigger: NetworkTrigger; stored: StoredConsumerSearchEvidence | null } {
+  const evidence = normalizeConsumerSearchInput(input.evidence);
+  if (!evidence) return { networkTrigger: "unknown", stored: null };
+
+  const completed = evidence.state === "visible_search_completed";
+  const conflict = completed && input.requestedNetworkMode === "off";
+  const networkTrigger = completed && !conflict ? "triggered"
+    : evidence.state === "visible_no_search" ? "not_triggered" : "unknown";
+  return {
+    networkTrigger,
+    stored: {
+      version: 1,
+      state: evidence.state,
+      visibleQueries: evidence.visibleQueries ?? [],
+      note: evidence.note ?? null,
+      reason: conflict ? "off_visible_search_conflict" : evidence.state,
+      conflict,
+      networkTrigger,
+    },
+  };
+}
+
+export function parseStoredConsumerSearchEvidence(
+  raw: string | null | undefined,
+): StoredConsumerSearchEvidence | null {
+  if (!raw) return null;
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const parsed = storedConsumerSearchEvidenceSchema.safeParse(parsedJson);
+  return parsed.success ? parsed.data : null;
+}
+
+export function serializeConsumerSearchEvidence(
+  stored: StoredConsumerSearchEvidence | null,
+): string | null {
+  return stored ? JSON.stringify(stored) : null;
+}
+
+// Recompute from visible facts only. Missing legacy evidence cannot prove a search.
+export function consumerSearchFacts(requestedNetworkMode: string, raw: string | null | undefined) {
+  const { networkTrigger, stored } = evaluateConsumerSearchEvidence({
+    requestedNetworkMode,
+    evidence: parseStoredConsumerSearchEvidence(raw),
+  });
+  const receiptAnomaly: SearchReceiptAnomaly | null = stored?.conflict
+    ? "search_evidence_conflict"
+    : stored?.state === "cache_only" ? "cache_substituted" : null;
+  return { networkTrigger, receiptAnomaly };
+}
 
 export type AdoptedCitationInput = {
   rawUrl: string;

@@ -687,6 +687,28 @@ test("persistent development workspace", async (t) => {
         const detail = await readJson(await request(base, detailPath, { cookie: ownerCookie }), 200, "official answer");
         const attempt = originals.find((item) => item.id === detail.observation.attemptId);
         assert.ok(attempt && detail.observation.answerText === attempt.rawText);
+        assert.equal(detail.consumerSearchEvidence, null);
+        if (observationId === evidenceIds[0][1]) {
+          // Exercise both manual endpoints without creating an answer. This is a locked API slot.
+          const { questionText, region, language, entityVersion, slotId } = detail.observation;
+          assert.ok(slotId && detail.observation.sourceMode === "model_api");
+          for (const [cookie, status] of [[readOnlyCookie, 403], [outsiderCookie, 404], [ownerCookie, 404]]) {
+            for (const action of ["submit-manual", "complete-manual"]) {
+              const expected = cookie === ownerCookie && action === "complete-manual" ? 409 : status;
+              const denied = await readJson(await request(base, "/api/monitoring/answers", {
+                cookie, method: "POST",
+                body: {
+                  action, brandId: brand.id, brandName: brand.name, operationId: crypto.randomUUID(),
+                  ...(action === "complete-manual" ? { observationId } : { slotId }),
+                  questionText, region, language, entityVersion, requestedNetworkMode: "unknown",
+                  citationSetState: "missing", consumerSearchEvidence: { state: "unavailable" },
+                },
+              }), expected, action);
+              assert.equal(denied.error?.code, expected === 403 ? "FORBIDDEN" : expected === 404 ? "NOT_FOUND" : "EVIDENCE_LOCKED");
+              assert.ok(!("observation" in denied));
+            }
+          }
+        }
         if (detail.searchEvidence?.actions.length) withActions++;
         if (!JSON.parse(attempt.receipt ?? "null")?.searchEvidence) {
           assert.ok(detail.searchEvidence === null && detail.observation.networkTrigger === "unknown");

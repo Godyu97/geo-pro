@@ -4,7 +4,14 @@ import { z } from "zod";
 import { queryWithParameters, type QueryConnection, type QueryValue } from "../../lib/db/connection.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
-import { citationSetStates, evidenceStates, observedRegionSchema, triStateSchema } from "../evidence/contracts.ts";
+import {
+  citationSetStates,
+  consumerSearchEvidenceInputSchema,
+  evidenceStates,
+  observedRegionSchema,
+  triStateSchema,
+  type ConsumerSearchEvidenceInput,
+} from "../evidence/contracts.ts";
 import { captureCitationMax, captureCitationUrlSchema, captureMinuteMax, promptIdsSchema } from "./contracts.ts";
 
 const timestampSchema = z.iso.datetime({ precision: 3 });
@@ -47,6 +54,7 @@ const attemptRow = z.object({
   observedRegion: observedRegionSchema.nullable(),
   newSession: triStateSchema.nullable(),
   productMode: triStateSchema.nullable(),
+  consumerSearchEvidenceJson: z.string().nullable(),
   observationId: brandIdSchema.nullable(),
 });
 
@@ -63,7 +71,10 @@ const observationStateRow = z.object({
 });
 
 export type CaptureSheetRecord = z.infer<typeof sheetRow> & { promptIds: string[] };
-export type CaptureAttemptRecord = z.infer<typeof attemptRow> & { citations: string[] };
+export type CaptureAttemptRecord = z.infer<typeof attemptRow> & {
+  citations: string[];
+  consumerSearchEvidence: ConsumerSearchEvidenceInput | null;
+};
 export type CaptureObservationSummary = z.infer<typeof observationStateRow>;
 
 export type CaptureSheetInsert = {
@@ -102,6 +113,7 @@ export type CaptureAttemptInsert = {
   observedRegion?: CaptureAttemptRecord["observedRegion"];
   newSession?: CaptureAttemptRecord["newSession"];
   productMode?: CaptureAttemptRecord["productMode"];
+  consumerSearchEvidenceJson?: string | null;
   observationId?: string | null;
 };
 
@@ -120,6 +132,7 @@ export type CaptureConfirmPatch = {
   observedRegion?: CaptureAttemptRecord["observedRegion"];
   newSession?: CaptureAttemptRecord["newSession"];
   productMode?: CaptureAttemptRecord["productMode"];
+  consumerSearchEvidenceJson?: string | null;
   observationId?: string | null;
 };
 
@@ -135,11 +148,24 @@ const attemptColumns = `id, sheet_id AS "sheetId", brand_id AS "brandId", owner_
   locator_ref AS "locatorRef", collector_id AS "collectorId",
   requested_network_mode AS "requestedNetworkMode", target_region AS "targetRegion",
   observed_region AS "observedRegion", new_session AS "newSession",
-  product_mode AS "productMode", observation_id AS "observationId"`;
+  product_mode AS "productMode", consumer_search_evidence AS "consumerSearchEvidenceJson",
+  observation_id AS "observationId"`;
 
 function parseSheet(row: unknown): CaptureSheetRecord {
   const parsed = sheetRow.parse(row);
   return { ...parsed, promptIds: promptIdsSchema.parse(JSON.parse(parsed.promptIdsJson)) };
+}
+
+function parseConsumerSearchJson(raw: string | null): ConsumerSearchEvidenceInput | null {
+  if (!raw) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const parsed = consumerSearchEvidenceInputSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 function parseAttempt(row: unknown): CaptureAttemptRecord {
@@ -147,7 +173,11 @@ function parseAttempt(row: unknown): CaptureAttemptRecord {
   const citations = parsed.citationsJson
     ? z.array(captureCitationUrlSchema).parse(JSON.parse(parsed.citationsJson))
     : [];
-  return { ...parsed, citations };
+  return {
+    ...parsed,
+    citations,
+    consumerSearchEvidence: parseConsumerSearchJson(parsed.consumerSearchEvidenceJson),
+  };
 }
 
 export function captureSheetListQuery(ownerId: string, brandId: string) {
@@ -224,15 +254,16 @@ export class CaptureDao {
         id, sheet_id, brand_id, owner_id, blocked_by, citation_count, status, confirmed, created_at, updated_at,
         prompt_id, question_text, answer_text, citations_json, citation_set_state,
         locator_ref, collector_id, requested_network_mode, target_region, observed_region,
-        new_session, product_mode, observation_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        new_session, product_mode, consumer_search_evidence, observation_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id, row.sheetId, row.brandId, row.ownerId, row.blockedBy, row.citationCount, row.status, row.confirmed,
         row.createdAt, row.updatedAt,
         row.promptId ?? null, row.questionText ?? null, row.answerText ?? null, row.citationsJson ?? null,
         row.citationSetState ?? null, row.locatorRef ?? null, row.collectorId ?? null,
         row.requestedNetworkMode ?? null, row.targetRegion ?? null, row.observedRegion ?? null,
-        row.newSession ?? null, row.productMode ?? null, row.observationId ?? null,
+        row.newSession ?? null, row.productMode ?? null, row.consumerSearchEvidenceJson ?? null,
+        row.observationId ?? null,
       ],
     );
   }
@@ -330,6 +361,7 @@ export class CaptureDao {
       ["observedRegion", "observed_region"],
       ["newSession", "new_session"],
       ["productMode", "product_mode"],
+      ["consumerSearchEvidenceJson", "consumer_search_evidence"],
       ["observationId", "observation_id"],
     ];
     for (const [key, column] of mappings) {

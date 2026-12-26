@@ -14,6 +14,7 @@ import { useLocale } from "@/lib/i18n/client";
 import type { Messages } from "@/lib/i18n/server";
 import { createTranslator } from "@/lib/i18n/translate";
 import type { CaptureAttemptView, CapturePromptSet, CaptureSheetView } from "./commands";
+import { ConsumerSearchFields, useConsumerSearchFields } from "../evidence/consumer-search-fields";
 import {
   captureCitationUrlSchema,
   captureErrors,
@@ -365,6 +366,30 @@ function CaptureSheetCard({
                           {attempt.locatorRef ? `${t("previewLocatorLabel")} ${attempt.locatorRef}` : ""}
                         </p>
                       ) : null}
+                      {attempt.consumerSearchEvidence ? (
+                        <div className="space-y-1 rounded-lg border bg-background/60 p-2.5 text-xs leading-5 [overflow-wrap:anywhere]">
+                          <p>
+                            <span className="font-medium text-muted-foreground">{t("consumerSearchPreviewLabel")}</span>{" "}
+                            {t(`consumerSearchState_${attempt.consumerSearchEvidence.state}`)}
+                          </p>
+                          {attempt.confirmed && attempt.requestedNetworkMode === "off"
+                            && attempt.consumerSearchEvidence.state === "visible_search_completed" && (
+                              <p className="text-destructive">{t("consumerSearchConflictPreview")}</p>
+                            )}
+                          {attempt.consumerSearchEvidence.visibleQueries?.length ? (
+                            <p>
+                              <span className="font-medium text-muted-foreground">{t("consumerSearchQueriesPreviewLabel")}</span>{" "}
+                              {attempt.consumerSearchEvidence.visibleQueries.join(" / ")}
+                            </p>
+                          ) : null}
+                          {attempt.consumerSearchEvidence.note ? (
+                            <p>
+                              <span className="font-medium text-muted-foreground">{t("consumerSearchNotePreviewLabel")}</span>{" "}
+                              {attempt.consumerSearchEvidence.note}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
                       {confirmedIds[attempt.id] ? (
                         <NoticeBanner notice={{ kind: "status", text: t("confirmedSaved") }} />
                       ) : null}
@@ -679,6 +704,8 @@ function RecordAttemptForm({
   const [blockedValue, setBlockedValue] = useState("");
   const [citationUrls, setCitationUrls] = useState("");
   const [citationCountText, setCitationCountText] = useState("0");
+  const [requestedNetworkMode, setRequestedNetworkMode] = useState<"on" | "off" | "unknown">("unknown");
+  const search = useConsumerSearchFields();
   const promptSelectId = `capture-prompt-${sheetId}`;
   const blockId = `capture-blocked-${sheetId}`;
   const citationId = `capture-citations-${sheetId}`;
@@ -713,14 +740,21 @@ function RecordAttemptForm({
     const rawCitationState = String(data.get("citationSetState") ?? "").trim();
     const rawTargetRegion = String(data.get("targetRegion") ?? "").trim();
     const rawObservedRegion = String(data.get("observedRegion") ?? "").trim();
-    const rawNetwork = String(data.get("requestedNetworkMode") ?? "").trim();
     const rawNewSession = String(data.get("newSession") ?? "").trim();
     const rawProductMode = String(data.get("productMode") ?? "").trim();
+    const parsedSearch = search.parse();
+    if (!parsedSearch.success) {
+      setNotice({ kind: "alert", text: t("consumerSearchInvalidQueries") });
+      return;
+    }
+    const { note, visibleQueries } = parsedSearch.data;
 
     if (
       credentialPattern.test(rawAnswer)
       || credentialPattern.test(rawLocator)
       || credentialPattern.test(rawCollector)
+      || credentialPattern.test(note ?? "")
+      || visibleQueries?.some((query) => credentialPattern.test(query))
     ) {
       setNotice({ kind: "alert", text: t("credentialRejected") });
       return;
@@ -745,11 +779,14 @@ function RecordAttemptForm({
     if (rawLocator) payload.locatorRef = rawLocator;
     if (rawCollector) payload.collectorId = rawCollector;
     if (rawAnswer.trim().length > 0) {
-      if (rawNetwork) payload.requestedNetworkMode = rawNetwork;
       if (rawTargetRegion) payload.targetRegion = rawTargetRegion;
       if (rawObservedRegion) payload.observedRegion = rawObservedRegion;
       if (rawNewSession) payload.newSession = rawNewSession;
       if (rawProductMode) payload.productMode = rawProductMode;
+    }
+    if (rawAnswer.trim() || search.state !== "unavailable" || visibleQueries?.length || note) {
+      payload.requestedNetworkMode = requestedNetworkMode;
+      payload.consumerSearchEvidence = parsedSearch.data;
     }
 
     const parsed = recordCaptureAttemptSchema.safeParse(payload);
@@ -777,6 +814,8 @@ function RecordAttemptForm({
       setBlockedValue("");
       setCitationUrls("");
       setCitationCountText("0");
+      setRequestedNetworkMode("unknown");
+      search.reset();
       form.reset();
       router.refresh();
     } catch {
@@ -939,7 +978,14 @@ function RecordAttemptForm({
         </div>
         <div className="min-w-0 space-y-1.5">
           <Label htmlFor={networkId}>{t("requestedNetworkMode")}</Label>
-          <select id={networkId} name="requestedNetworkMode" defaultValue="unknown" disabled={pending} className={selectClass}>
+          <select
+            id={networkId}
+            name="requestedNetworkMode"
+            value={requestedNetworkMode}
+            disabled={pending}
+            onChange={(event) => setRequestedNetworkMode(event.target.value as "on" | "off" | "unknown")}
+            className={selectClass}
+          >
             <option value="unknown">{t("networkUnknown")}</option>
             <option value="on">{t("networkOn")}</option>
             <option value="off">{t("networkOff")}</option>
@@ -962,6 +1008,13 @@ function RecordAttemptForm({
           </select>
         </div>
       </div>
+      <ConsumerSearchFields
+        prefix={`capture-search-${sheetId}`}
+        fields={search}
+        requestedNetworkMode={requestedNetworkMode}
+        pending={pending}
+        t={t}
+      />
       <div>
         <Button type="submit" aria-disabled={pending} className={actionClass}>
           {pending ? t("recording") : t("recordAttempt")}
@@ -986,7 +1039,12 @@ function ConfirmAttemptForm({
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [supplementUrls, setSupplementUrls] = useState("");
+  const [requestedNetworkMode, setRequestedNetworkMode] = useState<"on" | "off" | "unknown">(
+    attempt.requestedNetworkMode ?? "unknown",
+  );
+  const search = useConsumerSearchFields(attempt.consumerSearchEvidence);
   const supplementId = `capture-supplement-urls-${attempt.id}`;
+  const confirmNetworkId = `capture-confirm-network-${attempt.id}`;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -998,10 +1056,28 @@ function ConfirmAttemptForm({
       return;
     }
 
+    const parsedSearch = search.parse();
+    if (!parsedSearch.success) {
+      setNotice({ kind: "alert", text: t("consumerSearchInvalidQueries") });
+      return;
+    }
+    const { note, visibleQueries } = parsedSearch.data;
+    if (
+      credentialPattern.test(note ?? "")
+      || visibleQueries?.some((query) => credentialPattern.test(query))
+    ) {
+      setNotice({ kind: "alert", text: t("credentialRejected") });
+      return;
+    }
+
     const payload: Record<string, unknown> = { confirmed: true };
     if (parsedUrls.urls.length > 0) {
       payload.citations = parsedUrls.urls;
       payload.citationSetState = "complete";
+    }
+    if (attempt.answerText) {
+      payload.requestedNetworkMode = requestedNetworkMode;
+      payload.consumerSearchEvidence = parsedSearch.data;
     }
 
     const parsed = confirmCaptureAttemptSchema.safeParse(payload);
@@ -1051,6 +1127,31 @@ function ConfirmAttemptForm({
             className={textareaClass}
           />
           <p className="text-xs text-muted-foreground">{t("supplementCitationsHint")}</p>
+        </div>
+      ) : null}
+      {attempt.answerText ? (
+        <div className="grid min-w-0 gap-2.5 rounded-lg border bg-background/70 p-3">
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor={confirmNetworkId}>{t("requestedNetworkMode")}</Label>
+            <select
+              id={confirmNetworkId}
+              value={requestedNetworkMode}
+              disabled={pending}
+              onChange={(event) => setRequestedNetworkMode(event.target.value as "on" | "off" | "unknown")}
+              className={selectClass}
+            >
+              <option value="unknown">{t("networkUnknown")}</option>
+              <option value="on">{t("networkOn")}</option>
+              <option value="off">{t("networkOff")}</option>
+            </select>
+          </div>
+          <ConsumerSearchFields
+            prefix={`capture-confirm-search-${attempt.id}`}
+            fields={search}
+            requestedNetworkMode={requestedNetworkMode}
+            pending={pending}
+            t={t}
+          />
         </div>
       ) : null}
       <p className="text-xs text-muted-foreground">{t("confirmHint")}</p>

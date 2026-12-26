@@ -88,7 +88,7 @@ export async function evidenceWriteResponse(request: Request) {
   const gate = await requireTrustedOrigin(request);
   if ("error" in gate) return gate.error;
   try {
-    const body = await readBoundedJson(request, 32_768);
+    const body = await readBoundedJson(request, 49_152);
     if (new URL(request.url).searchParams.size) return failure("INVALID_INPUT");
     const parsed = evidenceWriteSchema.safeParse(body);
     if (!parsed.success) return failure("INVALID_INPUT");

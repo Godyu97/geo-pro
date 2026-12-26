@@ -445,6 +445,7 @@ export type CoverageAnswer = {
   searchRequired: boolean;
   newSessionRequired: boolean;
   frozenOfficial?: boolean;
+  consumerSearch?: boolean;
   searchPolicy?: SearchPolicy | null;
   protocolSearchPolicy?: SearchPolicy | null;
   hasProtocol?: boolean;
@@ -503,7 +504,7 @@ export function answerQuality(answer: CoverageAnswer) {
   if (protocol.valid && citationMissing) ineligibleReasons.push("incomplete_citations");
   return {
     qualified,
-    valid: protocol.valid && (answer.frozenOfficial || qualified),
+    valid: protocol.valid && (answer.frozenOfficial || answer.consumerSearch || qualified),
     networkUnknown: protocol.networkUnknown,
     effectiveTrigger: protocol.effectiveTrigger,
     ineligibleReasons,

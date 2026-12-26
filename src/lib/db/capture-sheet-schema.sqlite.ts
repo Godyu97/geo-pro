@@ -52,6 +52,7 @@ export const captureAttempt = sqliteTable("capture_attempt", {
   newSession: text("new_session"),
   productMode: text("product_mode"),
   observationId: text("observation_id"),
+  consumerSearchEvidence: text("consumer_search_evidence"),
 }, (table) => [
   foreignKey({
     name: "capture_attempt_sheet_fk",

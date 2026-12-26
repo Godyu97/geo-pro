@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { Messages } from "@/lib/i18n/server";
 import { createOperationId } from "@/lib/operation-id";
+import { ConsumerSearchFields, useConsumerSearchFields } from "./consumer-search-fields";
+import type { ConsumerSearchEvidenceInput } from "./contracts";
 
 type Tri = "true" | "false" | "unknown";
 type Network = "on" | "off" | "unknown";
@@ -39,6 +41,7 @@ export type ManualEvidenceInitial = {
   newSession: Tri;
   productMode: Tri;
   requestedNetworkMode: Network;
+  consumerSearchEvidence?: ConsumerSearchEvidenceInput | null;
   citationSetState: CitationState;
   citationUrls: string;
   collectorId: string;
@@ -92,6 +95,7 @@ export function ManualEvidenceForm({
   const [answerText, setAnswerText] = useState(initial?.answerText ?? "");
   const [productMode, setProductMode] = useState<Tri>(initial?.productMode ?? "unknown");
   const [requestedNetworkMode, setNetwork] = useState<Network>(initial?.requestedNetworkMode ?? "unknown");
+  const search = useConsumerSearchFields(initial?.consumerSearchEvidence);
   const [targetRegion, setTargetRegion] = useState(initial?.targetRegion ?? context.region);
   const [observedRegion, setObservedRegion] = useState(initial?.observedRegion ?? "unknown");
   const [newSession, setNewSession] = useState<Tri>(initial?.newSession ?? "unknown");
@@ -134,6 +138,11 @@ export function ManualEvidenceForm({
           setError(messages.manualInvalidUrl);
           return;
         }
+        const parsedSearch = search.parse();
+        if (!parsedSearch.success) {
+          setError(messages.consumerSearchInvalidQueries);
+          return;
+        }
         setPending(true);
         void (async () => {
           try {
@@ -150,6 +159,7 @@ export function ManualEvidenceForm({
                 region: targetRegion,
                 language: context.language,
                 requestedNetworkMode,
+                consumerSearchEvidence: parsedSearch.data,
                 targetRegion,
                 observedRegion,
                 newSession,
@@ -267,6 +277,13 @@ export function ManualEvidenceForm({
           </select>
         </div>
       </div>
+      <ConsumerSearchFields
+        prefix="manual-consumer-search"
+        fields={search}
+        requestedNetworkMode={requestedNetworkMode}
+        pending={pending}
+        t={(key) => messages[key]}
+      />
       <div className="min-w-0 space-y-1">
         <Label htmlFor="manual-answer">{messages.rawAnswer}</Label>
         <textarea
