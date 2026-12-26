@@ -126,6 +126,7 @@ openspec validate --specs
 | DAO、索引、Redis、S3 或隔离服务 | [数据平台参考](docs/references/data-platform.md) 的对应章节 |
 | Web 安全、多语言、模型接入或公开页抓取 | [Web 与服务参考](docs/references/web-and-service-boundaries.md) 的对应章节 |
 | 维护身份、服务端授权命令 | [维护身份与受控授权](docs/architecture/maintenance-access.md) |
+| 需求调研、产品取舍或界面设计图 | [产品调研与设计技能](.agents/skills/product-design/SKILL.md) |
 | 页面视觉改版 | [全站 UI 合同](docs/ui-design/README.md) 与目标域验收 |
 | GitHub Issue、队列或状态流转 | [Issue 交付技能](.agents/skills/issue-delivery/SKILL.md) |
 | Schema 生成、迁移与全量 DDL | [数据库变更技能](.agents/skills/database-change/SKILL.md) |
