@@ -77,6 +77,7 @@ export function ConnectionsPanel({ brands, connections, labels, brandFieldId, me
   const { locale } = useLocale();
   const t = createTranslator(locale, messages);
   const labelFor = (brandId: string) => labels.find((label) => label.brandId === brandId)?.name ?? brandId;
+  const manageable = new Set(brands.map((brand) => brand.id));
 
   return (
     <div className="min-w-0 space-y-6">
@@ -86,7 +87,13 @@ export function ConnectionsPanel({ brands, connections, labels, brandFieldId, me
       ) : (
         <div className="space-y-4">
           {connections.map((connection) => (
-            <ConnectionCard key={connection.id} connection={connection} label={labelFor(connection.brandId)} t={t} />
+            <ConnectionCard
+              key={connection.id}
+              connection={connection}
+              canManage={manageable.has(connection.brandId)}
+              label={labelFor(connection.brandId)}
+              t={t}
+            />
           ))}
         </div>
       )}
@@ -125,7 +132,7 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath("/dashboard/settings/connections", "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));
@@ -168,8 +175,9 @@ function RegisterForm({ brands, brandFieldId, labelFor, t }: {
   );
 }
 
-function ConnectionCard({ connection, label, t }: {
+function ConnectionCard({ connection, canManage, label, t }: {
   connection: ExternalConnectionView;
+  canManage: boolean;
   label: string;
   t: Translator;
 }) {
@@ -199,7 +207,7 @@ function ConnectionCard({ connection, label, t }: {
       });
       if (!response.ok) {
         if (response.status === 401) {
-          window.location.replace(loginPath("/dashboard/settings/connections", "session-required"));
+          window.location.replace(loginPath(window.location.pathname + window.location.search, "session-required"));
           return;
         }
         setNotice(errorFrom(await response.json()));
@@ -243,50 +251,52 @@ function ConnectionCard({ connection, label, t }: {
         <dt className="font-medium">{t("capabilities")}</dt>
         <dd>{enabled.length === 0 ? t("no") : enabled.join(" / ")}</dd>
       </dl>
-      {!confirming && <OperationNotice notice={notice} t={t} />}
-      <div className="flex flex-wrap gap-2">
-        {connection.status === "pending" && (
-          <Button type="button" variant="outline" aria-disabled={pending} className={actionClass}
-            onClick={() => void post("/api/settings/connections", { id: connection.id, status: "verified" }, () => heading.current?.focus())}>
-            {t("verify")}
-          </Button>
-        )}
-        {!revoked && (
-          <Dialog open={confirming} onOpenChange={(open) => {
-            if (pending) return;
-            setNotice(null);
-            setConfirming(open);
-          }}>
-            <DialogTrigger asChild>
-              <Button type="button" variant="outline" aria-disabled={pending} className={actionClass}>{t("revoke")}</Button>
-            </DialogTrigger>
-            <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
-              onCloseAutoFocus={(event) => {
-                if (!revokedOnClose.current) return;
-                event.preventDefault();
-                heading.current?.focus();
-              }}>
-              <DialogHeader>
-                <DialogTitle>{t("revoke")}</DialogTitle>
-                <DialogDescription>{t("revokeImpact")}</DialogDescription>
-              </DialogHeader>
-              <OperationNotice notice={notice} t={t} />
-              <DialogFooter className="flex-col">
-                <DialogClose asChild>
-                  <Button type="button" variant="outline" aria-disabled={pending} className={actionClass}>{t("cancel")}</Button>
-                </DialogClose>
-                <Button type="button" variant="destructive" aria-disabled={pending} className={actionClass}
-                  onClick={() => void post("/api/settings/connections", { id: connection.id, status: "revoked" }, () => {
-                    revokedOnClose.current = true;
-                    setConfirming(false);
-                  })}>
-                  {pending ? t("registering") : t("confirmRevoke")}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-        )}
-      </div>
+      {canManage && !confirming && <OperationNotice notice={notice} t={t} />}
+      {canManage && (
+        <div className="flex flex-wrap gap-2">
+          {connection.status === "pending" && (
+            <Button type="button" variant="outline" aria-disabled={pending} className={actionClass}
+              onClick={() => void post("/api/settings/connections", { id: connection.id, status: "verified" }, () => heading.current?.focus())}>
+              {t("verify")}
+            </Button>
+          )}
+          {!revoked && (
+            <Dialog open={confirming} onOpenChange={(open) => {
+              if (pending) return;
+              setNotice(null);
+              setConfirming(open);
+            }}>
+              <DialogTrigger asChild>
+                <Button type="button" variant="outline" aria-disabled={pending} className={actionClass}>{t("revoke")}</Button>
+              </DialogTrigger>
+              <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+                onCloseAutoFocus={(event) => {
+                  if (!revokedOnClose.current) return;
+                  event.preventDefault();
+                  heading.current?.focus();
+                }}>
+                <DialogHeader>
+                  <DialogTitle>{t("revoke")}</DialogTitle>
+                  <DialogDescription>{t("revokeImpact")}</DialogDescription>
+                </DialogHeader>
+                <OperationNotice notice={notice} t={t} />
+                <DialogFooter className="flex-col">
+                  <DialogClose asChild>
+                    <Button type="button" variant="outline" aria-disabled={pending} className={actionClass}>{t("cancel")}</Button>
+                  </DialogClose>
+                  <Button type="button" variant="destructive" aria-disabled={pending} className={actionClass}
+                    onClick={() => void post("/api/settings/connections", { id: connection.id, status: "revoked" }, () => {
+                      revokedOnClose.current = true;
+                      setConfirming(false);
+                    })}>
+                    {pending ? t("registering") : t("confirmRevoke")}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          )}
+        </div>
+      )}
       {revoked && <p className="text-sm leading-6 text-muted-foreground">{t("revokedNote")}</p>}
       <h3 className="text-sm font-medium">{t("actions")}</h3>
       {connection.actions.length === 0 ? <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">{t("emptyActions")}</p> : (
@@ -300,7 +310,7 @@ function ConnectionCard({ connection, label, t }: {
               <p>{t("effectiveAt")}: {action.effectiveAt ?? t("effectiveEmpty")}</p>
               <p>{t("countsAsPublic")}: {action.countsAsPublic ? t("yes") : t("notPublic")}</p>
               <p>{t("interventionEffective")}: {action.interventionEffective ? t("yes") : t("no")}</p>
-              {(action.status === "unknown" || action.status === "acknowledged") && (
+              {canManage && (action.status === "unknown" || action.status === "acknowledged") && (
                 <Button
                   type="button"
                   variant="outline"
@@ -319,7 +329,7 @@ function ConnectionCard({ connection, label, t }: {
           ))}
         </ul>
       )}
-      {!revoked && (
+      {canManage && !revoked && (
         <form onSubmit={submitAction} aria-label={t("submitAction")} className="min-w-0 space-y-3 border-t pt-4">
           <p className="text-sm leading-6 text-muted-foreground">{t("reconcileNote")}</p>
           <label className="block space-y-1 text-sm">

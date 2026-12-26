@@ -6,6 +6,7 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
   getExternalConnection,
   listBrandConnections,
+  listExternalConnectionsWorkspace,
   readExternalActionTargets,
   registerExternalConnection,
   retryExternalAction,
@@ -24,7 +25,8 @@ import {
   externalConnectionBrandQuery,
 } from "../../src/features/external-connections/dao.ts";
 import { receiptEffect, requestPublish, retryAction } from "../../src/features/external-connections/rules.ts";
-import { grantBrandMember } from "../../src/features/team-access/commands.ts";
+import { scopedWorkspaceBrandUnavailable } from "../../src/features/team-access/brand-scope.ts";
+import { grantBrandMember, promoteBrandMember, revokeBrandGrant } from "../../src/features/team-access/commands.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { structure, testDatabase } from "../maintenance/helpers.mjs";
 
@@ -207,6 +209,177 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.deepEqual(await readExternalActionTargets(db, member, brandId), {
         canManage: false,
         targets: [{ ...targets[0], status: "revoked" }],
+      });
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test(`${kind}: promoted owner manages under original owner_id, members/read_only/admin read only, and outsider is blocked`, async () => {
+    const fixture = await testDatabase(kind);
+    try {
+      const db = fixture.connection;
+      const [owner, promotedOwner, member, reader, admin, outsider] = await Promise.all(
+        Array.from({ length: 6 }, () => account(db)),
+      );
+      await queryWithParameters(
+        db,
+        `INSERT INTO platform_account_role (user_id, role, updated_at) VALUES (?, 'admin', ?)`,
+        [admin, time],
+      );
+      const brandId = randomUUID();
+      const otherBrandId = randomUUID();
+      const brands = new BrandDao(db);
+      await brands.insertBrand(owner, brandId, time);
+      await brands.insertBrand(outsider, otherBrandId, time);
+      assert.ok("grant" in await grantBrandMember(db, owner, { userId: member, brandId, role: "member", expiresAt: null }, time));
+      assert.ok("grant" in await grantBrandMember(db, owner, { userId: reader, brandId, role: "read_only", expiresAt: null }, time));
+      const granted = await grantBrandMember(db, owner, { userId: promotedOwner, brandId, role: "member", expiresAt: null }, time);
+      assert.ok("grant" in granted);
+      assert.ok("transfer" in await promoteBrandMember(db, owner, granted.grant.id, time));
+
+      const clock = clockFrom("2026-11-23T12:00:00.000Z");
+      const otherCreated = await registerExternalConnection(db, outsider, {
+        brandId: otherBrandId,
+        label: "Other desk",
+        canRead: true,
+        canDraft: true,
+        canPublish: false,
+      }, clock);
+      assert.ok("connection" in otherCreated);
+
+      // Promoted group owner can manage and preserves original owner_id.
+      const promotedTargets = await readExternalActionTargets(db, promotedOwner, brandId);
+      assert.equal(promotedTargets?.canManage, true);
+      const promotedWorkspace = await listExternalConnectionsWorkspace(db, promotedOwner, brandId);
+      assert.ok(!("error" in promotedWorkspace));
+      assert.deepEqual(promotedWorkspace.brands, [{ id: brandId }]);
+      assert.deepEqual(promotedWorkspace.readableBrandIds, [brandId]);
+
+      const created = await registerExternalConnection(db, promotedOwner, {
+        brandId,
+        label: "Promoted desk",
+        canRead: true,
+        canDraft: true,
+        canPublish: true,
+      }, clock);
+      assert.ok("connection" in created);
+      const verified = await updateExternalConnection(db, promotedOwner, { id: created.connection.id, status: "verified" }, clock);
+      assert.ok("connection" in verified && verified.connection.status === "verified");
+      const submitted = await submitExternalAction(db, promotedOwner, created.connection.id, publishInput("promoted-unknown-key", {
+        remoteState: "unknown",
+      }), clock);
+      assert.ok("connection" in submitted);
+      const unknownAction = findAction(submitted.connection, "promoted-unknown-key");
+      const retried = await retryExternalAction(db, promotedOwner, created.connection.id, unknownAction.id, {
+        remoteState: null,
+        receiptKind: null,
+        effectiveAt: null,
+      }, clock);
+      assert.ok("connection" in retried);
+      assert.equal(findAction(retried.connection, "promoted-unknown-key").status, "reconciled");
+
+      const [storedConnection] = await queryWithParameters(
+        db,
+        `SELECT owner_id AS "ownerId" FROM external_connection WHERE id = ?`,
+        [created.connection.id],
+      );
+      assert.equal(storedConnection.ownerId, owner);
+      const [storedAction] = await queryWithParameters(
+        db,
+        `SELECT owner_id AS "ownerId" FROM external_action WHERE id = ?`,
+        [unknownAction.id],
+      );
+      assert.equal(storedAction.ownerId, owner);
+
+      // The same actor can manage one brand but only view another under a different owner.
+      assert.ok("grant" in await grantBrandMember(db, outsider, {
+        userId: promotedOwner, brandId: otherBrandId, role: "read_only", expiresAt: null,
+      }, time));
+      const mixed = await listExternalConnectionsWorkspace(db, promotedOwner);
+      assert.deepEqual(mixed.brands, [{ id: brandId }]);
+      assert.deepEqual(mixed.readableBrandIds.sort(), [brandId, otherBrandId].sort());
+      assert.equal(mixed.connections.length, 2);
+      assert.deepEqual(mixed.connections.find((row) => row.brandId === brandId).actions.map((row) => row.id), [unknownAction.id]);
+      assert.deepEqual(mixed.connections.find((row) => row.brandId === otherBrandId).actions, []);
+      const selected = await listExternalConnectionsWorkspace(db, promotedOwner, otherBrandId);
+      assert.deepEqual(selected.brands, []);
+      assert.deepEqual(selected.connections.map((row) => row.id), [otherCreated.connection.id]);
+      assert.deepEqual(await updateExternalConnection(db, promotedOwner, {
+        id: otherCreated.connection.id, status: "verified",
+      }, clock), { error: "FORBIDDEN" });
+
+      // Group member and read_only can view scoped brand records, but cannot write (403 FORBIDDEN).
+      for (const viewer of [member, reader]) {
+        const scoped = await listExternalConnectionsWorkspace(db, viewer, brandId);
+        assert.ok(!("error" in scoped));
+        assert.deepEqual(scoped.brands, []);
+        assert.deepEqual(scoped.readableBrandIds, [brandId]);
+        assert.deepEqual(scoped.connections.map((item) => item.id), [created.connection.id]);
+        const brandList = await listBrandConnections(db, viewer, brandId);
+        assert.ok("connections" in brandList && brandList.connections.length === 1);
+        assert.deepEqual(await registerExternalConnection(db, viewer, {
+          brandId, label: "Blocked", canRead: true, canDraft: true, canPublish: false,
+        }, clock), { error: "FORBIDDEN" });
+        assert.deepEqual(await updateExternalConnection(db, viewer, { id: created.connection.id, status: "revoked" }, clock), { error: "FORBIDDEN" });
+        assert.deepEqual(await submitExternalAction(db, viewer, created.connection.id, publishInput("blocked-submit-key"), clock), { error: "FORBIDDEN" });
+        assert.deepEqual(await retryExternalAction(db, viewer, created.connection.id, unknownAction.id, {
+          remoteState: null, receiptKind: null, effectiveAt: null,
+        }, clock), { error: "FORBIDDEN" });
+      }
+
+      // Cross-group platform admin sees nothing unscoped, reads scoped brand read-only, and gets NOT_FOUND on writes.
+      const unscopedAdmin = await listExternalConnectionsWorkspace(db, admin);
+      assert.ok(!("error" in unscopedAdmin));
+      assert.deepEqual(unscopedAdmin, { brands: [], readableBrandIds: [], connections: [] });
+      const scopedAdmin = await listExternalConnectionsWorkspace(db, admin, brandId);
+      assert.ok(!("error" in scopedAdmin));
+      assert.deepEqual(scopedAdmin.brands, []);
+      assert.deepEqual(scopedAdmin.readableBrandIds, [brandId]);
+      assert.deepEqual(scopedAdmin.connections.map((item) => item.id), [created.connection.id]);
+      assert.deepEqual(await getExternalConnection(db, admin, created.connection.id), { error: "NOT_FOUND" });
+      const adminDetail = await getExternalConnection(db, admin, created.connection.id, brandId);
+      assert.ok("connection" in adminDetail && adminDetail.connection.id === created.connection.id);
+      assert.deepEqual(await registerExternalConnection(db, admin, {
+        brandId, label: "Admin blocked", canRead: true, canDraft: true, canPublish: false,
+      }, clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await updateExternalConnection(db, admin, { id: created.connection.id, status: "revoked" }, clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await submitExternalAction(db, admin, created.connection.id, publishInput("admin-blocked-key"), clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await retryExternalAction(db, admin, created.connection.id, unknownAction.id, {
+        remoteState: null, receiptKind: null, effectiveAt: null,
+      }, clock), { error: "NOT_FOUND" });
+
+      // Outsider is blocked on scoped workspace and all writes.
+      assert.deepEqual(await listExternalConnectionsWorkspace(db, outsider, brandId), { error: "NOT_FOUND" });
+      assert.deepEqual(await updateExternalConnection(db, outsider, { id: created.connection.id, status: "revoked" }, clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await submitExternalAction(db, outsider, created.connection.id, publishInput("outsider-blocked-key"), clock), { error: "NOT_FOUND" });
+      assert.deepEqual(await retryExternalAction(db, outsider, created.connection.id, unknownAction.id, {
+        remoteState: null, receiptKind: null, effectiveAt: null,
+      }, clock), { error: "NOT_FOUND" });
+
+      // Layout 404 guard checks.
+      const route = `/dashboard/settings/connections?brandId=${brandId}`;
+      for (const allowed of [owner, promotedOwner, member, reader, admin]) {
+        assert.equal(await scopedWorkspaceBrandUnavailable(db, allowed, route), false);
+      }
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, admin, "/dashboard/settings/connections"), false);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, outsider, route), true);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, admin, "/dashboard/settings/connections?brandId=invalid"), true);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, admin, "/dashboard/settings/connections?brandId="), true);
+      assert.equal(await scopedWorkspaceBrandUnavailable(db, admin, `${route}&brandId=${brandId}`), true);
+      assert.deepEqual(await getExternalConnection(db, admin, created.connection.id, otherBrandId), { error: "NOT_FOUND" });
+
+      assert.ok("grant" in await revokeBrandGrant(db, owner, granted.grant.id, time));
+      assert.deepEqual(await listExternalConnectionsWorkspace(db, promotedOwner, brandId), { error: "NOT_FOUND" });
+      assert.deepEqual(await updateExternalConnection(db, promotedOwner, {
+        id: created.connection.id, status: "revoked",
+      }, clock), { error: "NOT_FOUND" });
+      await queryWithParameters(db, "UPDATE brand SET status = 'archived' WHERE id = ?", [brandId]);
+      const archived = await listExternalConnectionsWorkspace(db, owner, brandId);
+      assert.deepEqual(archived.brands, []);
+      assert.equal(archived.connections[0].status, "verified");
+      assert.deepEqual(await submitExternalAction(db, owner, created.connection.id, publishInput("archived-submit"), clock), {
+        error: "NOT_FOUND",
       });
     } finally {
       await fixture.cleanup();

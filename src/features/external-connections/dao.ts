@@ -111,6 +111,17 @@ export function externalActionsQuery(ownerId: string, connectionIds: readonly st
   };
 }
 
+function ownerFilter(column: "brand_id" | "connection_id", pairs: [string, string][]) {
+  const grouped = Map.groupBy(pairs, ([ownerId]) => ownerId);
+  const values: QueryValue[] = [];
+  const clauses = [];
+  for (const [ownerId, rows] of grouped) {
+    values.push(ownerId, ...rows.map(([, id]) => id));
+    clauses.push(`(owner_id = ? AND ${column} IN (${rows.map(() => "?").join(", ")}))`);
+  }
+  return { sql: clauses.join(" OR "), values };
+}
+
 export class ExternalConnectionDao {
   private readonly db: QueryConnection;
 
@@ -161,6 +172,20 @@ export class ExternalConnectionDao {
     return row ? connectionRow.parse(row) : null;
   }
 
+  async connectionIdentity(connectionId: string) {
+    const [row] = await queryWithParameters(
+      this.db,
+      `SELECT brand_id AS "brandId", owner_id AS "ownerId"
+       FROM external_connection
+       WHERE id = ?
+       LIMIT 1`,
+      [connectionId],
+    );
+    return row
+      ? connectionRow.pick({ brandId: true, ownerId: true }).parse(row)
+      : null;
+  }
+
   async connectionsForOwner(ownerId: string) {
     const query = externalConnectionListQuery(ownerId);
     const rows = await queryWithParameters(this.db, query.sql, query.values);
@@ -170,6 +195,23 @@ export class ExternalConnectionDao {
   async connectionsForBrand(ownerId: string, brandId: string) {
     const query = externalConnectionBrandQuery(ownerId, brandId);
     const rows = await queryWithParameters(this.db, query.sql, query.values);
+    return z.array(connectionRow).parse(rows);
+  }
+
+  async connectionsForScopes(scopes: readonly { ownerId: string; brandId: string }[]) {
+    if (scopes.length === 0) return [];
+    if (scopes.length === 1) {
+      return this.connectionsForBrand(scopes[0].ownerId, scopes[0].brandId);
+    }
+    const filter = ownerFilter("brand_id", scopes.map(({ ownerId, brandId }) => [ownerId, brandId]));
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${connectionColumns} FROM external_connection
+       WHERE ${filter.sql}
+       ORDER BY brand_id ASC, created_at DESC, id ASC
+       LIMIT ?`,
+      [...filter.values, externalConnectionListLimit],
+    );
     return z.array(connectionRow).parse(rows);
   }
 
@@ -205,6 +247,24 @@ export class ExternalConnectionDao {
     const query = externalActionsQuery(ownerId, connectionIds);
     if (!query) return [];
     const rows = await queryWithParameters(this.db, query.sql, query.values);
+    return z.array(actionRow).parse(rows);
+  }
+
+  async actionsForScopedConnections(connections: readonly { id: string; ownerId: string }[]) {
+    if (connections.length === 0) return [];
+    const owner = connections[0].ownerId;
+    if (connections.every((row) => row.ownerId === owner)) {
+      return this.actionsForConnections(owner, connections.map((row) => row.id));
+    }
+    const filter = ownerFilter("connection_id", connections.map(({ ownerId, id }) => [ownerId, id]));
+    const rows = await queryWithParameters(
+      this.db,
+      `SELECT ${actionColumns} FROM external_action
+       WHERE ${filter.sql}
+       ORDER BY connection_id ASC, created_at ASC, id ASC
+       LIMIT ?`,
+      [...filter.values, externalActionListLimit],
+    );
     return z.array(actionRow).parse(rows);
   }
 

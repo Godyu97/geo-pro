@@ -73,9 +73,9 @@ export async function ExternalActionPreview({ db, actorId, version }: {
         )}
         <Button variant="outline" asChild><WorkspaceJump href="#export-preflight-mode">{t("previewManualExport")}</WorkspaceJump></Button>
         <Button variant="outline" asChild><WorkspaceJump href="#publication-backfill-url">{t("previewPublicBackfill")}</WorkspaceJump></Button>
-        {preview?.canManage && (
+        {preview && (
           <Button variant="outline" asChild>
-            <Link href="/dashboard/settings/connections" prefetch={false}>{t("previewConnectionSettings")}</Link>
+            <Link href={`/dashboard/settings/connections?brandId=${encodeURIComponent(version.brandId)}`} prefetch={false}>{t("previewConnectionSettings")}</Link>
           </Button>
         )}
       </div>

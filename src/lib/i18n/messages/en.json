@@ -4642,6 +4642,7 @@
     "confirmRevoke": "Confirm revocation",
     "backSettings": "Back to account settings",
     "fixtureNote": "Connection registrations are stored in this workspace. Enter the remote status from the actual receipt.",
+    "readOnlyNote": "You can view connections and action history. Only owners of active brands can register, verify or revoke connections and record actions.",
     "noBrands": "There is no brand available for a connection.",
     "emptyConnections": "No local connections yet.",
     "brand": "Brand",

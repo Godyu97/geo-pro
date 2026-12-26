@@ -1003,6 +1003,96 @@ test("persistent development workspace", async (t) => {
     check.diagnostic(`Verified cross-group capture helper read-only view with ${ownerSetIds.length} frozen prompt sets.`);
   });
 
+  await t.test("settings external connections preserve brandId context with role isolation", async (check) => {
+    const memberCookie = await signIn(check, base, accounts?.member, "member");
+    const settingsPath = "/dashboard/settings";
+    const connectionsPath = "/dashboard/settings/connections";
+    const copy = JSON.parse(await readFile(new URL("../../src/lib/i18n/messages/zh-CN.json", import.meta.url), "utf8")).externalConnections;
+    const expectedHref = `${connectionsPath}?brandId=${brand.id}`;
+    const expectedBackHref = `${settingsPath}?brandId=${brand.id}`;
+
+    for (const [label, cookie, canManage] of [
+      ["owner", ownerCookie, true],
+      ["member", memberCookie, false],
+      ["read-only", readOnlyCookie, false],
+      ["admin", adminCookie, false],
+    ]) {
+      const settingsRes = await request(base, settingsPath, { cookie, query });
+      assert.equal(settingsRes.status, 200, `${label} settings page`);
+      assert.ok((await settingsRes.text()).includes(`href="${expectedHref}"`),
+        `${label} settings must link to external connections with brandId=${brand.id}.`);
+
+      for (const phase of ["initial", "refresh"]) {
+        const page = await request(base, connectionsPath, { cookie, query });
+        assert.equal(page.status, 200, `${label} external connections (${phase})`);
+        const html = await page.text();
+        assert.ok(html.includes(brand.name), `${label} external connections must display the selected brand name.`);
+        assert.ok(html.includes(copy.manualMode), `${label} must see manual CMS handoff instructions.`);
+        assert.ok(html.includes(`href="${expectedBackHref}"`),
+          `${label} external connections must retain brandId on the back-to-settings link.`);
+        if (canManage) {
+          assert.ok(html.includes("<form") && html.includes('id="external-connection-brand"'),
+            "Owner must see the external connection registration form.");
+        } else {
+          assert.ok(html.includes(copy.readOnlyNote));
+          assert.ok(!html.includes("<form") && !html.includes('id="external-connection-brand"'),
+            `${label} must not render external connection write forms.`);
+        }
+      }
+    }
+
+    const unscopedAdmin = await request(base, connectionsPath, { cookie: adminCookie });
+    assert.equal(unscopedAdmin.status, 200, "unscoped administrator external connections");
+    const unscopedHtml = await unscopedAdmin.text();
+    assert.ok(!unscopedHtml.includes(brand.name) && !unscopedHtml.includes(brand.id),
+      "Unscoped administrator must not expose cross-group brand connections.");
+
+    const registerPayload = {
+      brandId: brand.id,
+      label: "Unauthorized probe",
+      canRead: true,
+      canDraft: true,
+      canPublish: false,
+    };
+    for (const [label, cookie, expectedStatus, expectedCode] of [
+      ["read-only", readOnlyCookie, 403, "FORBIDDEN"],
+      ["member", memberCookie, 403, "FORBIDDEN"],
+      ["admin", adminCookie, 404, "NOT_FOUND"],
+      ["outsider", outsiderCookie, 404, "NOT_FOUND"],
+    ]) {
+      const denied = await readJson(await request(base, "/api/settings/connections", {
+        cookie, method: "POST", body: registerPayload,
+      }), expectedStatus, `${label} external connection register`);
+      assert.equal(denied.error?.code, expectedCode);
+    }
+
+    for (const badPath of [
+      `${connectionsPath}?brandId=not-a-uuid`,
+      `${connectionsPath}?brandId=`,
+      `${connectionsPath}?brandId=${brand.id}&brandId=${brand.id}`,
+    ]) {
+      assert.equal((await request(base, badPath, { cookie: adminCookie })).status, 404, `invalid path ${badPath}`);
+    }
+    assert.equal((await request(base, connectionsPath, { cookie: outsiderCookie, query })).status, 404,
+      "outsider external connections page");
+
+    const contentList = await readJson(await request(base, "/api/content", { cookie: ownerCookie, query }), 200, "owner content list");
+    const approved = contentList.versions?.find((item) => item.status === "approved");
+    if (approved) {
+      for (const [role, cookie] of [["owner", ownerCookie], ["member", memberCookie]]) {
+        const preview = await request(base, `/dashboard/content/versions/${approved.id}?preview=external`, { cookie });
+        assert.equal(preview.status, 200, `${role} external action preview`);
+        const previewHtml = await preview.text();
+        assert.ok(previewHtml.includes('id="external-action-preview"'), `${role} must see the approved version preview.`);
+        assert.ok(previewHtml.includes(`href="${expectedHref}"`),
+          `${role} external action preview must preserve brandId on the connection settings link.`);
+      }
+      check.diagnostic("Verified brandId round-trip on settings, external connections and approved version previews for owner and member.");
+    } else {
+      check.diagnostic("Verified brandId round-trip on settings and external connections (no approved version available for preview link check).");
+    }
+  });
+
   await t.test("persisted outsider cannot read the selected brand", async () => {
     const cookie = outsiderCookie;
     const result = await readJson(await request(base, "/api/content", { cookie, query }), 404, "outsider content request");

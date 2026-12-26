@@ -4642,6 +4642,7 @@
     "confirmRevoke": "确认撤销",
     "backSettings": "返回账户设置",
     "fixtureNote": "连接登记仅保存在工作台。远端状态由你按实际回执填写。",
+    "readOnlyNote": "当前仅可查看外部连接与动作记录。只有使用中品牌的负责人可以登记、核验、撤销连接和提交动作。",
     "noBrands": "当前没有可登记连接的品牌。",
     "emptyConnections": "还没有本地连接。",
     "brand": "品牌",

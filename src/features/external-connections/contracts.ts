@@ -96,3 +96,7 @@ export type ExternalConnectionList = {
   brands: { id: string }[];
   connections: ExternalConnectionView[];
 };
+
+export type ExternalConnectionWorkspace = ExternalConnectionList & {
+  readableBrandIds: string[];
+};

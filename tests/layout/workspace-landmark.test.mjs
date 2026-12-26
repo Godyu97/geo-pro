@@ -715,6 +715,9 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   const approvalPolicy = read("../../src/features/approval-policy/approval-policy-page.tsx");
   const dataConnections = read("../../src/features/data-connections/preview-page.tsx");
   const syncAuthorizations = read("../../src/features/data-connections/revocation-page.tsx");
+  const externalConnections = read("../../src/features/external-connections/connections-page.tsx");
+  const externalActionPreview = read("../../src/features/content/external-action-preview.tsx");
+  const brandScope = read("../../src/features/team-access/brand-scope.ts");
   const shares = read("../../src/features/commercial/shares-page.tsx");
   const delegations = read("../../src/features/commercial/delegations-page.tsx");
 
@@ -726,6 +729,7 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(settings, /authorizeBrandViewer\(getConnection\(\), user\.id, parsedBrandId\.data\)/);
   assert.match(settings, /if \(scope && !scope\.isPlatformAdmin\) scopedBrandId = scope\.brandId/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/approval-policy", viewerBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/connections", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/data-connections", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/sync-authorizations", viewerBrandId\)/);
   assert.match(settings, /notificationSettingsHref\(viewerBrandId\)/);
@@ -733,11 +737,12 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/deliveries", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/entitlements", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/reports\/shares", viewerBrandId\)/);
-  assert.match(settings, /href="\/dashboard\/settings\/connections"/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/delegations", viewerBrandId\)/);
+  assert.match(externalActionPreview, /brandId=\$\{encodeURIComponent\(version\.brandId\)\}/);
+  assert.match(brandScope, /"\/dashboard\/settings\/connections"/);
   assert.match(capabilitiesPanel, /brandId \? `\/dashboard\/monitoring\/new\?brandId=\$\{encodeURIComponent\(brandId\)\}` : "\/dashboard\/monitoring\/new"/);
 
-  for (const page of [deliveries, orders, entitlements, dataConnections, syncAuthorizations, shares, delegations]) {
+  for (const page of [deliveries, orders, entitlements, externalConnections, dataConnections, syncAuthorizations, shares, delegations]) {
     assert.match(page, /const settingsHref = `\/dashboard\/settings\$\{brandQuery\}`/);
     assert.match(page, /href=\{settingsHref\}/);
   }

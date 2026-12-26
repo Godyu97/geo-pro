@@ -2,12 +2,15 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseConnection, QueryConnection } from "../../lib/db/connection.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { BrandDao } from "../brands/dao.ts";
-import { authorizeBrandActor } from "../team-access/brand-scope.ts";
+import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
+import { TeamAccessDao } from "../team-access/dao.ts";
 import type {
   ExternalActionView,
   ExternalConnectionList,
   ExternalConnectionView,
+  ExternalConnectionWorkspace,
   RegisterConnectionInput,
   RetryActionInput,
   SubmitActionInput,
@@ -22,8 +25,8 @@ import {
 import { receiptEffect, requestPublish, retryAction, type ConnectionScope } from "./rules.ts";
 
 type Clock = () => string;
-type ActionResult = { connection: ExternalConnectionView } | { error: "NOT_FOUND" | "INVALID_INPUT" | "REVOKED" | "CONFLICT" };
-type RegisterResult = { connection: ExternalConnectionView } | { error: "NOT_FOUND" };
+type ActionResult = { connection: ExternalConnectionView } | { error: "NOT_FOUND" | "FORBIDDEN" | "INVALID_INPUT" | "REVOKED" | "CONFLICT" };
+type RegisterResult = { connection: ExternalConnectionView } | { error: "NOT_FOUND" | "FORBIDDEN" };
 type BrandListResult = { connections: ExternalConnectionView[] } | { error: "NOT_FOUND" };
 type StoredOutcome = Pick<ExternalActionInsert, "status" | "receiptKind" | "effectiveAt">;
 
@@ -91,32 +94,77 @@ function acceptedOutcome(input: Pick<SubmitActionInput, "remoteState" | "receipt
   return { error: "INVALID_INPUT" };
 }
 
-async function ownedConnection(dao: ExternalConnectionDao, brands: BrandDao, ownerId: string, connectionId: string, lock: boolean) {
-  const connection = await dao.connectionForOwner(ownerId, connectionId, lock);
-  if (!connection) return null;
-  const owned = await brands.owned(ownerId, connection.brandId);
-  return owned ? connection : null;
+async function authorizeBrandManage(tx: QueryConnection, actorId: string, brandId: string) {
+  const viewer = await authorizeBrandActor(tx, actorId, brandId, "read");
+  if (!viewer) return { error: "NOT_FOUND" } as const;
+  if (viewer.role !== "owner" || viewer.delegated) return { error: "FORBIDDEN" } as const;
+
+  // Recheck the active brand and grant after locking, before any connection or action write.
+  await new TeamAccessDao(tx).lockBrandGrant(actorId, brandId);
+  const scope = await authorizeBrandActor(tx, actorId, brandId, "write");
+  if (!scope || scope.ownerId !== viewer.ownerId) return { error: "NOT_FOUND" } as const;
+  if (scope.role !== "owner" || scope.delegated) return { error: "FORBIDDEN" } as const;
+  return scope;
 }
 
-export async function listExternalConnections(db: DatabaseConnection, ownerId: string): Promise<ExternalConnectionList> {
+async function connectionForManagement(
+  tx: QueryConnection,
+  dao: ExternalConnectionDao,
+  actorId: string,
+  connectionId: string,
+) {
+  const identity = await dao.connectionIdentity(connectionId);
+  if (!identity) return { error: "NOT_FOUND" } as const;
+  const scope = await authorizeBrandManage(tx, actorId, identity.brandId);
+  if ("error" in scope) return scope;
+  if (scope.ownerId !== identity.ownerId) return { error: "NOT_FOUND" } as const;
+  const connection = await dao.connectionForOwner(scope.ownerId, connectionId, true);
+  if (!connection || connection.brandId !== scope.brandId) return { error: "NOT_FOUND" } as const;
+  return { connection, ownerId: scope.ownerId };
+}
+
+export async function listExternalConnectionsWorkspace(
+  db: DatabaseConnection,
+  actorId: string,
+  requestedBrandId?: string,
+  now = systemClock(),
+): Promise<ExternalConnectionWorkspace | { error: "NOT_FOUND" }> {
   return db.transaction(async (tx) => {
     const dao = new ExternalConnectionDao(tx);
-    const brands = await dao.activeBrandIds(ownerId);
-    const connections = await dao.connectionsForOwner(ownerId);
-    const actions = await dao.actionsForConnections(ownerId, connections.map((row) => row.id));
-    return { brands, connections: connections.map((row) => toConnection(row, actions)) };
+    let scopes: { ownerId: string; brandId: string; canManage: boolean }[];
+    if (requestedBrandId === undefined) {
+      // A platform role alone must never enumerate other groups' connections.
+      const accessible = await new TeamAccessDao(tx).accessibleBrands(actorId, now);
+      scopes = accessible.map((row) => ({ ...row, canManage: row.role === "owner" && !row.delegated }));
+    } else {
+      if (!brandIdSchema.safeParse(requestedBrandId).success) return { error: "NOT_FOUND" as const };
+      const scope = await authorizeBrandViewer(tx, actorId, requestedBrandId, now);
+      if (!scope) return { error: "NOT_FOUND" as const };
+      const brand = await new BrandDao(tx).owned(scope.ownerId, scope.brandId);
+      if (!brand) return { error: "NOT_FOUND" as const };
+      const canManage = brand.status === "active" && scope.role === "owner" && !scope.isPlatformAdmin && !scope.delegated;
+      scopes = [{ ...scope, canManage }];
+    }
+
+    const connections = await dao.connectionsForScopes(scopes);
+    const actions = await dao.actionsForScopedConnections(connections);
+    return {
+      brands: scopes.filter((row) => row.canManage).map(({ brandId }) => ({ id: brandId })),
+      readableBrandIds: scopes.map(({ brandId }) => brandId),
+      connections: connections.map((row) => toConnection(row, actions)),
+    };
   });
 }
 
-export async function listBrandConnections(db: DatabaseConnection, ownerId: string, brandId: string): Promise<BrandListResult> {
-  return db.transaction(async (tx) => {
-    const owned = await new BrandDao(tx).owned(ownerId, brandId);
-    if (!owned) return { error: "NOT_FOUND" as const };
-    const dao = new ExternalConnectionDao(tx);
-    const connections = await dao.connectionsForBrand(ownerId, brandId);
-    const actions = await dao.actionsForConnections(ownerId, connections.map((row) => row.id));
-    return { connections: connections.map((row) => toConnection(row, actions)) };
-  });
+export async function listExternalConnections(db: DatabaseConnection, actorId: string): Promise<ExternalConnectionList> {
+  const result = await listExternalConnectionsWorkspace(db, actorId);
+  if ("error" in result) return { brands: [], connections: [] };
+  return { brands: result.brands, connections: result.connections };
+}
+
+export async function listBrandConnections(db: DatabaseConnection, actorId: string, brandId: string): Promise<BrandListResult> {
+  const result = await listExternalConnectionsWorkspace(db, actorId, brandId);
+  return "error" in result ? result : { connections: result.connections };
 }
 
 export async function readExternalActionTargets(db: QueryConnection, actorId: string, brandId: string) {
@@ -124,37 +172,50 @@ export async function readExternalActionTargets(db: QueryConnection, actorId: st
   if (!scope) return null;
   const rows = await new ExternalConnectionDao(db).connectionsForBrand(scope.ownerId, brandId);
   return {
-    canManage: scope.role === "owner" && scope.ownerId === actorId,
+    canManage: scope.role === "owner",
     targets: rows.map(({ id, label, status, canDraft, canPublish }) => ({
       id, label, status, canDraft: canDraft === 1, canPublish: canPublish === 1,
     })),
   };
 }
 
-export async function getExternalConnection(db: DatabaseConnection, ownerId: string, connectionId: string): Promise<ActionResult> {
+export async function getExternalConnection(
+  db: DatabaseConnection,
+  actorId: string,
+  connectionId: string,
+  requestedBrandId?: string,
+): Promise<ActionResult> {
   return db.transaction(async (tx) => {
     const dao = new ExternalConnectionDao(tx);
-    const connection = await ownedConnection(dao, new BrandDao(tx), ownerId, connectionId, false);
-    if (!connection) return { error: "NOT_FOUND" as const };
-    const actions = await dao.actionsForConnection(ownerId, connection.id);
+    const identity = await dao.connectionIdentity(connectionId);
+    if (!identity || (requestedBrandId !== undefined && identity.brandId !== requestedBrandId)) {
+      return { error: "NOT_FOUND" as const };
+    }
+    const scope = requestedBrandId !== undefined
+      ? await authorizeBrandViewer(tx, actorId, identity.brandId)
+      : await authorizeBrandActor(tx, actorId, identity.brandId, "read");
+    if (!scope || scope.ownerId !== identity.ownerId) return { error: "NOT_FOUND" as const };
+    const connection = await dao.connectionForOwner(scope.ownerId, connectionId, false);
+    if (!connection || connection.brandId !== scope.brandId) return { error: "NOT_FOUND" as const };
+    const actions = await dao.actionsForConnection(scope.ownerId, connection.id);
     return { connection: toConnection(connection, actions) };
   });
 }
 
 export async function registerExternalConnection(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: RegisterConnectionInput,
   clock: Clock = systemClock,
 ): Promise<RegisterResult> {
   return db.transaction(async (tx) => {
-    const owned = await new BrandDao(tx).owned(ownerId, input.brandId);
-    if (!owned || owned.status !== "active") return { error: "NOT_FOUND" as const };
+    const scope = await authorizeBrandManage(tx, actorId, input.brandId);
+    if ("error" in scope) return scope;
     const now = clock();
     const row: ExternalConnectionRecord = {
       id: randomUUID(),
       brandId: input.brandId,
-      ownerId,
+      ownerId: scope.ownerId,
       label: input.label,
       canRead: bit(input.canRead),
       canDraft: bit(input.canDraft),
@@ -170,14 +231,15 @@ export async function registerExternalConnection(
 
 export async function updateExternalConnection(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   input: UpdateConnectionInput,
   clock: Clock = systemClock,
 ): Promise<ActionResult> {
   return db.transaction(async (tx) => {
     const dao = new ExternalConnectionDao(tx);
-    const current = await ownedConnection(dao, new BrandDao(tx), ownerId, input.id, true);
-    if (!current) return { error: "NOT_FOUND" as const };
+    const access = await connectionForManagement(tx, dao, actorId, input.id);
+    if ("error" in access) return access;
+    const { connection: current, ownerId } = access;
     if (current.status === input.status) {
       const actions = await dao.actionsForConnection(ownerId, current.id);
       return { connection: toConnection(current, actions) };
@@ -195,15 +257,16 @@ export async function updateExternalConnection(
 
 export async function submitExternalAction(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   connectionId: string,
   input: SubmitActionInput,
   clock: Clock = systemClock,
 ): Promise<ActionResult> {
   return db.transaction(async (tx) => {
     const dao = new ExternalConnectionDao(tx);
-    const connection = await ownedConnection(dao, new BrandDao(tx), ownerId, connectionId, true);
-    if (!connection) return { error: "NOT_FOUND" as const };
+    const access = await connectionForManagement(tx, dao, actorId, connectionId);
+    if ("error" in access) return access;
+    const { connection, ownerId } = access;
     const existing = await dao.actionByKey(ownerId, connection.id, input.idempotencyKey, true);
     if (existing && (existing.status === "acknowledged" || existing.status === "unknown")) {
       const decision = retryAction({ state: existing.status, sameKey: true });
@@ -271,7 +334,7 @@ export async function submitExternalAction(
 
 export async function retryExternalAction(
   db: DatabaseConnection,
-  ownerId: string,
+  actorId: string,
   connectionId: string,
   actionId: string,
   input: RetryActionInput,
@@ -279,8 +342,9 @@ export async function retryExternalAction(
 ): Promise<ActionResult> {
   return db.transaction(async (tx) => {
     const dao = new ExternalConnectionDao(tx);
-    const connection = await ownedConnection(dao, new BrandDao(tx), ownerId, connectionId, true);
-    if (!connection) return { error: "NOT_FOUND" as const };
+    const access = await connectionForManagement(tx, dao, actorId, connectionId);
+    if ("error" in access) return access;
+    const { connection, ownerId } = access;
     const action = await dao.actionForOwner(ownerId, actionId, true);
     if (!action || action.connectionId !== connection.id) return { error: "NOT_FOUND" as const };
     if (action.status === "acknowledged" || action.status === "unknown") {
