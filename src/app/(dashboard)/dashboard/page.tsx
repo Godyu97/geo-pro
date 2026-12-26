@@ -17,7 +17,7 @@ import { MonitoringCapabilityPanel } from "@/features/capabilities/settings-pane
 import { brandIdSchema } from "@/features/brands/contracts";
 import { brandIntakeOrigin } from "@/features/brands/intake";
 import { WorkspaceHomePanel } from "@/features/evidence/workspace-home-panel.tsx";
-import { authorizeBrandActor } from "@/features/team-access/brand-scope";
+import { authorizeBrandViewer } from "@/features/team-access/brand-scope";
 
 export default async function DashboardPage({
   searchParams,
@@ -33,7 +33,7 @@ export default async function DashboardPage({
     : undefined;
   if (requestedBrandId !== undefined) {
     if (!brandIdSchema.safeParse(requestedBrandId).success) notFound();
-    const scope = await authorizeBrandActor(getConnection(), user.id, requestedBrandId, "read");
+    const scope = await authorizeBrandViewer(getConnection(), user.id, requestedBrandId);
     if (!scope) notFound();
   }
   const locale = await getLocale();

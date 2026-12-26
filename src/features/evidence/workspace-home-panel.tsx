@@ -8,6 +8,7 @@ import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { TaskSummaryList } from "../optimization/task-summary.tsx";
 import { CollectionLine, CoverageCard, MetricCard } from "./metric-card.tsx";
 import type { RateBreakdown } from "./metrics.ts";
+import { OperatingLoopCard } from "./operating-loop-card.tsx";
 import { overviewScopePath } from "./overview-contracts.ts";
 import { readWorkspaceHome } from "./workspace-home.ts";
 
@@ -89,6 +90,15 @@ export async function WorkspaceHomePanel({
           openLabel={(title) => dashboard("openEntry", { title })}
         />
       </div>
+
+      {home.operatingLoop ? (
+        <OperatingLoopCard progress={home.operatingLoop} locale={locale} messages={messages.operatingLoop} />
+      ) : (
+        <section aria-labelledby="operating-loop-title" className="rounded-2xl border bg-card p-5">
+          <h2 id="operating-loop-title" className="text-lg font-semibold">{messages.operatingLoop.title}</h2>
+          <p role="alert" className="mt-2 text-sm leading-6 text-muted-foreground">{messages.operatingLoop.unavailable}</p>
+        </section>
+      )}
 
       {view.channelSelectionRequired ? (
         <p className="rounded-xl border px-4 py-3 text-sm" role="status">
@@ -189,11 +199,13 @@ export async function WorkspaceHomePanel({
       <div className="space-y-3">
         <h3 className="text-base font-semibold">{dashboard("nextTitle")}</h3>
         <div className="flex flex-wrap gap-2">
-          {view.nextActions.map((action) => (
-            <Button key={action.id} asChild variant={action.kind === "start_monitoring" ? "default" : "outline"}>
-              <Link href={action.href} prefetch={false}>{nextLabel(overview, action.kind)}</Link>
-            </Button>
-          ))}
+          {view.nextActions
+            .filter((action) => !(home.readOnly && action.kind === "start_monitoring"))
+            .map((action) => (
+              <Button key={action.id} asChild variant={action.kind === "start_monitoring" ? "default" : "outline"}>
+                <Link href={action.href} prefetch={false}>{nextLabel(overview, action.kind)}</Link>
+              </Button>
+            ))}
         </div>
       </div>
     </section>

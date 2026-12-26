@@ -757,6 +757,34 @@ test("persistent development workspace", async (t) => {
     assert.ok(exported.allowed === false && exported.rows?.length === 0, "Export refusal must contain no data rows.");
   });
 
+  await t.test("dashboard and brand detail show operating loop progress with role isolation", async (check) => {
+    const paths = [
+      `/dashboard?brandId=${brand.id}`,
+      `/dashboard/brands/${brand.id}`,
+    ];
+    for (const path of paths) {
+      const ownerHtml = await (await request(base, path, { cookie: ownerCookie })).text();
+      assert.ok(ownerHtml.includes('id="operating-loop-title"'), `owner must see operating loop card on ${path}`);
+      assert.ok(ownerHtml.includes('data-testid="operating-loop-card"'), `owner card marker on ${path}`);
+
+      for (const [label, cookie] of [["read-only", readOnlyCookie], ["admin", adminCookie]]) {
+        const res = await request(base, path, { cookie });
+        assert.equal(res.status, 200, `${label} must read ${path}`);
+        const html = await res.text();
+        assert.ok(html.includes('id="operating-loop-title"'), `${label} must see operating loop card on ${path}`);
+        const loopSection = /<section[^>]*data-testid="operating-loop-card"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+        assert.ok(loopSection.length > 0, `${label} loop section missing on ${path}`);
+        assert.ok(!loopSection.includes("/dashboard/monitoring/evidence/"), `${label} loop card must not expose raw evidence links`);
+        assert.ok(!loopSection.includes("/dashboard/monitoring/new"), `${label} loop card must not expose write sampling links`);
+        assert.ok(!loopSection.includes("/api/reports/snapshots/"), `${label} loop card must not expose private download links`);
+      }
+
+      const outsiderRes = await request(base, path, { cookie: outsiderCookie });
+      assert.equal(outsiderRes.status, 404, `outsider must get 404 on ${path}`);
+    }
+    check.diagnostic("Verified operating loop card and role isolation on /dashboard and /dashboard/brands/[id].");
+  });
+
   await t.test("persisted outsider cannot read the selected brand", async () => {
     const cookie = outsiderCookie;
     const result = await readJson(await request(base, "/api/content", { cookie, query }), 404, "outsider content request");

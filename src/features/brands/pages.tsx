@@ -32,6 +32,8 @@ import {
 } from "@/features/monitoring/brand-readiness";
 import { readBrandMonitoringReadiness } from "@/features/monitoring/service";
 import { runLedgerHref } from "@/features/monitoring/run-ledger";
+import { OperatingLoopCard } from "@/features/evidence/operating-loop-card";
+import { readBrandOperatingLoop } from "@/features/evidence/operating-loop-service";
 import { brandUnavailable, readBrandData, readDeletionPreview, readDeletionRecovery, readNewBrandWorkspace } from "./service";
 import type { RetentionView } from "./dao";
 
@@ -493,9 +495,12 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
     { title: t("fieldCompetitors"), values: competitors },
     { title: t("stepQuestions"), values: questions },
   ];
-  const readiness = await readBrandMonitoringReadiness(scope.ownerId, {
-    id, status: brand.status, website,
-  }, snapshot);
+  const [readiness, operatingLoop] = await Promise.all([
+    readBrandMonitoringReadiness(scope.ownerId, {
+      id, status: brand.status, website,
+    }, snapshot),
+    snapshot ? Promise.resolve(null) : readBrandOperatingLoop(getConnection(), user.id, id),
+  ]);
   const action = readinessAction(snapshot, readiness);
   const canPreviewScope = canPreviewMonitoringScope(snapshot, readiness);
   const monitoring = await getTranslator("monitoring");
@@ -562,6 +567,15 @@ export async function BrandDetailsPage({ params, searchParams }: { params: Promi
       related={related}
     >
       <IntakeNotice t={t} mode={intake.mode} />
+      {operatingLoop?.status === "ok" && (
+        <OperatingLoopCard progress={operatingLoop.progress} locale={locale} messages={allMessages.operatingLoop} />
+      )}
+      {operatingLoop?.status === "unavailable" && (
+        <section aria-labelledby="operating-loop-title" className="rounded-2xl border bg-card p-5">
+          <h2 id="operating-loop-title" className="text-lg font-semibold">{allMessages.operatingLoop.title}</h2>
+          <p role="alert" className="mt-2 text-sm leading-6 text-muted-foreground">{allMessages.operatingLoop.unavailable}</p>
+        </section>
+      )}
       <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <BrandMonitoringReadiness brand={{ id, version: brand.version }} historical={snapshot} result={readiness} promoted />
         <Card className="min-w-0 py-0 shadow-none">

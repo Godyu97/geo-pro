@@ -204,6 +204,7 @@ export async function workspaceBrandViewer(
 }
 
 const brandViewerWorkspacePaths = new Set([
+  "/dashboard",
   "/dashboard/commercial/deliveries",
   "/dashboard/commercial/entitlements",
   "/dashboard/commercial/orders",
@@ -217,6 +218,8 @@ const brandViewerWorkspacePaths = new Set([
   "/dashboard/settings/usage",
 ]);
 
+const brandDetailPathPattern = /^\/dashboard\/brands\/([^/]+)$/;
+
 export async function scopedWorkspaceBrandUnavailable(
   db: QueryConnection,
   actorId: string,
@@ -225,6 +228,15 @@ export async function scopedWorkspaceBrandUnavailable(
 ) {
   if (!requestPath) return false;
   const url = new URL(requestPath, "http://localhost");
+  const detailMatch = brandDetailPathPattern.exec(url.pathname);
+  if (detailMatch && brandIdSchema.safeParse(detailMatch[1]).success) {
+    try {
+      const scope = await authorizeBrandViewer(db, actorId, detailMatch[1], now);
+      return !scope;
+    } catch {
+      return false;
+    }
+  }
   const requiresExplicitBrand = url.pathname === "/dashboard/monitoring/runs";
   if (!requiresExplicitBrand && !brandViewerWorkspacePaths.has(url.pathname)) return false;
   const brandIds = url.searchParams.getAll("brandId");
