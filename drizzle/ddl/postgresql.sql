@@ -1199,6 +1199,7 @@ CREATE TABLE "content_publication" (
 	"created_at" text NOT NULL,
 	"updated_at" text NOT NULL,
 	"predecessor_id" text,
+	"channel_variant_id" text,
 	CONSTRAINT "content_publication_state_check" CHECK ("content_publication"."status" in (
       'prepared', 'submitted', 'draft_only', 'pending_check', 'verified_public',
       'verified_manual', 'mismatch', 'access_limited', 'removed')
@@ -3088,6 +3089,7 @@ ALTER TABLE "content_plan" ADD CONSTRAINT "content_plan_brand_id_brand_id_fk" FO
 ALTER TABLE "content_publication" ADD CONSTRAINT "content_publication_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "content_publication" ADD CONSTRAINT "content_publication_version_fk" FOREIGN KEY ("content_version_id") REFERENCES "public"."content_version"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "content_publication" ADD CONSTRAINT "content_publication_approval_fk" FOREIGN KEY ("approval_id") REFERENCES "public"."content_approval"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "content_publication" ADD CONSTRAINT "content_publication_variant_fk" FOREIGN KEY ("channel_variant_id") REFERENCES "public"."content_channel_variant"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "content_publication_action" ADD CONSTRAINT "content_publication_action_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "content_publication_action" ADD CONSTRAINT "content_publication_action_publication_fk" FOREIGN KEY ("publication_id") REFERENCES "public"."content_publication"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "content_publication_check" ADD CONSTRAINT "content_publication_check_brand_id_brand_id_fk" FOREIGN KEY ("brand_id") REFERENCES "public"."brand"("id") ON DELETE cascade ON UPDATE no action;
@@ -3353,6 +3355,7 @@ CREATE INDEX "content_plan_owner_idx" ON "content_plan" USING btree ("owner_id",
 CREATE UNIQUE INDEX "content_plan_cluster_uidx" ON "content_plan" USING btree ("brand_id","question_cluster");
 CREATE UNIQUE INDEX "content_publication_operation_uidx" ON "content_publication" USING btree ("brand_id","operation_id");
 CREATE INDEX "content_publication_version_idx" ON "content_publication" USING btree ("content_version_id","created_at","id");
+CREATE INDEX "content_publication_variant_idx" ON "content_publication" USING btree ("channel_variant_id","created_at","id");
 CREATE INDEX "content_publication_brand_idx" ON "content_publication" USING btree ("brand_id","updated_at","id");
 CREATE INDEX "content_publication_owner_idx" ON "content_publication" USING btree ("owner_id","updated_at","id");
 CREATE INDEX "content_publication_action_publication_idx" ON "content_publication_action" USING btree ("publication_id","created_at","id");

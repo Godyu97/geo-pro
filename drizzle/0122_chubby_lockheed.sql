@@ -1,0 +1,3 @@
+ALTER TABLE "content_publication" ADD COLUMN "channel_variant_id" text;--> statement-breakpoint
+ALTER TABLE "content_publication" ADD CONSTRAINT "content_publication_variant_fk" FOREIGN KEY ("channel_variant_id") REFERENCES "public"."content_channel_variant"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "content_publication_variant_idx" ON "content_publication" USING btree ("channel_variant_id","created_at","id");

@@ -677,13 +677,18 @@ export default async function ContentVersionPage({
           <ul className="space-y-2 text-sm">
             {publications.map((item) => (
               <li key={item.id} className="min-w-0 rounded-md border px-3 py-2">
-                <Link
-                  href={`/dashboard/content/publications/${item.id}`}
-                  prefetch={false}
-                  className="[overflow-wrap:anywhere] underline-offset-4 hover:underline"
-                >
-                  {item.status} · {item.pageUrl}
-                </Link>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <Link
+                    href={`/dashboard/content/publications/${item.id}`}
+                    prefetch={false}
+                    className="[overflow-wrap:anywhere] underline-offset-4 hover:underline"
+                  >
+                    {item.status} · {item.pageUrl}
+                  </Link>
+                  {item.channelVariantId ? (
+                    <Badge variant="outline">{t("publicationVariantBadge", { channel: item.channelDeclaration })}</Badge>
+                  ) : null}
+                </div>
                 <p className="text-xs text-muted-foreground">
                   {t("claimedPublishedAt")}: <time dateTime={item.claimedPublishedAt}>{formatPublicationDateTime(locale, item.claimedPublishedAt, brandTimeZone)}</time>
                 </p>

@@ -318,3 +318,194 @@ test("channel variants keep the next approval action readable and recoverable", 
     }
   }
 });
+
+test("channel variants show expandable master diff and support gated channel publication backfill and verification", async ({ page, context, browser }) => {
+  test.setTimeout(240_000);
+  const ownerEmail = `content-variant-pub-${randomUUID()}@example.invalid`;
+  const readonlyEmail = `content-variant-pub-ro-${randomUUID()}@example.invalid`;
+  const outsiderEmail = `content-variant-pub-out-${randomUUID()}@example.invalid`;
+  const roContext = await browser.newContext({ baseURL: origin, viewport: { width: 1440, height: 900 } });
+  const outsider = await browser.newContext({ baseURL: origin, viewport: { width: 375, height: 800 } });
+  const accounts: Array<{ userId: string; email: string }> = [];
+  try {
+    const ownerId = await register(context, ownerEmail);
+    const readonlyId = await register(roContext, readonlyEmail);
+    const outsiderId = await register(outsider, outsiderEmail);
+    accounts.push(
+      { userId: ownerId, email: ownerEmail },
+      { userId: readonlyId, email: readonlyEmail },
+      { userId: outsiderId, email: outsiderEmail },
+    );
+    await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    const savedBrand = await post(context, "/api/brands", {
+      action: "submit", actorId: ownerId, operationId: randomUUID(), target: null, expectedDraft: null,
+      acceptedPolicyVersion: publishedRetentionVersion(),
+      fields: {
+        name: "变体发布验收品牌", description: "仅用于渠道变体差异与发布回填验收。",
+        website: "https://variant-pub-e2e.example.com", aliases: [],
+        region: "CN", language: "zh-CN", competitors: [], questions: [],
+      },
+    });
+    const brandId = savedBrand.id as string;
+    await post(context, "/api/settings/team/grants", {
+      userId: readonlyId,
+      brandId,
+      role: "read_only",
+    });
+
+    const factId = randomUUID();
+    const factFields = {
+      category: "price", title: "渠道价格事实", claim: "标准版售价 100 CNY",
+      sourceType: "internal", sourceReference: "合成说明", sourceLocator: "第 1 节",
+      sourceExcerpt: "标准版售价 100 CNY", sourceDate: "2026-11-20",
+      permission: "public", validity: "dated", validThrough: "2027-06-30",
+      pasteId: null, pasteSpan: null,
+    };
+    for (const command of [
+      { action: "create", id: factId, previousId: null, fields: factFields },
+      { action: "submit", id: factId, revision: 1 },
+      { action: "approve", id: factId, revision: 2, confirmed: true, conflictId: null, revokeConflict: false },
+    ]) {
+      await post(context, `/api/brands/${brandId}/facts`, command);
+    }
+    const brief = await post(context, "/api/content", {
+      action: "save-brief-draft", brandId, operationId: randomUUID(), questionCluster: "变体差异与发布",
+      fields: {
+        audience: "多渠道运营负责人", targetGap: "知乎文章需要差异对照与独立发布回填",
+        applicableBoundary: "仅隔离验收", primaryPage: "https://variant-pub-e2e.example.com/faq",
+        conversionAction: "了解方案", templateKind: "fact_faq",
+        titleCandidates: ["变体差异与发布回填主稿"], factVersionIds: [factId], competitorSource: null,
+      },
+    });
+    await post(context, "/api/content", {
+      action: "confirm-brief", brandId, briefId: brief.briefId, operationId: randomUUID(),
+    });
+    const generated = await post(context, "/api/content", {
+      action: "generate-batch", brandId, operationId: randomUUID(), briefIds: [brief.briefId],
+    });
+    const versionId = (generated.units as Array<{ contentVersionId: string | null }>)
+      .find((unit) => unit.contentVersionId)?.contentVersionId ?? "";
+    expect(versionId).toMatch(/^[0-9a-f-]{36}$/);
+    await post(context, "/api/content", {
+      action: "submit-review", brandId, versionId, operationId: randomUUID(),
+    });
+    await post(context, "/api/content", {
+      action: "approve-content", brandId, versionId, operationId: randomUUID(),
+    });
+    const masterRes = await context.request.get(`/api/content/versions/${versionId}`);
+    expect(masterRes.ok()).toBeTruthy();
+    const masterBody = (await masterRes.json()).version.bodyMarkdown as string;
+    const divergedBody = masterBody.replace("100", "199");
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/dashboard/content/channel-profiles?brandId=${brandId}`);
+    const profileForm = page.getByRole("main").locator("form").first();
+    await profileForm.locator('input[name="channelKey"]').fill("zhihu");
+    await profileForm.locator('textarea[name="note"]').fill("知乎变体发布验收");
+    await profileForm.getByRole("button", { name: copy["zh-CN"].publish, exact: true }).click();
+    await expect(page.getByRole("main").getByText(copy["zh-CN"].published, { exact: true })).toBeVisible();
+
+    const href = `/dashboard/content/versions/${versionId}/variants`;
+    await page.goto(href);
+    const editor = page.locator("form#channel-variant-form:visible");
+    await editor.locator('input[name="channel"]').fill("zhihu");
+    const profileOption = editor.locator('select[name="profileVersionId"] option').nth(1);
+    await expect(profileOption).toHaveAttribute("value", /^[0-9a-f-]{36}$/);
+    const profileVersionId = await profileOption.getAttribute("value");
+
+    const saved = await post(context, "/api/content", {
+      action: "save-channel-variant", brandId, operationId: randomUUID(), versionId,
+      channel: "zhihu", bodyMarkdown: divergedBody, profileVersionId,
+    });
+    const variantId = saved.variant.id as string;
+
+    // Unapproved diverged variant API backfill must be rejected (422).
+    const unapprovedPub = await context.request.post("/api/content", {
+      headers: { Origin: origin },
+      data: {
+        action: "submit-publication",
+        brandId,
+        versionId,
+        channelVariantId: variantId,
+        channel: "zhihu",
+        operationId: randomUUID(),
+        targetAccount: "zhihu-official",
+        pageUrl: "https://zhuanlan.zhihu.com/p/99001",
+        publisherId: ownerId,
+        claimedPublishedAt: "2026-11-26T10:00",
+        channelDeclaration: "zhihu",
+      },
+    });
+    expect(unapprovedPub.status()).toBe(422);
+
+    // Check expandable diff in both zh-CN and en at 375/768/1440px, and backfill form is hidden before approval.
+    for (const locale of ["zh-CN", "en"] as const) {
+      await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
+      const diffSummaryLabel = locale === "zh-CN" ? /对照已批准主稿差异/ : /Diff against approved master/;
+      const backfillToggleLabel = locale === "zh-CN" ? "回填本渠道发布记录" : "Record channel publication";
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(href);
+        const main = page.getByRole("main");
+        const diffSummary = main.locator("summary").filter({ hasText: diffSummaryLabel }).first();
+        await expect(diffSummary).toBeVisible();
+        await expect(main.locator("summary").filter({ hasText: backfillToggleLabel })).toHaveCount(0);
+        await activateFromKeyboard(page, diffSummary);
+        await expect(main.getByText("199").first()).toBeVisible();
+        await expect(main.getByText("100").first()).toBeVisible();
+        await expectNoOverflow(page);
+      }
+    }
+
+    // Approve independently via keyboard.
+    await context.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(href);
+    await activateFromKeyboard(page, page.getByRole("main").getByRole("button", { name: copy["zh-CN"].approve, exact: true }));
+    await expect(page.getByText(copy["zh-CN"].approved, { exact: true }).first()).toBeVisible();
+
+    // Expand and submit channel publication backfill.
+    const backfillSummary = page.getByRole("main").locator("summary").filter({ hasText: "回填本渠道发布记录" }).first();
+    await expect(backfillSummary).toBeVisible();
+    await activateFromKeyboard(page, backfillSummary);
+    const backfillForm = page.locator(`#variant-publication-backfill-${variantId} form`);
+    await backfillForm.locator('input[name="pageUrl"]').fill("https://zhuanlan.zhihu.com/p/99001");
+    await backfillForm.locator('input[name="targetAccount"]').fill("zhihu-official");
+    await backfillForm.locator('input[name="claimedPublishedAt"]').fill("2026-11-26T10:00");
+    await expect(backfillForm.locator('input[name="channelDeclaration"]')).toHaveValue("zhihu");
+    await backfillForm.getByRole("button", { name: "回填本渠道发布记录", exact: true }).click();
+
+    await page.waitForURL(/\/dashboard\/content\/publications\/[0-9a-f-]{36}$/);
+    const pubUrl = page.url();
+    await expect(page.getByRole("main").getByText(`zhihu (${variantId})`)).toBeVisible();
+    await expect(page.getByRole("main").getByText("https://zhuanlan.zhihu.com/p/99001")).toBeVisible();
+    await expect(page.getByRole("main").getByRole("link", { name: "渠道变体", exact: true })).toBeVisible();
+
+    // read_only viewer sees diff and publication link but no backfill form or save button.
+    const roPage = await roContext.newPage();
+    await roContext.addCookies([{ name: "geo-locale", value: "zh-CN", url: origin }]);
+    await roPage.goto(href);
+    const roMain = roPage.getByRole("main");
+    await expect(roMain.locator("summary").filter({ hasText: /对照已批准主稿差异/ }).first()).toBeVisible();
+    await expect(roMain.getByRole("link", { name: /https:\/\/zhuanlan\.zhihu\.com\/p\/99001/ })).toBeVisible();
+    await expect(roMain.locator("summary").filter({ hasText: "回填本渠道发布记录" })).toHaveCount(0);
+    await expect(roMain.getByRole("button", { name: copy["zh-CN"].save, exact: true })).toHaveCount(0);
+    await roPage.goto(pubUrl);
+    await expect(roPage.getByRole("main").getByText(`zhihu (${variantId})`)).toBeVisible();
+
+    // outsider gets 404.
+    const outPage = await outsider.newPage();
+    await outsider.addCookies([{ name: "geo-locale", value: "en", url: origin }]);
+    await outPage.goto(href);
+    await expect(outPage.getByRole("heading", { name: copy.en.missing, exact: true })).toBeVisible();
+  } finally {
+    await roContext.close();
+    await outsider.close();
+    for (const { userId, email } of accounts) {
+      execFileSync(process.execPath, [
+        "--conditions=react-server", "scripts/e2e-m0-fixture.mjs", "cleanup",
+        JSON.stringify({ userId, email }),
+      ], { stdio: "inherit" });
+    }
+  }
+});

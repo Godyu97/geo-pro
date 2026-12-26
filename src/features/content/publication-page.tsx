@@ -246,7 +246,7 @@ export default async function ContentPublicationPage({
     );
   }
 
-  const { publication, brandTimeZone, approvedClaims, checks, actions, actors, version, readOnly, readOnlyReason } = detail;
+  const { publication, brandTimeZone, approvedClaims, checks, actions, actors, version, channelVariant, readOnly, readOnlyReason } = detail;
   const canEdit = !readOnly;
   const status = publication.status;
   const action = headerAction(status, readOnly);
@@ -302,6 +302,10 @@ export default async function ContentPublicationPage({
       href: `/dashboard/content/publications/${publication.supersededBy}`,
       label: t("publicationSuccessor"),
     }] : []),
+    ...(channelVariant ? [{
+      href: `/dashboard/content/versions/${version.id}/variants`,
+      label: t("openChannelVariants"),
+    }] : []),
     { href: `/dashboard/content/versions/${version.id}`, label: t("backToVersion") },
     { href: backHref, label: t("backToList") },
     { href: `/dashboard/brands/${publication.brandId}/facts`, label: t("brandFactsLink") },
@@ -343,6 +347,9 @@ export default async function ContentPublicationPage({
         <p>{t("channelDeclaration")}: <span className="[overflow-wrap:anywhere]">{publication.channelDeclaration}</span></p>
         <p>{t("publisher")}: <span className="[overflow-wrap:anywhere]">{formatContentActor(actors, publication.publisherId)}</span></p>
         <p>{t("contentVersion")}: <span className="[overflow-wrap:anywhere]">{version.title}</span></p>
+        {channelVariant ? (
+          <p>{t("publicationChannelVariant")}: <span className="[overflow-wrap:anywhere]">{channelVariant.channel} ({channelVariant.id})</span></p>
+        ) : null}
         <p>{t("publicationApproval")}: <span className="[overflow-wrap:anywhere]">{publication.approvalId}</span></p>
       </section>
 

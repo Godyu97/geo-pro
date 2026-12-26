@@ -1400,9 +1400,11 @@ CREATE TABLE `content_publication` (
 	`created_at` text NOT NULL,
 	`updated_at` text NOT NULL,
 	`predecessor_id` text,
+	`channel_variant_id` text,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`content_version_id`) REFERENCES `content_version`(`id`) ON UPDATE no action ON DELETE restrict,
 	FOREIGN KEY (`approval_id`) REFERENCES `content_approval`(`id`) ON UPDATE no action ON DELETE restrict,
+	FOREIGN KEY (`channel_variant_id`) REFERENCES `content_channel_variant`(`id`) ON UPDATE no action ON DELETE restrict,
 	CONSTRAINT "content_publication_state_check" CHECK("content_publication"."status" in (
       'prepared', 'submitted', 'draft_only', 'pending_check', 'verified_public',
       'verified_manual', 'mismatch', 'access_limited', 'removed')
@@ -1415,6 +1417,7 @@ CREATE TABLE `content_publication` (
 
 CREATE UNIQUE INDEX `content_publication_operation_uidx` ON `content_publication` (`brand_id`,`operation_id`);
 CREATE INDEX `content_publication_version_idx` ON `content_publication` (`content_version_id`,`created_at`,`id`);
+CREATE INDEX `content_publication_variant_idx` ON `content_publication` (`channel_variant_id`,`created_at`,`id`);
 CREATE INDEX `content_publication_brand_idx` ON `content_publication` (`brand_id`,`updated_at`,`id`);
 CREATE INDEX `content_publication_owner_idx` ON `content_publication` (`owner_id`,`updated_at`,`id`);
 CREATE TABLE `content_publication_action` (

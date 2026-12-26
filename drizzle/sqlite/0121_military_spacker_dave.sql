@@ -1,0 +1,2 @@
+ALTER TABLE `content_publication` ADD `channel_variant_id` text REFERENCES content_channel_variant(id);--> statement-breakpoint
+CREATE INDEX `content_publication_variant_idx` ON `content_publication` (`channel_variant_id`,`created_at`,`id`);

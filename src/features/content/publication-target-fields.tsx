@@ -14,11 +14,13 @@ export function PublicationTargetFields({
   candidates,
   children,
   inputClass,
+  idPrefix = "publication",
   labels,
 }: {
   candidates: Candidate[];
   children: ReactNode;
   inputClass: string;
+  idPrefix?: string;
   labels: {
     pageUrl: string;
     targetAccount: string;
@@ -35,13 +37,18 @@ export function PublicationTargetFields({
     (!account || item.targetAccount === account)
     && (!normalizedUrl || normalizeUrl(item.pageUrl) === normalizedUrl)
   ));
+  const urlId = `${idPrefix}-backfill-url`;
+  const predecessorId = `${idPrefix}-predecessor`;
+  const predecessorsListId = `${idPrefix}-predecessors`;
+  const hintId = `${idPrefix}-predecessor-hint`;
+  const emptyId = `${idPrefix}-predecessor-empty`;
 
   return (
     <>
       <label className="block min-w-0 text-sm sm:col-span-2">
         <span className="mb-1 block text-muted-foreground">{labels.pageUrl}</span>
         <input
-          id="publication-backfill-url"
+          id={urlId}
           name="pageUrl"
           required
           placeholder="https://example.com/published"
@@ -62,23 +69,23 @@ export function PublicationTargetFields({
       </label>
       {children}
       <div className="min-w-0 space-y-1 text-sm sm:col-span-2">
-        <label htmlFor="publication-predecessor" className="block text-muted-foreground">{labels.predecessor}</label>
+        <label htmlFor={predecessorId} className="block text-muted-foreground">{labels.predecessor}</label>
         <input
-          id="publication-predecessor"
+          id={predecessorId}
           name="predecessorId"
-          list="publication-predecessors"
+          list={predecessorsListId}
           maxLength={36}
-          aria-describedby={matches.length ? "publication-predecessor-hint" : "publication-predecessor-hint publication-predecessor-empty"}
+          aria-describedby={matches.length ? hintId : `${hintId} ${emptyId}`}
           className={inputClass}
         />
-        <datalist id="publication-predecessors">
+        <datalist id={predecessorsListId}>
           {matches.map((item) => (
             <option key={item.id} value={item.id} label={`${item.targetAccount} · ${item.pageUrl} · ${item.effectiveAt}`} />
           ))}
         </datalist>
-        <p id="publication-predecessor-hint" className="break-words text-muted-foreground">{labels.hint}</p>
+        <p id={hintId} className="break-words text-muted-foreground">{labels.hint}</p>
         <div role="status" className="break-words text-muted-foreground">
-          {matches.length === 0 ? <p id="publication-predecessor-empty">{labels.empty}</p> : null}
+          {matches.length === 0 ? <p id={emptyId}>{labels.empty}</p> : null}
         </div>
       </div>
     </>

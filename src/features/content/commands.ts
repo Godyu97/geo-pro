@@ -52,6 +52,7 @@ import { QuotaDao } from "../quotas/dao.ts";
 import {
   defaultLabelingProfileVersion,
   defaultTargetChannel,
+  targetChannelSchema,
   type ApproveContentInput,
   type BatchControlInput,
   type BriefDraftFields,
@@ -145,6 +146,7 @@ import {
   buildBoundFactDetails,
   buildVersionDiffComparisons,
   buildVersionSnapshot,
+  computeLineDiff,
   detectUnboundNumericClaims,
   type UnboundClaimFinding,
 } from "./version-review.ts";
@@ -2985,6 +2987,20 @@ async function eligiblePublicationPredecessor(
 }
 
 async function publicationApprovalCurrent(dao: ContentDao, publication: PublicationRow, version: ContentVersionRow) {
+  if (publication.channelVariantId) {
+    const variant = await dao.getChannelVariant(publication.ownerId, publication.channelVariantId);
+    if (!variant
+      || variant.brandId !== publication.brandId
+      || variant.contentVersionId !== version.id
+      || variant.blocked === 1
+      || variant.approvalStatus !== "approved"
+      || variant.approvalId !== publication.approvalId) {
+      return false;
+    }
+    const reviewFingerprint = channelVariantReviewFingerprint(variant, version);
+    return matchesChannelVariantApproval(publication.contentFingerprint, variant.id, reviewFingerprint)
+      && Boolean(await dao.getPinnedPublicationApproval(publication));
+  }
   return versionFingerprint(version) === publication.contentFingerprint
     && Boolean(await dao.getPinnedPublicationApproval(publication));
 }
@@ -3131,10 +3147,15 @@ export async function submitPublication(
     const dao = new ContentDao(transaction);
     const existing = await dao.getPublicationByOperation(ownerId, input.brandId, input.operationId);
     const predecessorId = input.predecessorId ?? null;
+    const channelVariantId = input.channelVariantId ?? null;
     if (existing) {
-      if (existing.predecessorId !== predecessorId) return denied("OPERATION_CONFLICT");
+      if (existing.predecessorId !== predecessorId || existing.channelVariantId !== channelVariantId) {
+        return denied("OPERATION_CONFLICT");
+      }
       return {
         publicationId: existing.id,
+        channelVariantId: existing.channelVariantId,
+        approvalId: existing.approvalId,
         status: existing.status,
         effectiveAt: existing.effectiveAt,
         evidenceGrade: existing.evidenceGrade,
@@ -3145,12 +3166,41 @@ export async function submitPublication(
 
     const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
     if (!version) return denied("NOT_FOUND");
-    if (version.status !== "approved") return denied("APPROVAL_REQUIRED");
 
-    const fingerprint = versionFingerprint(version);
-    const approval = (await dao.listApprovals(ownerId, version.id))
-      .find((item) => item.decision === "approved" && item.contentFingerprint === fingerprint);
-    if (!approval) return denied("APPROVAL_INVALID");
+    let approvalId: string;
+    let fingerprint: string;
+    if (channelVariantId) {
+      const variant = await dao.getChannelVariant(ownerId, channelVariantId);
+      if (!variant || variant.brandId !== input.brandId || variant.contentVersionId !== version.id) {
+        return denied("NOT_FOUND");
+      }
+      if (input.channel && input.channel !== variant.channel) return denied("INVALID_INPUT");
+      if (targetChannelSchema.safeParse(input.channelDeclaration).success && input.channelDeclaration !== variant.channel) {
+        return denied("INVALID_INPUT");
+      }
+      if (variant.blocked === 1) return denied("VARIANT_CHANNEL_BLOCKED");
+      if (version.status !== "approved") return denied("APPROVAL_REQUIRED");
+      const limited = profileLimitExceeded(variant);
+      if (limited) return limited;
+      if (variant.approvalStatus !== "approved" || !variant.approvalId) {
+        return denied("VARIANT_REAPPROVAL_REQUIRED");
+      }
+      const reviewFingerprint = channelVariantReviewFingerprint(variant, version);
+      const variantApproval = (await dao.listApprovals(ownerId, version.id)).find((item) =>
+        item.id === variant.approvalId
+        && item.decision === "approved"
+        && matchesChannelVariantApproval(item.contentFingerprint, variant.id, reviewFingerprint));
+      if (!variantApproval) return denied("VARIANT_REAPPROVAL_REQUIRED");
+      approvalId = variantApproval.id;
+      fingerprint = variantApproval.contentFingerprint;
+    } else {
+      if (version.status !== "approved") return denied("APPROVAL_REQUIRED");
+      fingerprint = versionFingerprint(version);
+      const approval = (await dao.listApprovals(ownerId, version.id))
+        .find((item) => item.decision === "approved" && item.contentFingerprint === fingerprint);
+      if (!approval) return denied("APPROVAL_INVALID");
+      approvalId = approval.id;
+    }
     const predecessor = await eligiblePublicationPredecessor(dao, ownerId, predecessorId, input);
     if (predecessorId && !predecessor) {
       return denied("PUBLICATION_PREDECESSOR_CONFLICT");
@@ -3167,7 +3217,7 @@ export async function submitPublication(
       brandId: input.brandId,
       ownerId,
       contentVersionId: version.id,
-      approvalId: approval.id,
+      approvalId,
       contentFingerprint: fingerprint,
       targetAccount: input.targetAccount,
       pageUrl: input.pageUrl,
@@ -3179,6 +3229,7 @@ export async function submitPublication(
       evidenceGrade: null,
       supersededBy: null,
       predecessorId,
+      channelVariantId,
       operationId: input.operationId,
       createdAt: recordedAt,
       updatedAt: recordedAt,
@@ -3188,6 +3239,8 @@ export async function submitPublication(
     if (!input.fixturePage) {
       return {
         publicationId,
+        channelVariantId,
+        approvalId,
         status: "submitted" as const,
         effectiveAt: null,
         evidenceGrade: null,
@@ -3199,7 +3252,7 @@ export async function submitPublication(
     const checked = await applyPublicCheck(
       dao, transaction, publication, version, input.fixturePage, recordedAt, fetchPublicPage, actorId, predecessor,
     );
-    return { ...checked, replayed: false };
+    return { ...checked, channelVariantId, approvalId, replayed: false };
   }));
 }
 
@@ -3584,12 +3637,13 @@ export async function readPublication(
   const ownerId = publication.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, publication.brandId);
   if (!brand) return denied("NOT_FOUND");
-  const [checks, actions, version, approval, brandTimeZone] = await Promise.all([
+  const [checks, actions, version, approval, brandTimeZone, channelVariant] = await Promise.all([
     dao.listPublicationChecks(ownerId, publication.id),
     dao.listPublicationActions(ownerId, publication.id),
     dao.getContentVersion(ownerId, publication.contentVersionId),
     dao.getPinnedPublicationApproval(publication),
     resolveBrandTimeZone(db, ownerId, publication.brandId),
+    publication.channelVariantId ? dao.getChannelVariant(ownerId, publication.channelVariantId) : null,
   ]);
   if (!version || version.brandId !== publication.brandId) return denied("NOT_FOUND");
   const readOnly = brand.status !== "active"
@@ -3643,6 +3697,15 @@ export async function readPublication(
     actions: actions.map((item) => readOnly && item.kind === "confirm_removal" ? { ...item, reason: null } : item),
     actors,
     version: { id: version.id, title: version.title, status: version.status },
+    channelVariant: channelVariant && channelVariant.brandId === publication.brandId
+      ? {
+        id: channelVariant.id,
+        channel: channelVariant.channel,
+        approvalStatus: channelVariant.approvalStatus,
+        approvalId: channelVariant.approvalId,
+        blocked: channelVariant.blocked === 1,
+      }
+      : null,
     canViewCitationSummary: Boolean(viewerScope),
     readOnly,
     readOnlyReason: viewerScope?.role === "read_only" || viewerScope?.isPlatformAdmin
@@ -3659,6 +3722,19 @@ function asChannelVariant(row: ChannelVariantRow) {
     channel: row.channel,
     approved: row.approvalStatus === "approved",
     body: row.bodyMarkdown,
+  };
+}
+
+function buildChannelVariantMasterDiff(masterBody: string, variantBody: string) {
+  const diff = computeLineDiff(
+    normalizeChannelVariantMarkdown(masterBody),
+    normalizeChannelVariantMarkdown(variantBody),
+  );
+  return {
+    changed: diff.addedCount > 0 || diff.removedCount > 0,
+    addedCount: diff.addedCount,
+    removedCount: diff.removedCount,
+    lines: diff.lines,
   };
 }
 
@@ -3684,6 +3760,7 @@ function presentChannelVariant(row: ChannelVariantRow, version: ContentVersionRo
     rejection,
     fingerprint: row.fingerprint,
     reviewFingerprint: channelVariantReviewFingerprint(row, version),
+    masterDiff: buildChannelVariantMasterDiff(version.bodyMarkdown, row.bodyMarkdown),
     channelProfileVersionId: row.channelProfileVersionId,
     profileVersionNumber: row.profileVersionNumber,
     profileMaxCharacters: row.profileMaxCharacters,
@@ -3728,6 +3805,20 @@ function profileLimitExceeded(row: ChannelVariantRow) {
   return null;
 }
 
+function summarizeVariantPublication(item: PublicationRow) {
+  return {
+    id: item.id,
+    pageUrl: item.pageUrl,
+    targetAccount: item.targetAccount,
+    status: item.status,
+    claimedPublishedAt: item.claimedPublishedAt,
+    effectiveAt: item.effectiveAt,
+    evidenceGrade: item.evidenceGrade,
+    approvalId: item.approvalId,
+    channelDeclaration: item.channelDeclaration,
+  };
+}
+
 export async function readChannelVariants(
   db: DatabaseConnection,
   actorId: string,
@@ -3739,19 +3830,33 @@ export async function readChannelVariants(
   const { brand, ownerId } = view;
   const version = await ownedVersion(dao, ownerId, brand.id, versionId);
   if (!version) return denied("NOT_FOUND");
-  const [rows, editOwner, exportOwner, approvalAccess] = await Promise.all([
+  const [rows, editOwner, exportOwner, approvalAccess, publications, brandTimeZone] = await Promise.all([
     dao.listChannelVariants(ownerId, version.id),
     adoptOwner(db, actorId, brand.id, "write"),
     adoptOwner(db, actorId, brand.id, "download"),
     resolveContentApprovalAccess(db, actorId, brand.id),
+    dao.listPublicationsForVersion(ownerId, version.id),
+    resolveBrandTimeZone(db, ownerId, brand.id),
   ]);
   const canEdit = editOwner === ownerId;
   const canExport = exportOwner === ownerId;
+  const publicationPredecessors = canEdit && version.status === "approved"
+    ? await dao.listPublicationPredecessors(ownerId, brand.id, 30)
+    : [];
+  const publicationsByVariant = new Map<string, ReturnType<typeof summarizeVariantPublication>[]>();
+  for (const item of publications) {
+    if (!item.channelVariantId) continue;
+    const summary = summarizeVariantPublication(item);
+    const list = publicationsByVariant.get(item.channelVariantId);
+    if (list) list.push(summary);
+    else publicationsByVariant.set(item.channelVariantId, [summary]);
+  }
   const approvalScope = approvalAccess.ok && approvalAccess.ownerId === ownerId ? approvalAccess.scope : null;
   const variants = rows.map((row) => ({
     ...presentChannelVariant(row, version),
     canApprove: version.status === "approved" && row.blocked === 0 && approvalScope !== null && (!approvalScope.dual
       || (approvalScope.matchingDuty && (row.authorId ?? row.ownerId) !== actorId)),
+    publications: publicationsByVariant.get(row.id) ?? [],
   }));
   const images = view.restricted ? null : await invalidImagesByVersion(db, ownerId, brand.id, [version.id]);
   return {
@@ -3763,6 +3868,8 @@ export async function readChannelVariants(
       status: version.status,
       targetChannel: version.targetChannel,
     },
+    brandTimeZone,
+    publicationPredecessors,
     variants,
     invalidImageAssets: images?.get(version.id) ?? [],
     canEdit,
@@ -3784,12 +3891,20 @@ export async function readChannelVariant(
   if (!row || row.brandId !== brand.id) return denied("NOT_FOUND");
   const version = await ownedVersion(dao, ownerId, brand.id, row.contentVersionId);
   if (!version) return denied("NOT_FOUND");
-  const [images, editOwner] = await Promise.all([
+  const [images, editOwner, publications, brandTimeZone] = await Promise.all([
     view.restricted ? null : invalidImagesByVersion(db, ownerId, brand.id, [version.id]),
     adoptOwner(db, actorId, brand.id, "write"),
+    dao.listPublicationsForVersion(ownerId, version.id),
+    resolveBrandTimeZone(db, ownerId, brand.id),
   ]);
   return {
-    variant: presentChannelVariant(row, version),
+    variant: {
+      ...presentChannelVariant(row, version),
+      publications: publications
+        .filter((item) => item.channelVariantId === row.id)
+        .map(summarizeVariantPublication),
+    },
+    brandTimeZone,
     invalidImageAssets: images?.get(version.id) ?? [],
     readOnly: editOwner !== ownerId,
   };

@@ -405,6 +405,8 @@ export const submitPublicationSchema = z.strictObject({
   brandId: brandIdSchema,
   operationId: brandIdSchema,
   versionId: brandIdSchema,
+  channelVariantId: brandIdSchema.optional(),
+  channel: targetChannelSchema.optional(),
   predecessorId: brandIdSchema.optional(),
   targetAccount: z.string().trim().min(1).max(200),
   pageUrl: z.string().trim().url().max(2000),

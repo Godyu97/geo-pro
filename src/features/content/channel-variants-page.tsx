@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ImageExportBlockers } from "./image-export-blockers";
 import type { ReactNode } from "react";
 import Link from "next/link";
@@ -11,6 +12,7 @@ import { listChannelProfiles } from "../channel-variants/commands";
 import { normalizeChannelVariantMarkdown } from "../channel-variants/rules";
 import { contentErrors, type ContentError } from "./contracts";
 import { readChannelVariants } from "./commands";
+import { formatPublicationDateTime } from "./publication-time";
 import {
   ChannelVariantEditor,
   ChannelVariantPrimary,
@@ -21,6 +23,19 @@ export async function generateMetadata() {
   const t = await getTranslator("content");
   return { title: t("channelVariantsTitle"), robots: { index: false, follow: false } };
 }
+
+const publicationErrorCodes = [
+  "INVALID_INPUT",
+  "FORBIDDEN",
+  "NOT_FOUND",
+  "APPROVAL_REQUIRED",
+  "APPROVAL_INVALID",
+  "VARIANT_REAPPROVAL_REQUIRED",
+  "VARIANT_CHANNEL_BLOCKED",
+  "PROFILE_LIMIT_EXCEEDED",
+  "OPERATION_CONFLICT",
+  "PUBLICATION_PREDECESSOR_CONFLICT",
+] as const;
 
 const actionClass = "h-auto max-w-full whitespace-normal";
 const relatedClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 break-words whitespace-normal outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
@@ -102,11 +117,17 @@ function taskCopy(t: Awaited<ReturnType<typeof getTranslator<"content">>>, next:
 
 export default async function ChannelVariantsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ versionId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const session = await requireSession();
   const { versionId } = await params;
+  const query = await searchParams;
+  const publicationErrorCode = publicationErrorCodes.find((code) => code === (Array.isArray(query.publicationError) ? query.publicationError[0] : query.publicationError));
+  const publicationField = Array.isArray(query.publicationField) ? query.publicationField[0] : query.publicationField;
+  const publicationVariantId = Array.isArray(query.publicationVariantId) ? query.publicationVariantId[0] : query.publicationVariantId;
   const t = await getTranslator("content");
   const locale = await getLocale();
   const href = `/dashboard/content/versions/${versionId}/variants`;
@@ -210,7 +231,12 @@ export default async function ChannelVariantsPage({
       <ChannelVariantEditor
         versionId={detail.version.id}
         brandId={detail.version.brandId}
+        masterApproved={detail.version.status === "approved"}
         next={next}
+        publicationPredecessors={detail.publicationPredecessors}
+        publicationError={publicationErrorCode ? t(publicationErrorCode) : null}
+        publicationField={publicationField ?? null}
+        publicationVariantId={publicationVariantId ?? null}
         variants={detail.variants.map((item) => ({
           id: item.id,
           channel: item.channel,
@@ -228,6 +254,16 @@ export default async function ChannelVariantsPage({
               version: item.profileVersionNumber,
               limit: limitLabel(item.profileMaxCharacters),
             }),
+          masterDiff: item.masterDiff,
+          publications: item.publications.map((pub) => ({
+            ...pub,
+            claimedPublishedAtLabel: formatPublicationDateTime(locale, pub.claimedPublishedAt, detail.brandTimeZone),
+            effectiveAtLabel: pub.effectiveAt
+              ? formatPublicationDateTime(locale, pub.effectiveAt, detail.brandTimeZone)
+              : t("noEffectiveAt"),
+          })),
+          backfillOperationId: randomUUID(),
+          backfillBoundChannelLabel: t("channelVariantBackfillBoundChannel", { channel: item.channel }),
         }))}
         profiles={profiles.versions.map((item) => ({
           id: item.id,
@@ -246,6 +282,7 @@ export default async function ChannelVariantsPage({
           status: t("versionStatus"),
           draft: t("channelVariantDraft"),
           approved: t("channelVariantApproved"),
+          approvedDiverged: t("channelVariantApprovedDiverged"),
           blocked: t("channelVariantBlockedFlag"),
           reason: t("channelVariantReason"),
           none: t("channelVariantReason_none"),
@@ -265,6 +302,31 @@ export default async function ChannelVariantsPage({
           hint: t("channelVariantsHint"),
           pin: t("channelVariantPin"),
           pinRequired: t("channelVariantPinRequired"),
+          diffHeading: t("channelVariantDiffHeading"),
+          diffHeadingMasterDraft: t("channelVariantDiffHeadingMasterDraft"),
+          diffMatchesMaster: t("channelVariantDiffMatchesMaster"),
+          diffAdded: t("diffAdded"),
+          diffRemoved: t("diffRemoved"),
+          diffCollapsedLines: t("diffCollapsedLines", { count: "{count}" }),
+          publicationsHeading: t("channelVariantPublicationsHeading"),
+          publicationsEmpty: t("channelVariantPublicationsEmpty"),
+          publicationApproval: t("publicationApproval"),
+          claimedPublishedAt: t("claimedPublishedAt"),
+          effectiveAt: t("effectiveAt"),
+          backfillToggle: t("channelVariantBackfillToggle"),
+          backfillSubmit: t("channelVariantBackfillSubmit"),
+          backfillRequiresApproval: t("channelVariantBackfillRequiresApproval"),
+          backfillRequiresMaster: t("channelVariantBackfillRequiresMaster"),
+          backfillBlocked: t("channelVariantBackfillBlocked"),
+          pageUrl: t("pageUrl"),
+          targetAccount: t("targetAccount"),
+          predecessor: t("publicationPredecessorField"),
+          predecessorHint: t("publicationPredecessorHint"),
+          predecessorEmpty: t("publicationPredecessorEmpty"),
+          claimedPublishedAtWithZone: t("claimedPublishedAtWithZone", { timeZone: detail.brandTimeZone }),
+          localDateTimeZoneHint: t("localDateTimeZoneHint", { timeZone: detail.brandTimeZone }),
+          claimedPublishedAtError: t("publicationFieldError_claimedPublishedAt"),
+          channelDeclaration: t("channelDeclaration"),
           errors,
         }}
       />

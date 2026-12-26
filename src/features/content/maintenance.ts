@@ -88,7 +88,8 @@ async function lockMaintenanceWrite(db: TransactionConnection, actorId: string, 
   return current;
 }
 
-function pageChannel(declaration: string, targetChannel: string) {
+function pageChannel(declaration: string, targetChannel: string, variantChannel?: string | null) {
+  if (variantChannel && targetChannelSchema.safeParse(variantChannel).success) return variantChannel;
   if (targetChannelSchema.safeParse(declaration).success) return declaration;
   if (targetChannelSchema.safeParse(targetChannel).success) return targetChannel;
   return null;
@@ -155,7 +156,7 @@ async function openMaintenanceForBrand(
     if (publications.length > pageCap) return denied("INVALID_INPUT");
     const pages = [];
     for (const publication of publications) {
-      const channel = pageChannel(publication.channelDeclaration, publication.targetChannel);
+      const channel = pageChannel(publication.channelDeclaration, publication.targetChannel, publication.variantChannel);
       if (!channel) return denied("INVALID_INPUT");
       pages.push({
         pageId: publication.pageId,

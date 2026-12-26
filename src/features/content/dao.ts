@@ -225,6 +225,7 @@ const publicationRow = z.object({
   evidenceGrade: publicationEvidenceGradeSchema.nullable(),
   supersededBy: brandIdSchema.nullable(),
   predecessorId: brandIdSchema.nullable(),
+  channelVariantId: brandIdSchema.nullable(),
   operationId: brandIdSchema,
   createdAt: z.iso.datetime({ precision: 3 }),
   updatedAt: z.iso.datetime({ precision: 3 }),
@@ -327,6 +328,7 @@ const affectedPublicationRow = z.object({
   pageUrl: z.string().min(1),
   channelDeclaration: z.string().min(1),
   targetChannel: z.string().min(1),
+  variantChannel: z.string().min(1).nullable(),
 });
 
 const dependencyDraftRow = z.object({
@@ -546,7 +548,8 @@ const publicationColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", co
   target_account AS "targetAccount", page_url AS "pageUrl", publisher_id AS "publisherId",
   claimed_published_at AS "claimedPublishedAt", channel_declaration AS "channelDeclaration",
   status, effective_at AS "effectiveAt", evidence_grade AS "evidenceGrade",
-  superseded_by AS "supersededBy", predecessor_id AS "predecessorId", operation_id AS "operationId",
+  superseded_by AS "supersededBy", predecessor_id AS "predecessorId",
+  channel_variant_id AS "channelVariantId", operation_id AS "operationId",
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 const publicationCheckColumns = `id, publication_id AS "publicationId", brand_id AS "brandId", owner_id AS "ownerId",
@@ -1439,18 +1442,22 @@ export class ContentDao {
     );
   }
 
-  async insertPublication(row: Omit<PublicationRow, "predecessorId"> & { predecessorId?: PublicationRow["predecessorId"] }) {
+  async insertPublication(row: Omit<PublicationRow, "predecessorId" | "channelVariantId"> & {
+    predecessorId?: PublicationRow["predecessorId"];
+    channelVariantId?: PublicationRow["channelVariantId"];
+  }) {
     await this.query(
       `INSERT INTO content_publication (
         id, brand_id, owner_id, content_version_id, approval_id, content_fingerprint,
         target_account, page_url, publisher_id, claimed_published_at, channel_declaration,
-        status, effective_at, evidence_grade, superseded_by, predecessor_id, operation_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        status, effective_at, evidence_grade, superseded_by, predecessor_id, channel_variant_id,
+        operation_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id, row.brandId, row.ownerId, row.contentVersionId, row.approvalId, row.contentFingerprint,
         row.targetAccount, row.pageUrl, row.publisherId, row.claimedPublishedAt, row.channelDeclaration,
-        row.status, row.effectiveAt, row.evidenceGrade, row.supersededBy, row.predecessorId ?? null, row.operationId,
-        row.createdAt, row.updatedAt,
+        row.status, row.effectiveAt, row.evidenceGrade, row.supersededBy, row.predecessorId ?? null,
+        row.channelVariantId ?? null, row.operationId, row.createdAt, row.updatedAt,
       ],
     );
   }
@@ -1752,10 +1759,13 @@ export class ContentDao {
   async listFactPublications(ownerId: string, brandId: string, factVersionId: string) {
     const rows = await this.query(
       `SELECT p.id AS "pageId", p.content_version_id AS "draftId", p.page_url AS "pageUrl",
-              p.channel_declaration AS "channelDeclaration", v.target_channel AS "targetChannel"
+              p.channel_declaration AS "channelDeclaration", v.target_channel AS "targetChannel",
+              cv.channel AS "variantChannel"
        FROM content_publication p
        JOIN content_version v
          ON v.id = p.content_version_id AND v.owner_id = p.owner_id AND v.brand_id = p.brand_id
+       LEFT JOIN content_channel_variant cv
+         ON cv.id = p.channel_variant_id AND cv.owner_id = p.owner_id AND cv.brand_id = p.brand_id
        JOIN brand_fact_use u
          ON u.brand_id = p.brand_id AND u.content_version_id = p.content_version_id AND u.fact_version_id = ?
        WHERE p.owner_id = ? AND p.brand_id = ?

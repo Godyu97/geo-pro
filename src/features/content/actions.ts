@@ -408,7 +408,7 @@ function publicationPath(publicationId: string) {
 }
 
 const publicationFieldNames = new Set([
-  "pageUrl", "targetAccount", "claimedPublishedAt", "channelDeclaration", "predecessorId",
+  "pageUrl", "targetAccount", "claimedPublishedAt", "channelDeclaration", "predecessorId", "channel", "channelVariantId",
 ]);
 
 const evidenceFieldNames = new Set([
@@ -423,14 +423,21 @@ const evidenceFieldHashes: Record<string, string> = {
   claimChecks: "manual-evidence-claims",
 };
 
-function publicationRedirect(versionId: string, code: string, field?: string) {
+function publicationRedirect(versionId: string, code: string, field?: string, variantId?: string, source?: string) {
   const safeField = field && publicationFieldNames.has(field) ? field : undefined;
+  const safeVariantId = variantId && brandIdSchema.safeParse(variantId).success ? variantId : undefined;
+  if (source === "variants" && safeVariantId) {
+    return `${variantPath(versionId)}?publicationError=${code}&publicationVariantId=${encodeURIComponent(safeVariantId)}${safeField ? `&publicationField=${safeField}` : ""}#variant-publication-backfill-${safeVariantId}`;
+  }
   return `${versionPath(versionId)}?publicationError=${code}${safeField ? `&publicationField=${safeField}` : ""}#publication-backfill`;
 }
 
 export async function submitPublicationAction(formData: FormData): Promise<void> {
   const session = await requireSession();
   const versionId = String(formData.get("versionId") ?? "");
+  const channelVariantId = String(formData.get("channelVariantId") ?? "").trim();
+  const channel = String(formData.get("channel") ?? "").trim();
+  const source = String(formData.get("source") ?? "").trim();
   const predecessorId = String(formData.get("predecessorId") ?? "").trim();
   const claimedPublishedAt = String(formData.get("claimedPublishedAt") ?? "");
   const parsed = submitPublicationSchema.safeParse({
@@ -438,6 +445,8 @@ export async function submitPublicationAction(formData: FormData): Promise<void>
     brandId: String(formData.get("brandId") ?? ""),
     operationId: String(formData.get("operationId") ?? ""),
     versionId,
+    ...(channelVariantId ? { channelVariantId } : {}),
+    ...(channel ? { channel } : {}),
     ...(predecessorId ? { predecessorId } : {}),
     targetAccount: String(formData.get("targetAccount") ?? ""),
     pageUrl: String(formData.get("pageUrl") ?? ""),
@@ -448,7 +457,7 @@ export async function submitPublicationAction(formData: FormData): Promise<void>
   if (!parsed.success) {
     if (submitPublicationSchema.shape.versionId.safeParse(versionId).success) {
       const firstField = String(parsed.error.issues[0]?.path[0] ?? "");
-      redirect(publicationRedirect(versionId, "INVALID_INPUT", firstField));
+      redirect(publicationRedirect(versionId, "INVALID_INPUT", firstField, channelVariantId, source));
     }
     return;
   }
@@ -457,11 +466,12 @@ export async function submitPublicationAction(formData: FormData): Promise<void>
     const field = result.error === "PUBLICATION_PREDECESSOR_CONFLICT"
       ? "predecessorId"
       : result.error === "INVALID_INPUT"
-        ? "claimedPublishedAt"
+        ? (channelVariantId ? "channelDeclaration" : "claimedPublishedAt")
         : undefined;
-    redirect(publicationRedirect(versionId, result.error, field));
+    redirect(publicationRedirect(versionId, result.error, field, channelVariantId, source));
   }
   revalidatePath(versionPath(versionId));
+  if (channelVariantId) revalidatePath(variantPath(versionId));
   redirect(publicationPath(result.publicationId));
 }
 
