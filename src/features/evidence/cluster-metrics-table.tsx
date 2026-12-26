@@ -10,12 +10,14 @@ export function ClusterMetricsTable({
   rows,
   scope,
   hasOfficialWebsite,
+  fixedKnown,
   locale,
   t,
 }: {
   rows: Array<QuestionClusterSummary & { label: string }>;
   scope: OverviewScope;
   hasOfficialWebsite: boolean;
+  fixedKnown: boolean;
   locale: Locale;
   t: Awaited<ReturnType<typeof getTranslator<"evidenceOverview">>>;
 }) {
@@ -61,10 +63,14 @@ export function ClusterMetricsTable({
                     <td key={kind} className="min-w-32 px-4 py-3 align-top tabular-nums">
                       <span className="font-medium">{metric.equalWeight === null ? "N/A" : formatPercent(locale, metric.equalWeight)}</span>
                       <span className="mt-1 block text-xs leading-5 text-muted-foreground">
-                        {t("clusterQuestionCoverage", {
-                          covered: formatNumber(locale, metric.coveredQuestions),
-                          fixed: formatNumber(locale, questionKeys.length),
-                        })}
+                        {fixedKnown
+                          ? t("clusterQuestionCoverage", {
+                            covered: formatNumber(locale, metric.coveredQuestions),
+                            fixed: formatNumber(locale, questionKeys.length),
+                          })
+                          : t("clusterQuestionCoverageUnknown", {
+                            covered: formatNumber(locale, metric.coveredQuestions),
+                          })}
                         {metric.equalWeight === null ? <span className="block">{emptyReason}</span> : null}
                       </span>
                     </td>

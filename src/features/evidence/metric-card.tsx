@@ -13,6 +13,8 @@ export function MetricCard({
   metric,
   locale,
   equalWeightHint,
+  coverageHint,
+  missingHint,
   pooledHint,
   unknownRatioLabel,
   judgedLabel,
@@ -26,6 +28,8 @@ export function MetricCard({
   metric: RateBreakdown;
   locale: Locale;
   equalWeightHint: string;
+  coverageHint?: string | null;
+  missingHint?: string | null;
   pooledHint: string;
   unknownRatioLabel: string;
   judgedLabel: string | null;
@@ -49,6 +53,12 @@ export function MetricCard({
       <p className="mt-2 break-words text-xs leading-6 text-muted-foreground">
         {metric.status === "na" ? na : equalWeightHint}
       </p>
+      {metric.status === "na" && coverageHint ? (
+        <p className="mt-1 break-words text-xs text-muted-foreground">{coverageHint}</p>
+      ) : null}
+      {missingHint ? (
+        <p className="mt-1 break-words text-xs text-amber-900">{missingHint}</p>
+      ) : null}
       {metric.status === "ready" && metric.pooled.rate != null ? (
         <p className="mt-2 break-words text-xs text-muted-foreground">{pooledHint}</p>
       ) : null}

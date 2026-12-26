@@ -5,7 +5,9 @@ import type { CacheStore } from "../../lib/cache/store.ts";
 import { openCache } from "../../lib/cache/store.ts";
 import type { DatabaseConnection } from "../../lib/db/connection.ts";
 import { listPrioritizedTasks } from "../optimization/commands.ts";
-import { SamplingPlanDao } from "../sampling-plans/dao.ts";
+import { z } from "zod";
+import { primaryTypes } from "../prompts/contracts.ts";
+import { SamplingPlanDao, type SamplingPlanRecord, type SamplingSlotRecord } from "../sampling-plans/dao.ts";
 import { clusterForAnswer, type AnswerCluster } from "./answer-list.ts";
 import { readAnswerClusterSources } from "./answer-list-context.ts";
 import type { EvidenceError } from "./contracts.ts";
@@ -23,8 +25,11 @@ import {
   summarizeRecommendationRepeats,
   type CoverageAnswer,
   type CoveragePlanSlot,
+  type FixedQuestionDefinition,
+  type MetricKind,
   type OverviewIneligibleReason,
   type OverviewSample,
+  type QuestionMissingReason,
   type QuestionType,
   type RecommendationSlot,
 } from "./metrics.ts";
@@ -66,6 +71,51 @@ function planChannel(channelId: string, links: readonly PlanLink[]) {
     .filter((link) => link.runId && link.channelId === channelId)
     .map((link) => officialChannelKey(link.channelId, link.channelVersion)));
   return keys.size === 1 ? [...keys][0] : unknownOfficialChannel;
+}
+
+function parsePromptIdsJson(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = z.array(z.string()).safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
+function slotLinkPriority(
+  slot: { slotId: string; slotStatus: string },
+  ingestedSlotIds: ReadonlySet<string>,
+) {
+  if (slot.slotStatus === "succeeded" && !ingestedSlotIds.has(slot.slotId)) return 0;
+  if (slot.slotStatus === "failed" || slot.slotStatus === "reconciliation_required" || slot.slotStatus === "cancelled") return 1;
+  if (slot.slotStatus === "queued" || slot.slotStatus === "running" || slot.slotStatus === "paused") return 2;
+  return 3;
+}
+
+function resolveMetricReason(
+  kind: MetricKind,
+  denominator: number,
+  hasOfficialWebsite: boolean,
+  eligibleSamplesForQuestion: number,
+  missingReason: QuestionMissingReason | null,
+  eligibleSamples: readonly OverviewSample[],
+): QuestionMissingReason | null {
+  if (denominator > 0) return null;
+  if (kind === "officialSiteCited" && !hasOfficialWebsite) return "official_website_not_applicable";
+  if (eligibleSamplesForQuestion === 0) return missingReason;
+  if (kind === "officialSiteCited" || kind === "ownedPageCited") {
+    return eligibleSamples.some((sample) => sample.citationSetState === "complete")
+      ? "ownership_unknown"
+      : "citation_incomplete";
+  }
+  return "analysis_unknown";
+}
+
+function inTimeWindow(at: string, scope: OverviewScope, capturedNow: string) {
+  return at <= capturedNow
+    && (!scope.from || at >= scope.from)
+    && (!scope.to || at <= scope.to);
 }
 
 function linkInScope(link: PlanLink, scope: OverviewScope) {
@@ -145,32 +195,51 @@ async function readOverviewForOwner(
   });
   if (cached) return cached;
 
+  const capturedNow = now();
   const observationScope = { ...scope, ownerId };
   const plans = new SamplingPlanDao(db);
-  const [scopedRows, optionRows, planRows, links] = await Promise.all([
+  const [scopedRows, monitoringSlots, optionRows, planRows, links] = await Promise.all([
     dao.listScopedObservations(observationScope),
+    dao.listScopedMonitoringSlots(observationScope),
     scope.channel ? dao.listScopedOfficialChannels(observationScope) : null,
     plans.plansForBrand(scope.brandId, ownerId),
     dao.overviewPlanLinks(ownerId, scope.brandId),
   ]);
-  const latestPlan = new Map<string, { version: number; phase: string }>();
+  const latestPlan = new Map<string, SamplingPlanRecord>();
   for (const plan of planRows) {
     const current = latestPlan.get(plan.id);
-    if (!current || plan.version > current.version) latestPlan.set(plan.id, { version: plan.version, phase: plan.phase });
+    if (!current || plan.version > current.version) latestPlan.set(plan.id, plan);
   }
   const planIds = [...latestPlan.entries()].filter(([, plan]) => plan.phase !== "draft").map(([id]) => id);
   const planSlots = planIds.length ? await plans.slotsForPlans(ownerId, planIds) : [];
+  const planSlotById = new Map<string, SamplingSlotRecord>(planSlots.map((slot) => [slot.id, slot]));
   const linksByRunChannel = new Map<string, PlanLink>();
+  const planSlotsByRunChannel = new Map<string, SamplingSlotRecord[]>();
   const linksBySlot = new Map<string, PlanLink[]>();
   for (const link of links) {
     if (link.runId) {
       const key = `${link.runId}:${link.channelId}`;
       if (!linksByRunChannel.has(key)) linksByRunChannel.set(key, link);
+      const pslot = planSlotById.get(link.planSlotId);
+      if (pslot) {
+        const list = planSlotsByRunChannel.get(key) ?? [];
+        list.push(pslot);
+        planSlotsByRunChannel.set(key, list);
+      }
     }
     const list = linksBySlot.get(link.planSlotId) ?? [];
     list.push(link);
     linksBySlot.set(link.planSlotId, list);
   }
+  const observedRunIds = new Set(scopedRows.flatMap((row) => row.runId ? [row.runId] : []));
+  const dueInWindowSlots = monitoringSlots.filter((slot) => {
+    if (observedRunIds.has(slot.runId)) return true;
+    const linkedPlanSlots = planSlotsByRunChannel.get(`${slot.runId}:${slot.channelId}`) ?? [];
+    if (linkedPlanSlots.length > 0) {
+      return linkedPlanSlots.some((pslot) => inTimeWindow(pslot.at, scope, capturedNow));
+    }
+    return inTimeWindow(slot.runCreatedAt, scope, capturedNow);
+  });
   const channelKeys = new Set<string>();
   const availableRows = optionRows ?? scopedRows;
   const scopedPlanSlots = scope.channelId ? planSlots.filter((slot) => slot.channelId === scope.channelId) : planSlots;
@@ -178,9 +247,13 @@ async function readOverviewForOwner(
   const channelIds = [...new Set([
     ...planChannelIds,
     ...availableRows.flatMap((row) => row.channelId ? [row.channelId] : []),
+    ...dueInWindowSlots.map((slot) => slot.channelId),
   ])];
   if (scope.sourceMode === "model_api") {
     for (const row of availableRows) channelKeys.add(officialChannelKey(row.channelId, row.channelVersion));
+    for (const slot of dueInWindowSlots) {
+      if (!scope.channel) channelKeys.add(officialChannelKey(slot.channelId, slot.channelVersion));
+    }
     for (const slot of scopedPlanSlots) {
       if ((scope.from && slot.at < scope.from) || (scope.to && slot.at > scope.to)) continue;
       const related = (linksBySlot.get(slot.id) ?? []).filter((link) => link.channelId === slot.channelId);
@@ -195,6 +268,7 @@ async function readOverviewForOwner(
   ]);
 
   type ScopedRow = (typeof scopedRows)[number];
+  type ScopedMonitoringSlot = (typeof dueInWindowSlots)[number];
   const rowConditionCache = new Map<string, OverviewConditionOption>();
   function rowCondition(row: ScopedRow): OverviewConditionOption {
     const existing = rowConditionCache.get(row.observation.id);
@@ -210,6 +284,19 @@ async function readOverviewForOwner(
     });
     rowConditionCache.set(row.observation.id, computed);
     return computed;
+  }
+
+  function slotCondition(slot: ScopedMonitoringSlot): OverviewConditionOption {
+    const capKey = officialChannelKey(slot.channelId, slot.channelVersion);
+    return resolveOfficialCondition({
+      protocolId: slot.protocolId,
+      protocolVersion: slot.protocolVersion,
+      nativeSearch: capabilities.get(capKey)?.nativeSearch ?? slot.channelNativeSearch,
+      requestedNetworkMode: slot.requestedNetworkMode,
+      runSearchPolicy: slot.runSearchPolicy,
+      protocolSearchPolicy: slot.protocolSearchPolicy,
+      searchRequired: slot.searchRequired,
+    });
   }
 
   function linkCondition(link: PlanLink): OverviewConditionOption {
@@ -230,6 +317,11 @@ async function readOverviewForOwner(
     for (const row of scopedRows) {
       if (row.naturalQuestion === 0) continue;
       const cond = rowCondition(row);
+      if (!conditionMap.has(cond.value)) conditionMap.set(cond.value, cond);
+    }
+    for (const slot of dueInWindowSlots) {
+      if (slot.naturalQuestion === 0) continue;
+      const cond = slotCondition(slot);
       if (!conditionMap.has(cond.value)) conditionMap.set(cond.value, cond);
     }
     for (const slot of scopedPlanSlots) {
@@ -265,22 +357,91 @@ async function readOverviewForOwner(
     : (scope.sourceMode === "model_api" && scope.condition
       ? scopedRows.filter((row) => row.naturalQuestion !== 0 && rowCondition(row).value === scope.condition)
       : scopedRows);
+  const activeDueSlots = selectionBlocked
+    ? []
+    : (scope.sourceMode === "model_api" && scope.condition
+      ? dueInWindowSlots.filter((slot) => slot.naturalQuestion !== 0 && slotCondition(slot).value === scope.condition)
+      : dueInWindowSlots);
   const slotIds = rows.flatMap((row) => row.questionId && row.observation.slotId ? [row.observation.slotId] : []);
   const observationIds = rows.map((row) => row.observation.id);
   const [refs, ownership] = await Promise.all([
     slotIds.length ? dao.adoptedPromptRefs(ownerId, scope.brandId, slotIds) : new Map(),
     observationIds.length ? dao.citationOwnership(scope.brandId, observationIds) : new Map<string, string[]>(),
   ]);
+
+  const coverageSlots: CoveragePlanSlot[] = [];
+  const inScopeDuePlanSlots: Array<{ slot: SamplingSlotRecord; relatedLinks: PlanLink[] }> = [];
+  const watchedChannels: string[] = [];
+  for (const slot of selectionBlocked ? [] : scopedPlanSlots) {
+    const kind = channelKinds.get(slot.channelId);
+    if (kind !== "model_api" && kind !== "consumer_ui") continue;
+    const allLinks = linksBySlot.get(slot.id) ?? [];
+    if (scope.channel && planChannel(slot.channelId, allLinks) !== scope.channel) continue;
+    if (scope.sourceMode === "model_api" && scope.condition) {
+      const matched = allLinks.some((link) =>
+        link.channelId === slot.channelId
+        && linkInScope(link, scope)
+        && Boolean(link.runId)
+        && Boolean(link.requestedNetworkMode)
+        && linkCondition(link).value === scope.condition);
+      if (!matched) continue;
+    }
+    const related = scope.channel
+      ? allLinks.filter((link) => link.channelId === slot.channelId && linkInScope(link, scope))
+      : allLinks;
+    if (kind === scope.sourceMode) watchedChannels.push(slot.channelId);
+    const coverageSlot: CoveragePlanSlot = {
+      id: slot.id,
+      at: slot.at,
+      status: slot.status,
+      sourceMode: kind,
+      regions: related.flatMap((item) => item.region ? [item.region] : []),
+      networks: related.flatMap((item) => item.requestedNetworkMode ? [item.requestedNetworkMode] : []),
+    };
+    coverageSlots.push(coverageSlot);
+    if (
+      coverageSlot.sourceMode === scope.sourceMode
+      && (!scope.region || coverageSlot.regions.includes(scope.region))
+      && (!scope.requestedNetworkMode || coverageSlot.networks.includes(scope.requestedNetworkMode))
+      && inTimeWindow(coverageSlot.at, scope, capturedNow)
+    ) {
+      inScopeDuePlanSlots.push({ slot, relatedLinks: related });
+    }
+  }
+  for (const row of rows) {
+    if (row.channelId) watchedChannels.push(row.channelId);
+  }
+  for (const slot of activeDueSlots) {
+    watchedChannels.push(slot.channelId);
+  }
+
+  const planPromptSetIds = inScopeDuePlanSlots.flatMap(({ slot, relatedLinks }) => {
+    const ids: string[] = [];
+    const planPromptSetId = latestPlan.get(slot.planId)?.promptSetId;
+    if (planPromptSetId) ids.push(planPromptSetId);
+    for (const link of relatedLinks) {
+      if (link.sheetPromptSetId) ids.push(link.sheetPromptSetId);
+      if (link.runPromptSetId) ids.push(link.runPromptSetId);
+    }
+    return ids;
+  });
   const sources = await readAnswerClusterSources(db, scope.brandId, [
     ...rows.map((row) => row.promptSetId),
     ...Array.from(refs.values(), (ref) => ref.promptSetId),
+    ...activeDueSlots.map((slot) => slot.promptSetId),
+    ...planPromptSetIds,
   ]);
   const typeByQuestionId = new Map<string, QuestionType>();
   const samples: OverviewSample[] = [];
   const coverageAnswers: CoverageAnswer[] = [];
   const captured: Array<{ capturedAt: string; evidenceState: string }> = [];
+  const primaryRows: Array<{ row: ScopedRow; questionKey: string; type: QuestionType }> = [];
+  const nonEligiblePrimaryByQuestion = new Map<string, { hasCompleteOrContested: boolean; hasDraftOrIncomplete: boolean }>();
+  const allObservationsByQuestion = new Set<string>();
+  const ingestedSlotIds = new Set<string>();
 
   for (const row of rows) {
+    if (row.observation.slotId) ingestedSlotIds.add(row.observation.slotId);
     if (row.naturalQuestion === 0) continue;
     let type: QuestionType = "unknown";
     if (row.questionId && row.observation.slotId) {
@@ -291,7 +452,9 @@ async function readOverviewForOwner(
         const ref = refs.get(row.observation.slotId);
         const found = ref
           ? sources.linked.get(ref.promptSetId)?.questions.find((item) => item.id === row.questionId)?.type
-          : undefined;
+          : row.promptSetId
+            ? sources.linked.get(row.promptSetId)?.questions.find((item) => item.id === row.questionId)?.type
+            : undefined;
         if (found) {
           type = found;
           typeByQuestionId.set(row.questionId, type);
@@ -301,6 +464,11 @@ async function readOverviewForOwner(
 
     if (type === "exploration") continue;
     if (type === "unknown") type = "discovery";
+    const questionKey = questionKeyOf(row.questionId, row.observation.questionText);
+    allObservationsByQuestion.add(questionKey);
+    if (primaryTypes.has(type)) {
+      primaryRows.push({ row, questionKey, type });
+    }
 
     const link = row.runId && row.channelId ? linksByRunChannel.get(`${row.runId}:${row.channelId}`) : undefined;
     const frozenOfficial = scope.sourceMode === "model_api" && row.channelVersion !== null;
@@ -344,9 +512,21 @@ async function readOverviewForOwner(
       "cache_substituted",
     ]);
     const nonOfficialQuality = frozenOfficial ? null : answerProtocolQuality(coverageAnswer);
+    const protocolQualified = frozenOfficial
+      ? answerQuality(coverageAnswer).qualified
+      : consumer && (coverageAnswer.searchRequired || coverageAnswer.newSessionRequired)
+        ? nonOfficialQuality?.qualified
+        : (nonOfficialQuality?.ineligibleReasons.some((reason) => conflictReasons.has(reason)) ? false : undefined);
+    const isCompleteOrContested = row.observation.evidenceState === "complete" || row.observation.evidenceState === "contested";
+    if (primaryTypes.has(type)) {
+      const tracker = nonEligiblePrimaryByQuestion.get(questionKey) ?? { hasCompleteOrContested: false, hasDraftOrIncomplete: false };
+      if (isCompleteOrContested && protocolQualified === false) tracker.hasCompleteOrContested = true;
+      else if (!isCompleteOrContested) tracker.hasDraftOrIncomplete = true;
+      nonEligiblePrimaryByQuestion.set(questionKey, tracker);
+    }
     samples.push({
       observationId: row.observation.id,
-      questionKey: questionKeyOf(row.questionId, row.observation.questionText),
+      questionKey,
       questionText: row.observation.questionText,
       questionType: type,
       sourceMode: row.observation.sourceMode,
@@ -354,11 +534,7 @@ async function readOverviewForOwner(
       requestedNetworkMode: row.observation.requestedNetworkMode,
       capturedAt: row.observation.capturedAt,
       evidenceState: row.observation.evidenceState,
-      protocolQualified: frozenOfficial
-        ? answerQuality(coverageAnswer).qualified
-        : consumer && (coverageAnswer.searchRequired || coverageAnswer.newSessionRequired)
-          ? nonOfficialQuality?.qualified
-          : (nonOfficialQuality?.ineligibleReasons.some((reason) => conflictReasons.has(reason)) ? false : undefined),
+      protocolQualified,
       citationSetState: row.observation.citationSetState,
       mentioned: row.mentioned ?? "unknown",
       recommended: row.recommended ?? "unknown",
@@ -368,39 +544,6 @@ async function readOverviewForOwner(
     });
   }
 
-  const coverageSlots: CoveragePlanSlot[] = [];
-  const watchedChannels: string[] = [];
-  for (const slot of selectionBlocked ? [] : scopedPlanSlots) {
-    const kind = channelKinds.get(slot.channelId);
-    if (kind !== "model_api" && kind !== "consumer_ui") continue;
-    const allLinks = linksBySlot.get(slot.id) ?? [];
-    if (scope.channel && planChannel(slot.channelId, allLinks) !== scope.channel) continue;
-    if (scope.sourceMode === "model_api" && scope.condition) {
-      const matched = allLinks.some((link) =>
-        link.channelId === slot.channelId
-        && linkInScope(link, scope)
-        && Boolean(link.runId)
-        && Boolean(link.requestedNetworkMode)
-        && linkCondition(link).value === scope.condition);
-      if (!matched) continue;
-    }
-    const related = scope.channel
-      ? allLinks.filter((link) => link.channelId === slot.channelId && linkInScope(link, scope))
-      : allLinks;
-    if (kind === scope.sourceMode) watchedChannels.push(slot.channelId);
-    coverageSlots.push({
-      id: slot.id,
-      at: slot.at,
-      status: slot.status,
-      sourceMode: kind,
-      regions: related.flatMap((item) => item.region ? [item.region] : []),
-      networks: related.flatMap((item) => item.requestedNetworkMode ? [item.requestedNetworkMode] : []),
-    });
-  }
-  for (const row of rows) {
-    if (row.channelId) watchedChannels.push(row.channelId);
-  }
-  const capturedNow = now();
   const coverage = summarizeCoverage({
     slots: coverageSlots,
     answers: coverageAnswers,
@@ -425,7 +568,240 @@ async function readOverviewForOwner(
       capturedNow,
     ),
   };
-  const metrics = aggregateOverviewMetrics(samples, hasOfficialWebsite);
+
+  const naturalDueSlots = activeDueSlots.filter((slot) => slot.naturalQuestion === 1);
+  let fixedRoster: FixedQuestionDefinition[] | null = null;
+  let fixedQuestionCoverage: OverviewPayload["fixedQuestionCoverage"];
+  const clustersByQuestion = new Map<string, AnswerCluster | null>();
+
+  if (selectionBlocked) {
+    fixedQuestionCoverage = {
+      status: "empty",
+      reason: channelSelectionRequired
+        ? "channel-selection-required"
+        : conditionSelectionRequired
+          ? "condition-selection-required"
+          : "condition-not-found",
+      promptSetId: null,
+      promptSetVersion: null,
+      fixedCount: null,
+      questions: [],
+    };
+  } else if (primaryRows.length === 0 && naturalDueSlots.length === 0 && inScopeDuePlanSlots.length === 0) {
+    fixedQuestionCoverage = {
+      status: "empty",
+      reason: "no-scope-records",
+      promptSetId: null,
+      promptSetVersion: null,
+      fixedCount: null,
+      questions: [],
+    };
+  } else if (primaryRows.some(({ row }) => !row.promptSetId || !row.questionId)) {
+    fixedQuestionCoverage = {
+      status: "unknown",
+      reason: "unlinked-legacy-records",
+      promptSetId: null,
+      promptSetVersion: null,
+      fixedCount: null,
+      questions: [],
+    };
+  } else {
+    const candidateSetIds = new Set<string>();
+    const expectedVersions = new Map<string, number>();
+    let anyPlanHasPromptSet = false;
+    const manualSheetQuestionIds = new Set<string>();
+
+    const recordSetRef = (setId: string, version: number | null) => {
+      candidateSetIds.add(setId);
+      if (version !== null && !expectedVersions.has(setId)) expectedVersions.set(setId, version);
+    };
+
+    for (const { row } of primaryRows) {
+      if (row.promptSetId) recordSetRef(row.promptSetId, row.promptSetVersion);
+    }
+    for (const slot of naturalDueSlots) {
+      recordSetRef(slot.promptSetId, slot.promptSetVersion);
+    }
+    for (const { slot, relatedLinks } of inScopeDuePlanSlots) {
+      const planPromptSetId = latestPlan.get(slot.planId)?.promptSetId ?? null;
+      if (planPromptSetId) {
+        anyPlanHasPromptSet = true;
+        recordSetRef(planPromptSetId, null);
+      }
+      for (const link of relatedLinks) {
+        if (link.runPromptSetId) recordSetRef(link.runPromptSetId, link.runPromptSetVersion);
+        if (link.sheetPromptSetId) {
+          recordSetRef(link.sheetPromptSetId, link.sheetPromptSetVersion);
+          for (const qId of parsePromptIdsJson(link.promptIdsJson)) {
+            manualSheetQuestionIds.add(qId);
+          }
+        }
+      }
+    }
+
+    if (candidateSetIds.size > 1) {
+      fixedQuestionCoverage = {
+        status: "unknown",
+        reason: "multiple-prompt-sets",
+        promptSetId: null,
+        promptSetVersion: null,
+        fixedCount: null,
+        questions: [],
+      };
+    } else {
+      const onlySetId = candidateSetIds.size === 1 ? [...candidateSetIds][0] : null;
+      const frozenSet = onlySetId ? sources.linked.get(onlySetId) : undefined;
+      const expectedVersion = onlySetId ? expectedVersions.get(onlySetId) : undefined;
+      const frozenQuestionIds = frozenSet ? new Set(frozenSet.questions.map((item) => item.id)) : null;
+      const primaryRefMissing = frozenQuestionIds
+        ? primaryRows.some(({ row }) => row.questionId !== null && !frozenQuestionIds.has(row.questionId))
+        : true;
+      if (!onlySetId || !frozenSet || (expectedVersion !== undefined && frozenSet.version !== expectedVersion) || primaryRefMissing) {
+        fixedQuestionCoverage = {
+          status: "unknown",
+          reason: "frozen-set-unavailable",
+          promptSetId: null,
+          promptSetVersion: null,
+          fixedCount: null,
+          questions: [],
+        };
+      } else {
+        const slotsByQuestion = new Map<string, ScopedMonitoringSlot[]>();
+        for (const slot of activeDueSlots) {
+          const list = slotsByQuestion.get(slot.questionId) ?? [];
+          list.push(slot);
+          slotsByQuestion.set(slot.questionId, list);
+        }
+        const naturalSlotQuestionIds = new Set(naturalDueSlots.map((slot) => slot.questionId));
+        const primaryRowQuestionIds = new Set(primaryRows.map(({ row }) => row.questionId).filter((id): id is string => Boolean(id)));
+        const pureManualSheet = primaryRows.length === 0
+          && naturalDueSlots.length === 0
+          && !anyPlanHasPromptSet
+          && manualSheetQuestionIds.size > 0;
+        const clusterMap = new Map(frozenSet.clusters.map((cluster) => [cluster.id, cluster]));
+        const resolvedRoster: FixedQuestionDefinition[] = [];
+        for (const question of frozenSet.questions) {
+          if (question.status !== "confirmed" || !primaryTypes.has(question.type)) continue;
+          const allSlotsForQ = slotsByQuestion.get(question.id) ?? [];
+          if (allSlotsForQ.length > 0 && allSlotsForQ.every((slot) => slot.naturalQuestion === 0)) continue;
+          const included = question.primary
+            || naturalSlotQuestionIds.has(question.id)
+            || primaryRowQuestionIds.has(question.id);
+          if (!included) continue;
+          if (pureManualSheet && !manualSheetQuestionIds.has(question.id)) continue;
+          const cluster = clusterMap.get(question.clusterId) ?? null;
+          clustersByQuestion.set(question.id, cluster);
+          resolvedRoster.push({
+            questionKey: question.id,
+            questionText: question.text,
+            cluster,
+          });
+        }
+        fixedRoster = resolvedRoster;
+        fixedQuestionCoverage = {
+          status: "known",
+          reason: null,
+          promptSetId: frozenSet.id,
+          promptSetVersion: frozenSet.version,
+          fixedCount: resolvedRoster.length,
+          questions: [],
+        };
+      }
+    }
+  }
+
+  const metrics = aggregateOverviewMetrics(samples, hasOfficialWebsite, fixedRoster);
+
+  if (fixedRoster !== null && fixedQuestionCoverage.status === "known" && fixedQuestionCoverage.promptSetId && fixedQuestionCoverage.promptSetVersion !== null) {
+    const eligiblePrimaryByQuestion = new Map<string, OverviewSample[]>();
+    for (const sample of samples) {
+      const ok = sample.protocolQualified !== false
+        && (sample.evidenceState === "complete" || sample.evidenceState === "contested");
+      if (!ok || !primaryTypes.has(sample.questionType === "unknown" ? "discovery" : sample.questionType)) continue;
+      const list = eligiblePrimaryByQuestion.get(sample.questionKey) ?? [];
+      list.push(sample);
+      eligiblePrimaryByQuestion.set(sample.questionKey, list);
+    }
+    const naturalSlotsByQuestion = new Map<string, ScopedMonitoringSlot[]>();
+    for (const slot of naturalDueSlots) {
+      const list = naturalSlotsByQuestion.get(slot.questionId) ?? [];
+      list.push(slot);
+      naturalSlotsByQuestion.set(slot.questionId, list);
+    }
+    const metricCellIndex = new Map<MetricKind, Map<string, number>>();
+    for (const kind of ["mentioned", "recommended", "officialSiteCited", "ownedPageCited"] as const) {
+      const index = new Map<string, number>();
+      for (const row of metrics.metrics[kind].perQuestion) {
+        index.set(row.questionKey, row.denominator);
+      }
+      metricCellIndex.set(kind, index);
+    }
+    const fallbackPlanWindow = inScopeDuePlanSlots.length > 0
+      ? {
+        planId: inScopeDuePlanSlots[0].slot.planId,
+        windowId: inScopeDuePlanSlots[0].relatedLinks[0]?.windowId ?? inScopeDuePlanSlots[0].slot.at.slice(0, 10),
+      }
+      : null;
+
+    fixedQuestionCoverage.questions = [...fixedRoster]
+      .sort((a, b) => a.questionKey.localeCompare(b.questionKey))
+      .map((question) => {
+        const qSlots = naturalSlotsByQuestion.get(question.questionKey) ?? [];
+        const uniqueSlotIds = new Set(qSlots.map((slot) => slot.slotId));
+        const qEligibleSamples = eligiblePrimaryByQuestion.get(question.questionKey) ?? [];
+        const eligibleSamples = qEligibleSamples.length;
+        const nonEligible = nonEligiblePrimaryByQuestion.get(question.questionKey);
+        const hasPendingIngest = qSlots.some((slot) => slot.slotStatus === "succeeded" && !ingestedSlotIds.has(slot.slotId));
+        const hasFailedSlot = qSlots.some((slot) =>
+          slot.slotStatus === "failed" || slot.slotStatus === "reconciliation_required" || slot.slotStatus === "cancelled");
+        const hasPendingSlot = qSlots.some((slot) =>
+          slot.slotStatus === "queued" || slot.slotStatus === "running" || slot.slotStatus === "paused");
+
+        let missingReason: QuestionMissingReason | null = null;
+        if (eligibleSamples === 0) {
+          if (nonEligible?.hasCompleteOrContested) missingReason = "protocol_ineligible";
+          else if (nonEligible?.hasDraftOrIncomplete) missingReason = "draft_or_incomplete";
+          else if (hasPendingIngest) missingReason = "pending_ingest";
+          else if (hasFailedSlot) missingReason = "slot_failed";
+          else if (hasPendingSlot) missingReason = "slot_pending";
+          else missingReason = "plan_pending";
+        }
+
+        const chosenSlot = [...qSlots].sort((left, right) =>
+          slotLinkPriority(left, ingestedSlotIds) - slotLinkPriority(right, ingestedSlotIds)
+          || right.runCreatedAt.localeCompare(left.runCreatedAt)
+          || left.slotId.localeCompare(right.slotId))[0] ?? null;
+        const chosenLink = chosenSlot
+          ? linksByRunChannel.get(`${chosenSlot.runId}:${chosenSlot.channelId}`)
+          : undefined;
+        const manualFallback = inScopeDuePlanSlots.flatMap(({ relatedLinks }) =>
+          relatedLinks.filter((link) => link.kind === "manual" && parsePromptIdsJson(link.promptIdsJson).includes(question.questionKey)))[0];
+        const sourcePlanId = chosenLink?.planId ?? manualFallback?.planId ?? (qSlots.length === 0 ? fallbackPlanWindow?.planId ?? null : null);
+        const sourceWindowId = chosenLink?.windowId ?? manualFallback?.windowId ?? (qSlots.length === 0 ? fallbackPlanWindow?.windowId ?? null : null);
+
+        return {
+          questionKey: question.questionKey,
+          questionText: question.questionText,
+          promptSetId: fixedQuestionCoverage.promptSetId!,
+          promptSetVersion: fixedQuestionCoverage.promptSetVersion!,
+          clusterId: question.cluster?.id ?? null,
+          plannedSlots: uniqueSlotIds.size,
+          eligibleSamples,
+          missingReason,
+          metricReasons: {
+            mentioned: resolveMetricReason("mentioned", metricCellIndex.get("mentioned")?.get(question.questionKey) ?? 0, hasOfficialWebsite, eligibleSamples, missingReason, qEligibleSamples),
+            recommended: resolveMetricReason("recommended", metricCellIndex.get("recommended")?.get(question.questionKey) ?? 0, hasOfficialWebsite, eligibleSamples, missingReason, qEligibleSamples),
+            officialSiteCited: resolveMetricReason("officialSiteCited", metricCellIndex.get("officialSiteCited")?.get(question.questionKey) ?? 0, hasOfficialWebsite, eligibleSamples, missingReason, qEligibleSamples),
+            ownedPageCited: resolveMetricReason("ownedPageCited", metricCellIndex.get("ownedPageCited")?.get(question.questionKey) ?? 0, hasOfficialWebsite, eligibleSamples, missingReason, qEligibleSamples),
+          },
+          sourceRunId: chosenSlot?.runId ?? null,
+          sourceSlotId: chosenSlot?.slotId ?? null,
+          sourcePlanId,
+          sourceWindowId,
+          hasScopedObservations: allObservationsByQuestion.has(question.questionKey),
+        };
+      });
+  }
   const primaryIds = new Set(metrics.sampleIds);
   const clusters = new Map<string, AnswerCluster | null>();
   const frozenQuestions = new Map<string, OverviewPayload["answers"][number]["frozenQuestion"]>();
@@ -544,10 +920,11 @@ async function readOverviewForOwner(
     conditionNotFound,
     conditionOptions,
     activeCondition,
-    questionClusters: summarizeQuestionClusters(metrics.metrics, clusters),
+    questionClusters: summarizeQuestionClusters(metrics.metrics, clusters, clustersByQuestion),
     recommendationRepeats: summarizeRecommendationRepeats(recommendationSlots),
     coverage,
     searchEligibility,
+    fixedQuestionCoverage,
     collection,
     answers,
     suggestions,

@@ -40,13 +40,31 @@ export type OverviewSample = {
   hasOfficialWebsite: boolean;
 };
 
+export type QuestionMissingReason =
+  | "slot_failed"
+  | "pending_ingest"
+  | "slot_pending"
+  | "plan_pending"
+  | "draft_or_incomplete"
+  | "protocol_ineligible"
+  | "citation_incomplete"
+  | "ownership_unknown"
+  | "analysis_unknown"
+  | "official_website_not_applicable";
+
+export type FixedQuestionDefinition = {
+  questionKey: string;
+  questionText: string;
+  cluster?: AnswerCluster | null;
+};
+
 export type RateBreakdown = {
   status: "ready" | "na";
   reason: string | null;
   equalWeight: number | null;
   pooled: { numerator: number; denominator: number; rate: number | null };
   coveredQuestions: number;
-  fixedQuestions: number;
+  fixedQuestions: number | null;
   unknownRatio: number | null;
   judgedCount: number;
   consideredCount: number;
@@ -190,9 +208,10 @@ function rate(numerator: number, denominator: number): number | null {
 
 function blankRate(
   reason: string,
-  fixedQuestions: number,
+  fixedQuestions: number | null,
   consideredCount: number,
   citationComplete: number | null,
+  perQuestion: RateBreakdown["perQuestion"] = [],
 ): RateBreakdown {
   return {
     status: "na",
@@ -206,11 +225,16 @@ function blankRate(
     consideredCount,
     citationComplete,
     citationJudged: citationComplete == null ? null : 0,
-    perQuestion: [],
+    perQuestion,
   };
 }
 
-function buildMetric(samples: OverviewSample[], kind: MetricKind, hasOfficialWebsite: boolean): RateBreakdown {
+function buildMetric(
+  samples: OverviewSample[],
+  kind: MetricKind,
+  hasOfficialWebsite: boolean,
+  fixedRoster: readonly FixedQuestionDefinition[] | null = null,
+): RateBreakdown {
   const cites = kind === "officialSiteCited" || kind === "ownedPageCited";
   const population = kind === "officialSiteCited"
     ? samples.filter((item) => item.hasOfficialWebsite)
@@ -218,17 +242,45 @@ function buildMetric(samples: OverviewSample[], kind: MetricKind, hasOfficialWeb
   const consideredCount = population.length;
   const citationComplete = population.filter((item) => item.citationSetState === "complete").length;
   const citationFields = cites ? citationComplete : null;
+  const fixedCount = fixedRoster ? fixedRoster.length : null;
 
   if (kind === "officialSiteCited" && !hasOfficialWebsite) {
-    return blankRate("official-website-not-applicable", 0, 0, 0);
+    const emptyRows: RateBreakdown["perQuestion"] = fixedRoster
+      ? [...fixedRoster]
+        .sort((a, b) => a.questionKey.localeCompare(b.questionKey))
+        .map((question) => ({
+          questionKey: question.questionKey,
+          questionText: question.questionText,
+          numerator: 0,
+          denominator: 0,
+          rate: null,
+          unknown: 0,
+          sampleIds: [],
+        }))
+      : [];
+    return blankRate("official-website-not-applicable", fixedCount, 0, 0, emptyRows);
   }
 
   const byQuestion = new Map<string, OverviewSample[]>();
+  const questionTexts = new Map<string, string>();
+  if (fixedRoster !== null) {
+    for (const question of fixedRoster) {
+      if (!byQuestion.has(question.questionKey)) {
+        byQuestion.set(question.questionKey, []);
+      }
+      if (!questionTexts.has(question.questionKey)) {
+        questionTexts.set(question.questionKey, question.questionText);
+      }
+    }
+  }
   for (const sample of population) {
     if (cites && sample.citationSetState !== "complete") continue;
     const list = byQuestion.get(sample.questionKey) ?? [];
     list.push(sample);
     byQuestion.set(sample.questionKey, list);
+    if (!questionTexts.has(sample.questionKey)) {
+      questionTexts.set(sample.questionKey, sample.questionText);
+    }
   }
 
   const perQuestion: RateBreakdown["perQuestion"] = [];
@@ -265,7 +317,7 @@ function buildMetric(samples: OverviewSample[], kind: MetricKind, hasOfficialWeb
     }
     perQuestion.push({
       questionKey,
-      questionText: group[0]?.questionText ?? questionKey,
+      questionText: questionTexts.get(questionKey) ?? group[0]?.questionText ?? questionKey,
       numerator,
       denominator,
       rate: questionRate,
@@ -296,7 +348,7 @@ function buildMetric(samples: OverviewSample[], kind: MetricKind, hasOfficialWeb
       equalWeight: null,
       pooled: { numerator: 0, denominator: 0, rate: null },
       coveredQuestions: 0,
-      fixedQuestions: byQuestion.size,
+      fixedQuestions: fixedCount,
       unknownRatio,
       ...shared,
     };
@@ -308,7 +360,7 @@ function buildMetric(samples: OverviewSample[], kind: MetricKind, hasOfficialWeb
     equalWeight: equalSum / equalCount,
     pooled: { numerator: pooledNum, denominator: pooledDen, rate: rate(pooledNum, pooledDen) },
     coveredQuestions: equalCount,
-    fixedQuestions: byQuestion.size,
+    fixedQuestions: fixedCount,
     unknownRatio,
     ...shared,
   };
@@ -317,14 +369,15 @@ function buildMetric(samples: OverviewSample[], kind: MetricKind, hasOfficialWeb
 export function aggregateOverviewMetrics(
   samples: OverviewSample[],
   hasOfficialWebsite = samples.some((sample) => sample.hasOfficialWebsite),
+  fixedRoster: readonly FixedQuestionDefinition[] | null = null,
 ): OverviewMetrics {
   const eligible = samples.filter(isEligible);
   const primary = eligible.filter(isPrimaryQuestion);
   const metrics = {
-    mentioned: buildMetric(primary, "mentioned", hasOfficialWebsite),
-    recommended: buildMetric(primary, "recommended", hasOfficialWebsite),
-    officialSiteCited: buildMetric(primary, "officialSiteCited", hasOfficialWebsite),
-    ownedPageCited: buildMetric(primary, "ownedPageCited", hasOfficialWebsite),
+    mentioned: buildMetric(primary, "mentioned", hasOfficialWebsite, fixedRoster),
+    recommended: buildMetric(primary, "recommended", hasOfficialWebsite, fixedRoster),
+    officialSiteCited: buildMetric(primary, "officialSiteCited", hasOfficialWebsite, fixedRoster),
+    ownedPageCited: buildMetric(primary, "ownedPageCited", hasOfficialWebsite, fixedRoster),
   } satisfies Record<MetricKind, RateBreakdown>;
 
   const sampleIds = primary.map((item) => item.observationId);
@@ -347,10 +400,15 @@ export function aggregateOverviewMetrics(
 export function summarizeQuestionClusters(
   metrics: OverviewMetrics["metrics"],
   clustersByObservation: ReadonlyMap<string, AnswerCluster | null>,
+  clustersByQuestion?: ReadonlyMap<string, AnswerCluster | null>,
 ): QuestionClusterSummary[] {
   const groups = new Map<string | null, { cluster: AnswerCluster | null; questions: QuestionMetricRow[] }>();
   const questionClusters = new Map<string, AnswerCluster | null>();
   for (const question of metrics.mentioned.perQuestion) {
+    if (question.sampleIds.length === 0) {
+      questionClusters.set(question.questionKey, clustersByQuestion?.get(question.questionKey) ?? null);
+      continue;
+    }
     const cluster = clustersByObservation.get(question.sampleIds[0]) ?? null;
     // A single fixed question can span versions. Conflicting assignments leave it unassigned.
     const agrees = cluster && question.sampleIds.every((id) => clustersByObservation.get(id)?.id === cluster.id);

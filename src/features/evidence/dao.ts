@@ -158,6 +158,9 @@ const overviewContextSchema = z.object({
   latestPromptSetId: sqlText,
   protocolPins: sqlCount,
   protocolPinAt: sqlText,
+  monitoringSlots: sqlCount,
+  monitoringSlotStamp: sqlCount,
+  dueRuns: sqlCount,
 });
 
 const nullableMinor = z.preprocess(
@@ -391,7 +394,12 @@ export function answerListContextQuery(ownerId: string, brandId: string, observa
 
 export function overviewPlanLinkQuery(ownerId: string, brandId: string) {
   return {
-    sql: `SELECT d.slot_id AS "planSlotId", r.id AS "runId", d.channel_id AS "channelId",
+    sql: `SELECT d.slot_id AS "planSlotId", d.plan_id AS "planId", d.window_id AS "windowId",
+            d.kind AS "kind", d.status AS "dueStatus",
+            d.prompt_set_id AS "sheetPromptSetId", d.prompt_set_version AS "sheetPromptSetVersion",
+            d.prompt_ids_json AS "promptIdsJson",
+            r.id AS "runId", d.channel_id AS "channelId",
+            r.prompt_set_id AS "runPromptSetId", r.prompt_set_version AS "runPromptSetVersion",
             r.region AS "region", r.requested_network_mode AS "requestedNetworkMode",
             r.search_policy AS "runSearchPolicy",
             p.protocol_id AS "protocolId",
@@ -412,6 +420,52 @@ export function overviewPlanLinkQuery(ownerId: string, brandId: string) {
           WHERE d.owner_id = ? AND d.brand_id = ?
           ORDER BY d.slot_id ASC, d.id ASC`,
     values: [ownerId, brandId] as QueryValue[],
+  };
+}
+
+export function scopedMonitoringSlotsQuery(input: ScopedObservationInput) {
+  const values: QueryValue[] = [input.ownerId, input.brandId, input.sourceMode];
+  const filters = [
+    "r.owner_id = ?",
+    "r.brand_id = ?",
+    "r.track = ?",
+  ];
+  if (input.region) {
+    filters.push("r.region = ?");
+    values.push(input.region);
+  }
+  if (input.requestedNetworkMode) {
+    filters.push("r.requested_network_mode = ?");
+    values.push(input.requestedNetworkMode);
+  }
+  if (input.channel && input.channel !== unknownOfficialChannel) {
+    const [channelId, version] = input.channel.split("@");
+    filters.push("s.channel_id = ?", "s.channel_version = ?");
+    values.push(channelId, Number(version));
+  }
+  if (input.channelId) {
+    filters.push("s.channel_id = ?");
+    values.push(input.channelId);
+  }
+  return {
+    sql: `SELECT s.id AS "slotId", r.id AS "runId", r.status AS "runStatus", r.created_at AS "runCreatedAt",
+            s.question_id AS "questionId", s.natural_question AS "naturalQuestion",
+            s.channel_id AS "channelId", s.channel_version AS "channelVersion",
+            s.status AS "slotStatus", s.adopted_attempt_id AS "adoptedAttemptId",
+            r.prompt_set_id AS "promptSetId", r.prompt_set_version AS "promptSetVersion",
+            r.requested_network_mode AS "requestedNetworkMode", r.search_policy AS "runSearchPolicy",
+            p.protocol_id AS "protocolId", p.version AS "protocolVersion",
+            p.search_policy AS "protocolSearchPolicy", p.search_required AS "searchRequired",
+            cv.native_search AS "channelNativeSearch"
+          FROM monitoring_slot s
+          JOIN monitoring_run r ON r.id = s.run_id AND r.brand_id = s.brand_id
+          LEFT JOIN capability_version cv ON cv.channel_id = s.channel_id AND cv.version = s.channel_version
+          LEFT JOIN run_protocol_pin pin ON pin.run_id = r.id AND pin.brand_id = r.brand_id AND pin.owner_id = r.owner_id
+          LEFT JOIN sampling_protocol p ON p.protocol_id = pin.protocol_id AND p.version = pin.version
+            AND p.brand_id = r.brand_id AND p.owner_id = r.owner_id AND p.status = 'frozen'
+          WHERE ${filters.join(" AND ")}
+          ORDER BY r.created_at DESC, s.id ASC`,
+    values,
   };
 }
 
@@ -880,7 +934,13 @@ export class EvidenceDao {
               (SELECT p.id FROM prompt_set p WHERE p.brand_id = b.id
                  ORDER BY p.created_at DESC, p.id DESC LIMIT 1) AS "latestPromptSetId",
               (SELECT COUNT(*) FROM run_protocol_pin pin WHERE pin.brand_id = b.id AND pin.owner_id = b.owner_id) AS "protocolPins",
-              (SELECT COALESCE(MAX(pin.created_at), '') FROM run_protocol_pin pin WHERE pin.brand_id = b.id AND pin.owner_id = b.owner_id) AS "protocolPinAt"
+              (SELECT COALESCE(MAX(pin.created_at), '') FROM run_protocol_pin pin WHERE pin.brand_id = b.id AND pin.owner_id = b.owner_id) AS "protocolPinAt",
+              (SELECT COUNT(*) FROM monitoring_slot ms WHERE ms.brand_id = b.id) AS "monitoringSlots",
+              (SELECT COALESCE(SUM(CASE ms.status
+                 WHEN 'queued' THEN 1 WHEN 'running' THEN 2 WHEN 'paused' THEN 4 WHEN 'succeeded' THEN 8
+                 WHEN 'failed' THEN 16 WHEN 'cancelled' THEN 32 WHEN 'reconciliation_required' THEN 64 ELSE 128 END), 0)
+                 FROM monitoring_slot ms WHERE ms.brand_id = b.id) AS "monitoringSlotStamp",
+              (SELECT COUNT(*) FROM sampling_due_run d WHERE d.brand_id = b.id AND d.owner_id = b.owner_id) AS "dueRuns"
        FROM brand b
        LEFT JOIN brand_version v ON v.brand_id = b.id AND v.version = b.entity_version
        WHERE b.owner_id = ? AND b.id = ? AND b.frozen_at IS NULL`,
@@ -918,6 +978,9 @@ export class EvidenceDao {
       parsed.latestPromptSetId,
       parsed.protocolPins,
       parsed.protocolPinAt,
+      parsed.monitoringSlots,
+      parsed.monitoringSlotStamp,
+      parsed.dueRuns,
     ].join("|");
     return {
       name: parsed.name ?? brandId,
@@ -933,9 +996,18 @@ export class EvidenceDao {
     const rows = await this.query(built.sql, built.values);
     return z.array(z.object({
       planSlotId: brandIdSchema,
+      planId: brandIdSchema,
+      windowId: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      kind: z.enum(["official", "manual"]),
+      dueStatus: z.enum(["reserved", "registered", "accepted", "sheet"]),
+      sheetPromptSetId: brandIdSchema.nullable(),
+      sheetPromptSetVersion: z.coerce.number().int().positive().nullable(),
+      promptIdsJson: z.string().nullable(),
       runId: brandIdSchema.nullable(),
       channelId: z.string(),
       channelVersion: z.coerce.number().int().positive().nullable(),
+      runPromptSetId: brandIdSchema.nullable(),
+      runPromptSetVersion: z.coerce.number().int().positive().nullable(),
       region: z.string().nullable(),
       requestedNetworkMode: z.enum(networkModes).nullable(),
       runSearchPolicy: searchPolicySchema.nullable().catch(null),
@@ -943,6 +1015,33 @@ export class EvidenceDao {
       protocolVersion: z.coerce.number().int().positive().nullable(),
       protocolSearchPolicy: searchPolicySchema.nullable().catch(null),
       searchRequired: z.preprocess((value) => Number(value) === 1, z.boolean()),
+    })).parse(rows);
+  }
+
+  async listScopedMonitoringSlots(input: ScopedObservationInput) {
+    if (input.channel === unknownOfficialChannel) return [];
+    const built = scopedMonitoringSlotsQuery(input);
+    const rows = await this.query(built.sql, built.values);
+    return z.array(z.object({
+      slotId: brandIdSchema,
+      runId: brandIdSchema,
+      runStatus: z.enum(["queued", "running", "paused", "succeeded", "partial", "failed", "cancelled"]),
+      runCreatedAt: z.iso.datetime({ precision: 3 }),
+      questionId: brandIdSchema,
+      naturalQuestion: z.coerce.number().int().min(0).max(1),
+      channelId: z.string().min(1).max(64),
+      channelVersion: z.coerce.number().int().positive(),
+      slotStatus: z.enum(["queued", "running", "paused", "succeeded", "failed", "cancelled", "reconciliation_required"]),
+      adoptedAttemptId: brandIdSchema.nullable(),
+      promptSetId: brandIdSchema,
+      promptSetVersion: z.coerce.number().int().positive(),
+      requestedNetworkMode: z.enum(networkModes),
+      runSearchPolicy: searchPolicySchema.nullable().catch(null),
+      protocolId: brandIdSchema.nullable(),
+      protocolVersion: z.coerce.number().int().positive().nullable(),
+      protocolSearchPolicy: searchPolicySchema.nullable().catch(null),
+      searchRequired: z.preprocess((value) => Number(value) === 1, z.boolean()),
+      channelNativeSearch: z.string().nullable(),
     })).parse(rows);
   }
 

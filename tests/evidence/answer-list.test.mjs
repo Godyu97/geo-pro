@@ -439,14 +439,16 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(overview.sampleCount, 5);
     assert.deepEqual(overview.answers.map((answer) => answer.observationId).sort(), [install, maintain, budget, parts, unassigned].sort());
     assert.equal(overview.metrics.recommended.equalWeight, 0.5);
-    assert.equal(overview.metrics.recommended.fixedQuestions, 5);
+    assert.equal(overview.metrics.recommended.fixedQuestions, null);
+    assert.equal(overview.fixedQuestionCoverage.status, "unknown");
+    assert.equal(overview.fixedQuestionCoverage.reason, "unlinked-legacy-records");
     const clusters = new Map(overview.questionClusters.map((row) => [row.cluster?.id ?? null, row]));
     const rates = (id) => Object.values(clusters.get(id).metrics).map((metric) => [metric.equalWeight, metric.coveredQuestions]);
     assert.deepEqual(rates(installCluster), [[1, 2], [0.5, 2], [0.5, 2]]);
     assert.deepEqual(rates(budgetCluster), [[1, 1], [1, 1], [0, 1]]);
     assert.deepEqual(rates(null), [[0, 1], [0, 1], [1, 1]]);
     const clusterQuestions = [...clusters.values()].flatMap((row) => row.questionKeys);
-    assert.equal(clusterQuestions.length, overview.metrics.recommended.fixedQuestions);
+    assert.equal(clusterQuestions.length, overview.metrics.recommended.perQuestion.length);
     assert.equal(new Set(clusterQuestions).size, clusterQuestions.length);
 
     const context = await readAnswerListContext(db, owner, brand, [...overview.answers.map((answer) => answer.observationId), foreign]);

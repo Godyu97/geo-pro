@@ -190,6 +190,31 @@ export async function WorkspaceHomePanel({
 
       {selectionBlocked ? null : <div className="space-y-3">
         <h3 className="text-base font-semibold">{dashboard("metricsTitle")}</h3>
+        {view.fixedQuestionCoverage.status === "unknown" && view.sampleCount > 0 ? (
+          <p role="status" className="break-words rounded-xl border border-amber-300 bg-amber-50/70 px-4 py-2.5 text-xs leading-5 text-amber-900">
+            {view.fixedQuestionCoverage.reason === "multiple-prompt-sets"
+              ? overview("fixedCoverageMultipleHint")
+              : view.fixedQuestionCoverage.reason === "frozen-set-unavailable"
+                ? overview("fixedCoverageUnavailableHint")
+                : overview("fixedCoverageUnknownHint")}
+          </p>
+        ) : view.fixedQuestionCoverage.status === "known" && view.fixedQuestionCoverage.questions.some((q) => q.missingReason !== null) ? (
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-secondary/70 px-4 py-2.5 text-xs leading-5">
+            <p className="min-w-0 break-words font-medium">
+              {overview("fixedCoverageKnownBanner", {
+                version: formatNumber(locale, view.fixedQuestionCoverage.promptSetVersion ?? 1),
+                fixed: formatNumber(locale, view.fixedQuestionCoverage.fixedCount ?? 0),
+              })}
+            </p>
+            <Link
+              href={overviewScopePath("/dashboard/monitoring/overview", homeChannelScope)}
+              prefetch={false}
+              className="shrink-0 font-medium text-primary underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {overview("openConditionOverview")}
+            </Link>
+          </div>
+        ) : null}
         <div className="grid gap-4 lg:grid-cols-4">
           <CoverageCard
             title={overview("coverageTitle")}
@@ -252,16 +277,31 @@ export async function WorkspaceHomePanel({
           />
           {metrics.map(([key, metric]) => {
             const labels = homeMetricLabels(overview, locale, metric);
+            const noWebsite = key === "officialCiteRate" && !view.scope.hasOfficialWebsite;
+            const equalWeightHint = noWebsite
+              ? overview("officialNa")
+              : metric.fixedQuestions === null
+                ? overview("equalWeightHintUnknown", {
+                  covered: formatNumber(locale, metric.coveredQuestions),
+                })
+                : overview("equalWeightHint", {
+                  covered: formatNumber(locale, metric.coveredQuestions),
+                  fixed: formatNumber(locale, metric.fixedQuestions),
+                });
+            const missingCount = !noWebsite && metric.fixedQuestions !== null
+              ? Math.max(0, metric.fixedQuestions - metric.coveredQuestions)
+              : 0;
             return (
               <MetricCard
                 key={key}
                 title={overview(key)}
                 metric={metric}
                 locale={locale}
-                equalWeightHint={overview("equalWeightHint", {
-                  covered: formatNumber(locale, metric.coveredQuestions),
-                  fixed: formatNumber(locale, metric.fixedQuestions),
-                })}
+                equalWeightHint={equalWeightHint}
+                coverageHint={!noWebsite && metric.status === "na" ? equalWeightHint : null}
+                missingHint={missingCount > 0 && metric.status === "ready"
+                  ? overview("missingQuestionsLine", { count: formatNumber(locale, missingCount) })
+                  : null}
                 pooledHint={overview("pooledHint", {
                   rate: formatRate(locale, metric.pooled.rate),
                   num: formatNumber(locale, metric.pooled.numerator),

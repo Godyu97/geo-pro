@@ -724,6 +724,242 @@ test("evidence scope stays on overview, answers and detail in both locales", asy
         }
       }
     });
+
+    await test.step("Fixed-question coverage retains missing, failed, partial-citation and zero-eligible rows and keeps legacy unknown", async () => {
+      const fxChannelId = randomUUID();
+      const fxChannel = `${fxChannelId}@1`;
+      const fxPartialChannelId = randomUUID();
+      const fxPartialChannel = `${fxPartialChannelId}@1`;
+      const fxZeroChannelId = randomUUID();
+      const fxZeroChannel = `${fxZeroChannelId}@1`;
+      const fxSetId = randomUUID();
+      const fxClusterId = randomUUID();
+      const q1 = randomUUID();
+      const q2 = randomUUID();
+      const q3 = randomUUID();
+      const fxRunId = randomUUID();
+      const fxFailedSlotId = randomUUID();
+      const fxFailedSlotId2 = randomUUID();
+      const sql = postgres(localDatabaseURL(), { max: 1 });
+      try {
+        try {
+          for (const chId of [fxChannelId, fxPartialChannelId, fxZeroChannelId]) {
+            await sql`insert into capability_channel (id, vendor_id, kind, created_at)
+              values (${chId}, 'fx-cov-fixture', 'model_api', ${day})`;
+            await sql`insert into capability_version (
+              channel_id, version, operation_id, fingerprint, actor_id, reason, status, display_name,
+              product_entry, mode, model_version, availability, search_required, citation_capability,
+              region_target, region_actual, limits_summary, sop_summary, verified_at, expires_at, public_visible, changed_at
+            ) values (
+              ${chId}, 1, ${randomUUID()}, ${sha(`fx-${chId}`)}, ${userId}, 'verification', 'verified',
+              'Fixed Coverage API', 'official-responses', 'official-api', 'fixture-model', 'up',
+              0, 'complete', 'CN', 'unknown', '', '', ${day}, '2027-12-01T00:00:00.000Z', 0, ${day}
+            )`;
+          }
+          await sql`insert into prompt_set (brand_id, id, set_id, version, entity_version, region, language, content, created_at)
+            values (${brandId!}, ${fxSetId}, ${fxSetId}, 1, 1, 'CN', 'zh-CN', ${JSON.stringify({
+              clusters: [{ id: fxClusterId, audience: "买家", intent: "选型", primaryPage: "", conversionAction: "" }],
+              questions: [
+                { id: q1, clusterId: fxClusterId, text: "固定覆盖题一", source: "manual", sourceNote: "", type: "discovery", stage: "awareness", region: "CN", language: "zh-CN", status: "confirmed", acceptSimilar: false, primary: true },
+                { id: q2, clusterId: fxClusterId, text: "固定覆盖题二", source: "manual", sourceNote: "", type: "discovery", stage: "awareness", region: "CN", language: "zh-CN", status: "confirmed", acceptSimilar: false, primary: true },
+                { id: q3, clusterId: fxClusterId, text: "固定覆盖题三", source: "manual", sourceNote: "", type: "discovery", stage: "awareness", region: "CN", language: "zh-CN", status: "confirmed", acceptSimilar: false, primary: true },
+              ],
+            })}, ${day})`;
+
+          // 1) AC-M0-07-2: Q1 1/2, Q2 3/3, Q3 failed -> 75.0%, pooled 4/5 (80.0%), coverage 2/3
+          await sql`insert into monitoring_run (
+            id, brand_id, owner_id, operation_id, fingerprint, track, prompt_set_id, prompt_set_version,
+            repeat_count, question_count, natural_count, channel_count, slot_count, region, language,
+            requested_network_mode, currency, upper_minor, estimate_high_minor, customer_payable_minor,
+            status, sampling_complete, created_at
+          ) values (
+            ${fxRunId}, ${brandId!}, ${userId}, ${randomUUID()}, ${sha(fxRunId)}, 'model_api', ${fxSetId}, 1,
+            2, 3, 3, 1, 6, 'CN', 'zh-CN', 'off', 'CNY', 10, 60, 0, 'partial', 1, ${day}
+          )`;
+          const samples1: Array<[string, string, number, string, string]> = [
+            [q1, "固定覆盖题一", 1, "true", "complete"],
+            [q1, "固定覆盖题一", 2, "false", "complete"],
+            [q2, "固定覆盖题二", 1, "true", "complete"],
+            [q2, "固定覆盖题二", 2, "true", "complete"],
+          ];
+          for (const [qId, qText, repeatIndex, rec, citState] of samples1) {
+            const slotId = randomUUID();
+            const attemptId = randomUUID();
+            const obsId = randomUUID();
+            await sql`insert into monitoring_slot (
+              id, run_id, brand_id, question_id, natural_question, channel_id, channel_version,
+              repeat_index, status, created_at, adopted_attempt_id, late
+            ) values (${slotId}, ${fxRunId}, ${brandId!}, ${qId}, 1, ${fxChannelId}, 1, ${repeatIndex}, 'succeeded', ${day}, ${attemptId}, 0)`;
+            await sql`insert into monitoring_attempt (
+              id, slot_id, run_id, brand_id, kind, ordinal, transport, synthetic, disposition, raw_text, cost_state, receipt, created_at
+            ) values (${attemptId}, ${slotId}, ${fxRunId}, ${brandId!}, 'sampling', 1, 'official_api', 0, 'adopted', '固定覆盖回答。', 'none', ${JSON.stringify({ responseId: "resp", reportedModel: { state: "not_provided" }, networkTrigger: "not_triggered", citationSetState: citState, citations: [] })}, ${day})`;
+            await sql`insert into answer_observation (
+              id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
+              fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state,
+              evidence_state, created_at, target_region, observed_region, new_session, product_mode, network_trigger
+            ) values (${obsId}, ${brandId!}, ${userId}, ${slotId}, ${attemptId}, 'model_api', 'official_api', ${qText}, '固定覆盖回答。', ${sha(obsId)}, ${day}, 'CN', 'zh-CN', 'off', 1, ${citState}, 'complete', ${day}, 'CN', 'unknown', 'true', 'unknown', 'not_triggered')`;
+            await sql`insert into answer_analysis_version (
+              id, observation_id, brand_id, version, entity_version, rule_version, mentioned, recommended,
+              official_site_cited, status, created_at
+            ) values (${randomUUID()}, ${obsId}, ${brandId!}, 1, 1, 's-m0-06-v2', 'true', ${rec}, 'false', 'classified', ${day})`;
+          }
+          await sql`insert into monitoring_slot (
+            id, run_id, brand_id, question_id, natural_question, channel_id, channel_version,
+            repeat_index, status, created_at, adopted_attempt_id, late
+          ) values (${fxFailedSlotId}, ${fxRunId}, ${brandId!}, ${q3}, 1, ${fxChannelId}, 1, 1, 'failed', ${day}, null, 0)`;
+          await sql`insert into monitoring_slot (
+            id, run_id, brand_id, question_id, natural_question, channel_id, channel_version,
+            repeat_index, status, created_at, adopted_attempt_id, late
+          ) values (${fxFailedSlotId2}, ${fxRunId}, ${brandId!}, ${q3}, 1, ${fxChannelId}, 1, 2, 'failed', ${day}, null, 0)`;
+          // Third sample for Q2 in a separate 1-question run so Q2 is 3/3 (AC-M0-07-2)
+          const fxQ2RunId = randomUUID();
+          const fxQ2SlotId = randomUUID();
+          const fxQ2AttemptId = randomUUID();
+          const fxQ2ObsId = randomUUID();
+          await sql`insert into monitoring_run (
+            id, brand_id, owner_id, operation_id, fingerprint, track, prompt_set_id, prompt_set_version,
+            repeat_count, question_count, natural_count, channel_count, slot_count, region, language,
+            requested_network_mode, currency, upper_minor, estimate_high_minor, customer_payable_minor,
+            status, sampling_complete, created_at
+          ) values (
+            ${fxQ2RunId}, ${brandId!}, ${userId}, ${randomUUID()}, ${sha(fxQ2RunId)}, 'model_api', ${fxSetId}, 1,
+            1, 1, 1, 1, 1, 'CN', 'zh-CN', 'off', 'CNY', 10, 10, 0, 'succeeded', 1, ${day}
+          )`;
+          await sql`insert into monitoring_slot (
+            id, run_id, brand_id, question_id, natural_question, channel_id, channel_version,
+            repeat_index, status, created_at, adopted_attempt_id, late
+          ) values (${fxQ2SlotId}, ${fxQ2RunId}, ${brandId!}, ${q2}, 1, ${fxChannelId}, 1, 1, 'succeeded', ${day}, ${fxQ2AttemptId}, 0)`;
+          await sql`insert into monitoring_attempt (
+            id, slot_id, run_id, brand_id, kind, ordinal, transport, synthetic, disposition, raw_text, cost_state, receipt, created_at
+          ) values (${fxQ2AttemptId}, ${fxQ2SlotId}, ${fxQ2RunId}, ${brandId!}, 'sampling', 1, 'official_api', 0, 'adopted', '固定覆盖回答。', 'none', ${JSON.stringify({ responseId: "resp", reportedModel: { state: "not_provided" }, networkTrigger: "not_triggered", citationSetState: "complete", citations: [] })}, ${day})`;
+          await sql`insert into answer_observation (
+            id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
+            fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state,
+            evidence_state, created_at, target_region, observed_region, new_session, product_mode, network_trigger
+          ) values (${fxQ2ObsId}, ${brandId!}, ${userId}, ${fxQ2SlotId}, ${fxQ2AttemptId}, 'model_api', 'official_api', '固定覆盖题二', '固定覆盖回答。', ${sha(fxQ2ObsId)}, ${day}, 'CN', 'zh-CN', 'off', 1, 'complete', 'complete', ${day}, 'CN', 'unknown', 'true', 'unknown', 'not_triggered')`;
+          await sql`insert into answer_analysis_version (
+            id, observation_id, brand_id, version, entity_version, rule_version, mentioned, recommended,
+            official_site_cited, status, created_at
+          ) values (${randomUUID()}, ${fxQ2ObsId}, ${brandId!}, 1, 1, 's-m0-06-v2', 'true', 'true', 'false', 'classified', ${day})`;
+
+          // 2) Partial citation: mentioned 3/3, officialSiteCited 2/3
+          const partialRunId = randomUUID();
+          await sql`insert into monitoring_run (
+            id, brand_id, owner_id, operation_id, fingerprint, track, prompt_set_id, prompt_set_version,
+            repeat_count, question_count, natural_count, channel_count, slot_count, region, language,
+            requested_network_mode, currency, upper_minor, estimate_high_minor, customer_payable_minor,
+            status, sampling_complete, created_at
+          ) values (
+            ${partialRunId}, ${brandId!}, ${userId}, ${randomUUID()}, ${sha(partialRunId)}, 'model_api', ${fxSetId}, 1,
+            1, 3, 3, 1, 3, 'CN', 'zh-CN', 'off', 'CNY', 10, 30, 0, 'succeeded', 1, ${day}
+          )`;
+          for (const [qId, qText, citState, cited] of [
+            [q1, "固定覆盖题一", "complete", "true"],
+            [q2, "固定覆盖题二", "complete", "false"],
+            [q3, "固定覆盖题三", "partial", "false"],
+          ] as const) {
+            const slotId = randomUUID();
+            const attemptId = randomUUID();
+            const obsId = randomUUID();
+            await sql`insert into monitoring_slot (
+              id, run_id, brand_id, question_id, natural_question, channel_id, channel_version,
+              repeat_index, status, created_at, adopted_attempt_id, late
+            ) values (${slotId}, ${partialRunId}, ${brandId!}, ${qId}, 1, ${fxPartialChannelId}, 1, 1, 'succeeded', ${day}, ${attemptId}, 0)`;
+            await sql`insert into monitoring_attempt (
+              id, slot_id, run_id, brand_id, kind, ordinal, transport, synthetic, disposition, raw_text, cost_state, receipt, created_at
+            ) values (${attemptId}, ${slotId}, ${partialRunId}, ${brandId!}, 'sampling', 1, 'official_api', 0, 'adopted', '引用覆盖回答。', 'none', ${JSON.stringify({ responseId: "resp", reportedModel: { state: "not_provided" }, networkTrigger: "not_triggered", citationSetState: citState, citations: [] })}, ${day})`;
+            await sql`insert into answer_observation (
+              id, brand_id, owner_id, slot_id, attempt_id, source_mode, capture_method, question_text, answer_text,
+              fingerprint, captured_at, region, language, requested_network_mode, entity_version, citation_set_state,
+              evidence_state, created_at, target_region, observed_region, new_session, product_mode, network_trigger
+            ) values (${obsId}, ${brandId!}, ${userId}, ${slotId}, ${attemptId}, 'model_api', 'official_api', ${qText}, '引用覆盖回答。', ${sha(obsId)}, ${day}, 'CN', 'zh-CN', 'off', 1, ${citState}, 'complete', ${day}, 'CN', 'unknown', 'true', 'unknown', 'not_triggered')`;
+            await sql`insert into answer_analysis_version (
+              id, observation_id, brand_id, version, entity_version, rule_version, mentioned, recommended,
+              official_site_cited, status, created_at
+            ) values (${randomUUID()}, ${obsId}, ${brandId!}, 1, 1, 's-m0-06-v2', 'true', 'true', ${cited}, 'classified', ${day})`;
+          }
+
+          // 3) Zero eligible answers with known frozen roster (all 3 failed)
+          const zeroRunId = randomUUID();
+          await sql`insert into monitoring_run (
+            id, brand_id, owner_id, operation_id, fingerprint, track, prompt_set_id, prompt_set_version,
+            repeat_count, question_count, natural_count, channel_count, slot_count, region, language,
+            requested_network_mode, currency, upper_minor, estimate_high_minor, customer_payable_minor,
+            status, sampling_complete, created_at
+          ) values (
+            ${zeroRunId}, ${brandId!}, ${userId}, ${randomUUID()}, ${sha(zeroRunId)}, 'model_api', ${fxSetId}, 1,
+            1, 3, 3, 1, 3, 'CN', 'zh-CN', 'off', 'CNY', 10, 30, 0, 'failed', 1, ${day}
+          )`;
+          for (const qId of [q1, q2, q3]) {
+            await sql`insert into monitoring_slot (
+              id, run_id, brand_id, question_id, natural_question, channel_id, channel_version,
+              repeat_index, status, created_at, adopted_attempt_id, late
+            ) values (${randomUUID()}, ${zeroRunId}, ${brandId!}, ${qId}, 1, ${fxZeroChannelId}, 1, 1, 'failed', ${day}, null, 0)`;
+          }
+        } finally {
+          await sql.end();
+        }
+
+        // zh-CN walkthrough for 2/3 failed-question coverage
+        await page.goto(`/dashboard/monitoring/overview?brandId=${brandId}&sourceMode=model_api&channel=${encodeURIComponent(fxChannel)}&region=CN&requestedNetworkMode=off`);
+        await expect(page.getByText(/冻结题集 v1 · 固定非品牌题 3 题/)).toBeVisible();
+        const recCard = page.getByRole("heading", { name: "推荐率", exact: true }).locator("..");
+        await expect(recCard).toContainText("75.0%");
+        await expect(recCard).toContainText("2/3");
+        await expect(recCard).toContainText("80.0%");
+        await expect(recCard).toContainText("4/5");
+        const q3Row = page.getByRole("rowheader", { name: "固定覆盖题三", exact: true }).locator("..");
+        await expect(q3Row).toContainText("N/A");
+        await expect(q3Row).toContainText("缺数 · 槽位失败");
+        await expect(q3Row.getByRole("link", { name: "查看原运行", exact: true })).toHaveAttribute(
+          "href",
+          new RegExp(`/dashboard/monitoring/runs/${fxRunId}.*#slot-(?:${fxFailedSlotId}|${fxFailedSlotId2})`),
+        );
+        const qTable = page.locator("#overview-question-table");
+        await qTable.focus();
+        await expect(qTable).toBeFocused();
+        for (const width of [375, 768, 1440]) {
+          await page.setViewportSize({ width, height: 900 });
+          await expectNoOverflow(page);
+        }
+
+        // en walkthrough
+        await page.getByLabel("界面语言", { exact: true }).selectOption("en");
+        await expect(page.locator("html")).toHaveAttribute("lang", "en");
+        await expect(page.getByText(/Frozen prompt set v1 · 3 fixed non-brand questions/)).toBeVisible();
+        await expect(page.getByRole("rowheader", { name: "固定覆盖题三", exact: true }).locator("..")).toContainText("Missing · Slot failed");
+        for (const width of [375, 768, 1440]) {
+          await page.setViewportSize({ width, height: 900 });
+          await expectNoOverflow(page);
+        }
+
+        // Partial citation: mention 3/3, official-site citation 2/3
+        await page.goto(`/dashboard/monitoring/overview?brandId=${brandId}&sourceMode=model_api&channel=${encodeURIComponent(fxPartialChannel)}&region=CN&requestedNetworkMode=off`);
+        await expect(page.getByRole("heading", { name: "Mention rate", exact: true }).locator("..")).toContainText("3/3");
+        await expect(page.getByRole("heading", { name: "Official-site citation rate", exact: true }).locator("..")).toContainText("2/3");
+        await expect(page.getByRole("rowheader", { name: "固定覆盖题三", exact: true }).locator("..")).toContainText("Incomplete citations");
+
+        // Zero eligible answers retains all 3 fixed rows
+        await page.goto(`/dashboard/monitoring/overview?brandId=${brandId}&sourceMode=model_api&channel=${encodeURIComponent(fxZeroChannel)}&region=CN&requestedNetworkMode=off`);
+        await expect(page.getByRole("heading", { name: "Recommendation rate", exact: true }).locator("..")).toContainText("0/3");
+        await expect(page.locator("#overview-question-table tbody tr")).toHaveCount(3);
+
+        // Legacy unlinked records show unknown coverage
+        await page.goto(`/dashboard/monitoring/overview?brandId=${brandId}&sourceMode=model_api&channel=unknown&region=CN&requestedNetworkMode=off`);
+        await expect(page.getByRole("status").filter({ hasText: /fixed-question coverage is unknown/i })).toBeVisible();
+        await expect(page.getByRole("heading", { name: "Recommendation rate", exact: true }).locator("..")).toContainText("fixed-question coverage unknown");
+      } finally {
+        const cleanSql = postgres(localDatabaseURL(), { max: 1 });
+        try {
+          for (const chId of [fxChannelId, fxPartialChannelId, fxZeroChannelId]) {
+            await cleanSql`delete from capability_version where channel_id = ${chId}`;
+            await cleanSql`delete from capability_channel where id = ${chId}`;
+          }
+        } finally {
+          await cleanSql.end();
+        }
+      }
+    });
   } finally {
     if (userId) cleanupAccount(userId, email, [channelId]);
   }

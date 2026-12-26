@@ -1,0 +1,268 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1280" width="1440" height="1280" role="img" aria-labelledby="title desc">
+  <title id="title">Issue #381 固定题覆盖与缺数原因设计图</title>
+  <desc id="desc">展示可解释概览与工作台首页如何按冻结非品牌固定题清单核算各指标覆盖、保留未采到或引用不完整题目及安全去向，涵盖零合格样本、历史未知覆盖、375px 窄屏回流、权限隔离与缓存规则。</desc>
+  <style>
+    text { font-family: Arial, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #1b2433; }
+    .mono { font-family: "SFMono-Regular", Consolas, monospace; }
+    .muted { fill: #526075; }
+    .primary { fill: #4f46c5; }
+    .sec-text { fill: #3730a3; }
+    .white { fill: #ffffff; }
+    .warn-text { fill: #92400e; }
+    .danger { fill: #b42318; }
+    .h1 { font-size: 20px; font-weight: 700; }
+    .h2 { font-size: 14px; font-weight: 700; }
+    .h3 { font-size: 13px; font-weight: 600; }
+    .body { font-size: 12px; }
+    .sm { font-size: 11px; }
+    .xs { font-size: 10px; }
+  </style>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="1440" height="1280" fill="#f4f6fb"/>
+
+  <!-- Top Header -->
+  <rect x="32" y="20" width="1376" height="58" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <rect x="48" y="35" width="28" height="28" rx="8" fill="#eceafd"/>
+  <text x="62" y="54" text-anchor="middle" class="sec-text h2">G</text>
+  <text x="88" y="45" class="h1">可解释概览 · 固定题覆盖保留未采到、未合格与引用不可判断题目 (#381)</text>
+  <text x="88" y="64" class="muted sm">设计基准：ui-visual-v1 · 仅使用字段名、空态与脱敏占位 · 无外链与脚本</text>
+  <rect x="1156" y="35" width="112" height="28" rx="8" fill="#eceafd"/>
+  <text x="1212" y="53" text-anchor="middle" class="sec-text sm" font-weight="600">zh-CN / en</text>
+  <rect x="1278" y="35" width="114" height="28" rx="8" fill="#eef1f8"/>
+  <text x="1335" y="53" text-anchor="middle" class="muted sm" font-weight="600">无外链静态稿</text>
+
+  <!-- PANEL A: Desktop 1440px /dashboard/monitoring/overview -->
+  <rect x="32" y="96" width="960" height="796" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="56" y="124" class="h2">A · 桌面端（1440px）· /dashboard/monitoring/overview</text>
+  <text x="56" y="142" class="muted sm">覆盖分母来自范围内已核验的冻结非品牌固定题清单，而非已筛剩的合格样本分组数</text>
+
+  <!-- Sub-state A1: Known frozen prompt set -->
+  <rect x="56" y="158" width="912" height="466" rx="12" fill="#fbfcfe" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="180" class="h3">A1 · 已定位单一冻结题集（主卡、问题簇与逐题表共享固定题分母 &lt;F&gt;）</text>
+
+  <!-- Metric Cards Row -->
+  <rect x="72" y="194" width="212" height="106" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="86" y="214" class="body" font-weight="600">计划覆盖（P / V / E）</text>
+  <text x="86" y="234" class="sm">有效覆盖 —%（V/P）</text>
+  <text x="86" y="252" class="sm">条件合格 —%（E/P）</text>
+  <text x="86" y="270" class="muted xs">重试不增加题数或 P</text>
+  <text x="86" y="286" class="muted xs">非品牌题之外不计入主面板</text>
+
+  <rect x="296" y="194" width="156" height="106" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="310" y="214" class="body" font-weight="600">提及率</text>
+  <text x="310" y="244" class="h1">—%</text>
+  <text x="310" y="262" class="muted xs">题等权 · &lt;C_m&gt;/&lt;F&gt; 题</text>
+  <text x="310" y="278" class="muted xs">池化：—（num/den）</text>
+  <text x="310" y="292" class="muted xs">可判断 Jm/E · 未知 —%</text>
+
+  <rect x="464" y="194" width="156" height="106" rx="10" fill="#ffffff" stroke="#4f46c5" stroke-width="1.4"/>
+  <text x="478" y="214" class="body" font-weight="600">推荐率</text>
+  <text x="478" y="244" class="h1">—%</text>
+  <text x="478" y="262" class="sec-text xs" font-weight="600">题等权 · &lt;C_r&gt;/&lt;F&gt; 题</text>
+  <text x="478" y="278" class="warn-text xs">缺数 &lt;M_r&gt; 题（保留行）</text>
+  <text x="478" y="292" class="muted xs">仅对可判断题求平均</text>
+
+  <rect x="632" y="194" width="154" height="106" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="646" y="214" class="body" font-weight="600">官网引用率</text>
+  <text x="646" y="244" class="h1">—% / N/A</text>
+  <text x="646" y="262" class="muted xs">题等权 · &lt;C_c&gt;/&lt;F&gt; 题</text>
+  <text x="646" y="278" class="muted xs">无官网：不适用（非 0%）</text>
+  <text x="646" y="292" class="muted xs">部分引用不入 C / Jc</text>
+
+  <rect x="798" y="194" width="154" height="106" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="812" y="214" class="body" font-weight="600">自有页引用率</text>
+  <text x="812" y="244" class="h1">—% / N/A</text>
+  <text x="812" y="262" class="muted xs">题等权 · &lt;C_o&gt;/&lt;F&gt; 题</text>
+  <text x="812" y="278" class="muted xs">未知归属不按未引用</text>
+  <text x="812" y="292" class="muted xs">完整引用 C/E · Jo/C</text>
+
+  <!-- Frozen Prompt Set Banner -->
+  <rect x="72" y="314" width="880" height="38" rx="8" fill="#eceafd" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="86" y="337" class="sec-text body" font-weight="600">冻结题集 v&lt;N&gt; · 固定非品牌题 &lt;F&gt; 题 · 缺失题保留 N/A 并说明原因与去向</text>
+  <rect x="816" y="321" width="122" height="24" rx="6" fill="#ffffff" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="877" y="337" text-anchor="middle" class="sec-text xs" font-weight="600">查看冻结题集 ↗</text>
+
+  <!-- Cluster summary strip -->
+  <rect x="72" y="362" width="880" height="34" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="86" y="383" class="sm"><tspan font-weight="600">按问题簇汇总：</tspan>覆盖分母 = 簇内固定非品牌题总数（含缺数题）· 未判断样本不补 0 · 已知/未知覆盖明确区分</text>
+
+  <!-- Per-Question Table -->
+  <rect x="72" y="408" width="880" height="202" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <rect x="72" y="408" width="880" height="32" rx="10" fill="#f7f9fc"/>
+  <text x="86" y="428" class="muted xs" font-weight="600">固定非品牌题（逐题明细 · 可键盘滚动）</text>
+  <text x="310" y="428" class="muted xs" font-weight="600">提及率</text>
+  <text x="412" y="428" class="muted xs" font-weight="600">推荐率</text>
+  <text x="514" y="428" class="muted xs" font-weight="600">官网引用</text>
+  <text x="616" y="428" class="muted xs" font-weight="600">自有页引用</text>
+  <text x="724" y="428" class="muted xs" font-weight="600">缺数原因与安全去向</text>
+
+  <!-- Row 1: Complete -->
+  <line x1="72" y1="484" x2="952" y2="484" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="86" y="460" class="sm">固定题 A（已采样且可判断）</text>
+  <text x="86" y="475" class="muted xs">簇：受众 / 意图</text>
+  <text x="310" y="466" class="sm mono">num/den</text>
+  <text x="412" y="466" class="sm mono">num/den</text>
+  <text x="514" y="466" class="sm mono">num/den</text>
+  <text x="616" y="466" class="sm mono">num/den</text>
+  <text x="724" y="466" class="primary sm" text-decoration="underline">查看版本 v&lt;N&gt; 回答</text>
+
+  <!-- Row 2: Partial citation -->
+  <line x1="72" y1="538" x2="952" y2="538" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="86" y="508" class="sm">固定题 B（提及可判 · 引用部分可见）</text>
+  <text x="86" y="523" class="muted xs">缺失不按未引用计算</text>
+  <text x="310" y="514" class="sm mono">num/den</text>
+  <text x="412" y="514" class="sm mono">num/den</text>
+  <text x="514" y="508" class="sm font-weight-600 warn-text">N/A</text>
+  <text x="514" y="523" class="warn-text xs">引用不完整</text>
+  <text x="616" y="508" class="sm warn-text">N/A</text>
+  <text x="616" y="523" class="warn-text xs">引用不完整</text>
+  <text x="724" y="514" class="primary sm" text-decoration="underline">查看版本 v&lt;N&gt; 回答</text>
+
+  <!-- Row 3: Failed / pending_ingest -->
+  <rect x="73" y="539" width="878" height="70" fill="#fffbeb" fill-opacity="0.55"/>
+  <text x="86" y="564" class="sm" font-weight="600">固定题 C（未采到 / 失败 / 待入证）</text>
+  <text x="86" y="580" class="muted xs">保留该行 · 不从覆盖分母剔除</text>
+  <text x="310" y="564" class="sm warn-text">N/A</text>
+  <text x="310" y="579" class="warn-text xs">槽位失败</text>
+  <text x="412" y="564" class="sm warn-text">N/A</text>
+  <text x="412" y="579" class="warn-text xs">槽位失败</text>
+  <text x="514" y="564" class="sm warn-text">N/A</text>
+  <text x="514" y="579" class="warn-text xs">槽位失败</text>
+  <text x="616" y="564" class="sm warn-text">N/A</text>
+  <text x="616" y="579" class="warn-text xs">槽位失败</text>
+  <rect x="724" y="550" width="90" height="20" rx="5" fill="#fef3c7" stroke="#f59e0b" stroke-width="0.8"/>
+  <text x="769" y="564" text-anchor="middle" class="warn-text xs" font-weight="600">缺数 · 槽位失败</text>
+  <text x="724" y="587" class="primary xs" text-decoration="underline">查看原运行（只读：运行汇总）↗</text>
+  <text x="724" y="601" class="muted xs">无运行ID时：计划窗口 / 采集助手</text>
+
+  <!-- Sub-state A2: Zero eligible answers with known frozen set -->
+  <rect x="56" y="640" width="912" height="232" rx="12" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="664" class="h3">A2 · 无任何合格回答但已知冻结题集（不隐藏固定题清单）</text>
+  <rect x="72" y="678" width="880" height="40" rx="8" fill="#eceafd" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="86" y="702" class="sec-text body" font-weight="600">冻结题集 v&lt;N&gt; · 固定非品牌题 &lt;F&gt; 题 · 当前无合格回答，所有主卡显示 N/A（已覆盖 0/&lt;F&gt; 题）</text>
+
+  <rect x="72" y="730" width="212" height="58" rx="8" fill="#fbfcfe" stroke="#d5dceb" stroke-width="1"/>
+  <text x="86" y="752" class="xs" font-weight="600">提及率 · N/A</text>
+  <text x="86" y="772" class="muted xs">已覆盖 0/&lt;F&gt; 题 · 无合格样本</text>
+
+  <rect x="296" y="730" width="212" height="58" rx="8" fill="#fbfcfe" stroke="#d5dceb" stroke-width="1"/>
+  <text x="310" y="752" class="xs" font-weight="600">推荐率 · N/A</text>
+  <text x="310" y="772" class="muted xs">已覆盖 0/&lt;F&gt; 题 · 无合格样本</text>
+
+  <rect x="520" y="730" width="212" height="58" rx="8" fill="#fbfcfe" stroke="#d5dceb" stroke-width="1"/>
+  <text x="534" y="752" class="xs" font-weight="600">官网引用率 · N/A</text>
+  <text x="534" y="772" class="muted xs">无官网显示不适用；否则 0/&lt;F&gt;</text>
+
+  <rect x="744" y="730" width="208" height="58" rx="8" fill="#fbfcfe" stroke="#d5dceb" stroke-width="1"/>
+  <text x="758" y="752" class="xs" font-weight="600">自有页引用率 · N/A</text>
+  <text x="758" y="772" class="muted xs">已覆盖 0/&lt;F&gt; 题 · 无合格样本</text>
+
+  <rect x="72" y="800" width="880" height="56" rx="8" fill="#fffbeb" stroke="#f59e0b" stroke-width="1"/>
+  <text x="86" y="822" class="sm warn-text" font-weight="600">逐题表仍完整列出 &lt;F&gt; 道固定非品牌题：每行标明原因（待执行 / 待入证 / 槽位失败 / 协议不合格 / 计划待补采）</text>
+  <text x="86" y="842" class="xs muted">安全去向：官方运行详情 #slot-&lt;id&gt;（只读角色见运行汇总且不暴露原文）· 计划窗口 · 消费者人工采集助手</text>
+
+  <!-- PANEL B: Desktop 1440px /dashboard Workspace Home -->
+  <rect x="1012" y="96" width="396" height="446" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1034" y="124" class="h2">B · 工作台首页 · /dashboard</text>
+  <text x="1034" y="142" class="muted sm">与概览共用固定题口径，缺数与未知不混同</text>
+
+  <!-- B1: Known fixed roster -->
+  <rect x="1034" y="158" width="352" height="176" rx="10" fill="#fbfcfe" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1048" y="180" class="h3">B1 · 已知冻结题集</text>
+  <rect x="1048" y="192" width="156" height="78" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1060" y="214" class="xs" font-weight="600">推荐率</text>
+  <text x="1060" y="238" class="h2">—%</text>
+  <text x="1060" y="256" class="muted xs">题等权 · &lt;C&gt;/&lt;F&gt; 题</text>
+  <rect x="1216" y="192" width="156" height="78" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1228" y="214" class="xs" font-weight="600">官网引用率</text>
+  <text x="1228" y="238" class="h2">N/A</text>
+  <text x="1228" y="256" class="muted xs">无官网不适用 / &lt;C&gt;/&lt;F&gt;</text>
+  <rect x="1048" y="282" width="324" height="38" rx="8" fill="#eceafd"/>
+  <text x="1060" y="305" class="sec-text xs" font-weight="600">存在缺数题时提示原因，并链接至概览逐题表 ↗</text>
+
+  <!-- B2: Legacy unknown coverage -->
+  <rect x="1034" y="348" width="352" height="176" rx="10" fill="#fffbeb" fill-opacity="0.55" stroke="#f59e0b" stroke-width="1"/>
+  <text x="1048" y="370" class="h3 warn-text">B2 · 历史记录无法还原固定题集</text>
+  <rect x="1048" y="384" width="324" height="58" rx="8" fill="#ffffff" stroke="#f59e0b" stroke-width="1"/>
+  <text x="1060" y="406" class="xs warn-text" font-weight="600">已判断 &lt;C&gt; 题 · 固定题覆盖未知</text>
+  <text x="1060" y="426" class="muted xs">不用当前新版题集补历史 · 不用已回答题数代替</text>
+  <rect x="1048" y="454" width="324" height="52" rx="8" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="1060" y="476" class="xs">状态条（role="status"）：存在未关联冻结题集或</text>
+  <text x="1060" y="494" class="xs">多个题集并存，固定题分母保持未知。</text>
+
+  <!-- PANEL C: Narrow 375px Reflow & Exception States -->
+  <rect x="1012" y="562" width="396" height="696" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1034" y="590" class="h2">C · 375px 窄屏回流与异常态</text>
+  <text x="1034" y="608" class="muted sm">主卡纵向堆叠，逐题表组件内横向滚动且可聚焦</text>
+
+  <!-- Simulated 375px frame -->
+  <rect x="1034" y="624" width="352" height="614" rx="16" fill="#f4f6fb" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="1050" y="648" class="h3">可解释概览</text>
+
+  <!-- Mobile metric cards -->
+  <rect x="1050" y="660" width="320" height="76" rx="10" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1064" y="680" class="xs" font-weight="600">推荐率</text>
+  <text x="1064" y="704" class="h2">—%</text>
+  <text x="1064" y="722" class="muted xs">题等权 · 已覆盖 &lt;C_r&gt;/&lt;F&gt; 题 · 缺数保留行</text>
+
+  <!-- Mobile horizontally scrollable table -->
+  <rect x="1050" y="748" width="320" height="148" rx="10" fill="#ffffff" stroke="#4f46c5" stroke-width="1.5"/>
+  <text x="1064" y="768" class="xs sec-text" font-weight="600">逐题表（tabIndex=0 · overflow-x-auto · 焦点环）</text>
+  <line x1="1050" y1="778" x2="1370" y2="778" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1064" y="798" class="xs" font-weight="600">固定题 A · num/den</text>
+  <text x="1064" y="818" class="xs muted">固定题 B · 官网引用 N/A（引用不完整）</text>
+  <text x="1064" y="838" class="xs warn-text" font-weight="600">固定题 C · N/A · 槽位失败</text>
+  <text x="1064" y="856" class="xs primary" text-decoration="underline">查看原运行（长文案 wrap-anywhere）↗</text>
+  <rect x="1064" y="874" width="164" height="6" rx="3" fill="#c7d2fe"/>
+  <rect x="1228" y="874" width="128" height="6" rx="3" fill="#e1e6f2"/>
+
+  <!-- Exception 1: Legacy unlinked records -->
+  <rect x="1050" y="910" width="320" height="102" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1"/>
+  <text x="1064" y="932" class="xs warn-text" font-weight="700">异常 1 · 历史记录未关联冻结题集</text>
+  <text x="1064" y="950" class="xs">role="status"：固定题覆盖未知。</text>
+  <text x="1064" y="968" class="xs muted">绝不回填品牌当前新版题集，也不以</text>
+  <text x="1064" y="984" class="xs muted">已回答题数冒充固定题数分母。</text>
+  <text x="1064" y="1002" class="xs warn-text" font-weight="600">展示：已判断 &lt;C&gt; 题 · 固定题覆盖未知</text>
+
+  <!-- Exception 2: Multiple prompt sets -->
+  <rect x="1050" y="1024" width="320" height="92" rx="10" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="1064" y="1046" class="xs" font-weight="700">异常 2 · 同一范围跨多个冻结题集版本</text>
+  <text x="1064" y="1064" class="xs muted">无法以单一冻结清单定义固定题分母。</text>
+  <text x="1064" y="1082" class="xs muted">收窄时间窗或冻结条件后再核算覆盖，</text>
+  <text x="1064" y="1098" class="xs muted">当前保持“固定题覆盖未知”。</text>
+
+  <!-- Exception 3: No official website -->
+  <rect x="1050" y="1128" width="320" height="94" rx="10" fill="#ffffff" stroke="#d5dceb" stroke-width="1"/>
+  <text x="1064" y="1150" class="xs" font-weight="700">异常 3 · 品牌未登记官网</text>
+  <text x="1064" y="1168" class="xs muted">官网引用主卡显示 N/A · 未登记官网，不适用。</text>
+  <text x="1064" y="1186" class="xs muted">逐题官网引用格显示 N/A（不适用），</text>
+  <text x="1064" y="1202" class="xs muted">不显示 0%，也不计作缺数题告警。</text>
+
+  <!-- PANEL D: Invariants, Role Boundaries & Cache Rules -->
+  <rect x="32" y="912" width="960" height="346" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="56" y="940" class="h2">D · 口径不变量、角色权限边界与缓存规则</text>
+
+  <rect x="56" y="958" width="446" height="132" rx="10" fill="#f7f9fc" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="982" class="h3">指标与分母不变量（AC-M0-07-1/2/3）</text>
+  <text x="72" y="1004" class="sm">• 题等权只对可判断题求平均；池化分子/分母单独列明。</text>
+  <text x="72" y="1024" class="sm">• 新增缺数题只改变覆盖（如 2/3），不把缺数题按 0% 拉低主值。</text>
+  <text x="72" y="1044" class="sm">• 同一槽位重复尝试不增加题数或计划分母 P。</text>
+  <text x="72" y="1064" class="sm">• comparison、brand_fact、exploration 不补入主面板固定题清单。</text>
+  <text x="72" y="1082" class="sm">• partial / missing / unsupported 引用不进 C/Jc/Jo，不按未引用算。</text>
+
+  <rect x="520" y="958" width="448" height="132" rx="10" fill="#f7f9fc" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="536" y="982" class="h3">角色授权与安全入口</text>
+  <text x="536" y="1004" class="sm">• owner / member：可读聚合、固定题清单、原运行与回答原文。</text>
+  <text x="536" y="1024" class="sm">• read_only：可读聚合与缺数原因，去向为运行汇总 / 计划窗口，</text>
+  <text x="536" y="1042" class="sm">  不展示采集补证写入口，原文接口保持 HTTP 404。</text>
+  <text x="536" y="1064" class="sm">• outsider：概览 / 回答 / 详情均拒绝（HTTP 404），0 缓存读取。</text>
+  <text x="536" y="1082" class="sm">• consumer_ui 与 model_api 各自核算固定题与计划窗口，不混算。</text>
+
+  <rect x="56" y="1106" width="912" height="130" rx="10" fill="#fbfcfe" stroke="#d5dceb" stroke-width="1"/>
+  <text x="72" y="1130" class="h3">数据读取、缓存与失效（s-m0-07-v12）</text>
+  <text x="72" y="1152" class="sm">• overviewReadContext 在同一单查询内补齐 monitoring_slot 数量/状态和及 sampling_due_run 数量令牌，保持缓存命中仅 2 SQL。</text>
+  <text x="72" y="1174" class="sm">• 批量读取作用域内 monitoring_slot、prompt_set、sampling_due_run，禁止按题或按样本循环查库。</text>
+  <text x="72" y="1196" class="sm">• 补齐并入证后失效品牌概览缓存（memory + Redis），刷新后主卡、逐题、回答下钻与缓存投影一致。</text>
+  <text x="72" y="1218" class="sm">• 缺数原因枚举：槽位失败 / 待入证 / 待执行 / 计划待补采 / 草稿或不完整 / 协议不合格 / 引用不完整 / 归属未知 / 语义未知 / 不适用。</text>
+</svg>

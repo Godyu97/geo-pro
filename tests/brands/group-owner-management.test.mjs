@@ -29,16 +29,20 @@ function emptyOverviewPayload(brandId, brandName) {
   const emptyRate = {
     status: "na", reason: null, equalWeight: null,
     pooled: { numerator: 0, denominator: 0, rate: null },
-    coveredQuestions: 0, fixedQuestions: 0, unknownRatio: null,
+    coveredQuestions: 0, fixedQuestions: null, unknownRatio: null,
     judgedCount: 0, consideredCount: 0, citationComplete: null, citationJudged: null, perQuestion: [],
   };
   return {
     scope: {
-      brandId, brandName, sourceMode: "model_api", channel: null,
+      brandId, brandName, sourceMode: "model_api", channel: null, condition: null,
       region: null, requestedNetworkMode: null, from: null, to: null, hasOfficialWebsite: false,
     },
     channelSelectionRequired: false,
     channelOptions: [],
+    conditionSelectionRequired: false,
+    conditionNotFound: false,
+    conditionOptions: [],
+    activeCondition: null,
     viewStatus: "empty",
     eligibleCount: 0,
     sampleCount: 0,
@@ -54,6 +58,14 @@ function emptyOverviewPayload(brandId, brandName) {
     searchEligibility: {
       valid: 0, eligible: 0,
       searchDistribution: { triggered: 0, notTriggered: 0, unknown: 0 }, ineligibleReasons: {},
+    },
+    fixedQuestionCoverage: {
+      status: "empty",
+      reason: "no-scope-records",
+      promptSetId: null,
+      promptSetVersion: null,
+      fixedCount: null,
+      questions: [],
     },
     collection: { lastCapturedAt: null, capabilityExpired: false },
     sampleIds: [],

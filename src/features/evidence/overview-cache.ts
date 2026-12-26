@@ -3,6 +3,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { CacheStore } from "../../lib/cache/store.ts";
+import { brandIdSchema } from "../brands/contracts.ts";
 import { networkModes } from "../capabilities/contracts.ts";
 import { priorityBuckets, taskStatuses } from "../optimization/contracts.ts";
 import { networkTriggers, sourceModes, triStateSchema } from "./contracts.ts";
@@ -16,7 +17,7 @@ import {
   type OverviewScope,
 } from "./overview-contracts.ts";
 
-export const overviewRuleVersion = "s-m0-07-v11";
+export const overviewRuleVersion = "s-m0-07-v12";
 export const overviewCacheTtlSeconds = 60;
 const chunkChars = 3500;
 const indexLimit = 30;
@@ -39,7 +40,7 @@ const rateSchema = z.object({
     rate: z.number().nullable(),
   }),
   coveredQuestions: z.number(),
-  fixedQuestions: z.number(),
+  fixedQuestions: z.number().int().nonnegative().nullable(),
   unknownRatio: z.number().nullable(),
   judgedCount: z.number(),
   consideredCount: z.number(),
@@ -56,6 +57,58 @@ const rateSchema = z.object({
   })),
 });
 const clusterRateSchema = rateSchema.pick({ equalWeight: true, coveredQuestions: true });
+
+export const questionMissingReasonSchema = z.enum([
+  "slot_failed",
+  "pending_ingest",
+  "slot_pending",
+  "plan_pending",
+  "draft_or_incomplete",
+  "protocol_ineligible",
+  "citation_incomplete",
+  "ownership_unknown",
+  "analysis_unknown",
+  "official_website_not_applicable",
+]);
+
+export const fixedQuestionEntrySchema = z.object({
+  questionKey: z.string(),
+  questionText: z.string(),
+  promptSetId: brandIdSchema,
+  promptSetVersion: z.int().positive(),
+  clusterId: z.string().nullable(),
+  plannedSlots: z.int().nonnegative(),
+  eligibleSamples: z.int().nonnegative(),
+  missingReason: questionMissingReasonSchema.nullable(),
+  metricReasons: z.object({
+    mentioned: questionMissingReasonSchema.nullable(),
+    recommended: questionMissingReasonSchema.nullable(),
+    officialSiteCited: questionMissingReasonSchema.nullable(),
+    ownedPageCited: questionMissingReasonSchema.nullable(),
+  }),
+  sourceRunId: brandIdSchema.nullable(),
+  sourceSlotId: brandIdSchema.nullable(),
+  sourcePlanId: brandIdSchema.nullable(),
+  sourceWindowId: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  hasScopedObservations: z.boolean(),
+});
+
+export const fixedQuestionCoverageSchema = z.object({
+  status: z.enum(["known", "unknown", "empty"]),
+  reason: z.enum([
+    "no-scope-records",
+    "channel-selection-required",
+    "condition-selection-required",
+    "condition-not-found",
+    "frozen-set-unavailable",
+    "unlinked-legacy-records",
+    "multiple-prompt-sets",
+  ]).nullable(),
+  promptSetId: brandIdSchema.nullable(),
+  promptSetVersion: z.int().positive().nullable(),
+  fixedCount: z.int().nonnegative().nullable(),
+  questions: z.array(fixedQuestionEntrySchema),
+});
 
 export const overviewPayloadSchema = z.object({
   scope: z.object({
@@ -144,6 +197,7 @@ export const overviewPayloadSchema = z.object({
     searchDistribution: searchDistributionSchema,
     ineligibleReasons: ineligibleReasonsSchema,
   }),
+  fixedQuestionCoverage: fixedQuestionCoverageSchema,
   collection: z.object({
     lastCapturedAt: z.string().nullable(),
     capabilityExpired: z.boolean(),

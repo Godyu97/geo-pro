@@ -247,7 +247,7 @@ export function promptSetBatchQuery(brandId: string, ids: readonly string[]) {
 export type PromptClusterSource = {
   id: string;
   version: number;
-  questions: Array<Pick<DraftContent["questions"][number], "id" | "text" | "clusterId" | "type">>;
+  questions: Array<Pick<DraftContent["questions"][number], "id" | "text" | "clusterId" | "type" | "status" | "primary">>;
   clusters: Array<{ id: string; audience: string; intent: string }>;
 };
 
@@ -263,6 +263,8 @@ function parseClusterSource(row: { id: string; version: number; content: string 
         text: question.text,
         clusterId: question.clusterId,
         type: question.type,
+        status: question.status,
+        primary: question.primary,
       })),
       clusters: content.data.clusters.map((cluster) => ({
         id: cluster.id,

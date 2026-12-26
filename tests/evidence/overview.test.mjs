@@ -285,7 +285,15 @@ test("per-question rows keep four different fractions and a zero-denominator N/A
       mentioned: "true", recommended: "unknown", officialSiteCited: "false", ownedPageCited: "false",
     }),
   ];
-  const metrics = aggregateOverviewMetrics(samples);
+  const unknownRosterMetrics = aggregateOverviewMetrics(samples);
+  assert.equal(unknownRosterMetrics.metrics.recommended.coveredQuestions, 2);
+  assert.equal(unknownRosterMetrics.metrics.recommended.fixedQuestions, null);
+
+  const metrics = aggregateOverviewMetrics(samples, true, [
+    { questionKey: "q1", questionText: "购买怎么选" },
+    { questionKey: "q2", questionText: "售后怎么保" },
+    { questionKey: "q3", questionText: "安装是否复杂" },
+  ]);
   assert.ok(Math.abs((metrics.metrics.recommended.equalWeight ?? 0) - 0.75) < 1e-9);
   assert.equal(metrics.metrics.recommended.pooled.numerator, 4);
   assert.equal(metrics.metrics.recommended.pooled.denominator, 5);

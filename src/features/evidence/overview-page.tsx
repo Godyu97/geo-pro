@@ -13,7 +13,8 @@ import { answerListPath, clusterLabel } from "./answer-list.ts";
 import { ClusterMetricsTable } from "./cluster-metrics-table";
 import { canReadOriginalAnswer } from "./commands";
 import { CollectionLine, CoverageCard, MetricCard } from "./metric-card.tsx";
-import { questionMetricRows, type QuestionMetricCell, type RateBreakdown } from "./metrics.ts";
+import { questionMetricRows, type MetricKind, type QuestionMetricCell, type QuestionMissingReason, type RateBreakdown } from "./metrics.ts";
+import type { OverviewPayload } from "./overview-cache";
 import { readEvidenceOverview } from "./overview-commands";
 import { overviewScopeFromSearch, overviewScopePath } from "./overview-contracts";
 import { QuestionRecommendationRepeats } from "./question-recommendation-repeats";
@@ -52,6 +53,52 @@ function formatReasonList(
       .map(([reason, count]) => `${labelFor(reason)} ${formatNumber(locale, count)}`)
       .join(" · "),
   });
+}
+
+function missingReasonText(
+  t: Awaited<ReturnType<typeof getTranslator<"evidenceOverview">>>,
+  reason: QuestionMissingReason,
+) {
+  const key = `missingReason_${reason}` as Parameters<typeof t>[0];
+  return t(key);
+}
+
+function fixedCoverageHint(
+  t: Awaited<ReturnType<typeof getTranslator<"evidenceOverview">>>,
+  reason: OverviewPayload["fixedQuestionCoverage"]["reason"],
+) {
+  if (reason === "multiple-prompt-sets") return t("fixedCoverageMultipleHint");
+  if (reason === "frozen-set-unavailable") return t("fixedCoverageUnavailableHint");
+  return t("fixedCoverageUnknownHint");
+}
+
+function metricCoverageHints(
+  t: Awaited<ReturnType<typeof getTranslator<"evidenceOverview">>>,
+  locale: Locale,
+  metric: RateBreakdown,
+  key: "mentionRate" | "recommendRate" | "officialCiteRate" | "ownedCiteRate",
+  hasOfficialWebsite: boolean,
+) {
+  if (key === "officialCiteRate" && !hasOfficialWebsite) {
+    return { equalWeightHint: t("officialNa"), coverageHint: null, missingHint: null };
+  }
+  const equalWeightHint = metric.fixedQuestions === null
+    ? t("equalWeightHintUnknown", { covered: formatNumber(locale, metric.coveredQuestions) })
+    : t("equalWeightHint", {
+      covered: formatNumber(locale, metric.coveredQuestions),
+      fixed: formatNumber(locale, metric.fixedQuestions),
+    });
+  const missingCount = metric.fixedQuestions !== null
+    ? Math.max(0, metric.fixedQuestions - metric.coveredQuestions)
+    : 0;
+  const missingHint = missingCount > 0 && metric.status === "ready"
+    ? t("missingQuestionsLine", { count: formatNumber(locale, missingCount) })
+    : null;
+  return {
+    equalWeightHint,
+    coverageHint: metric.status === "na" ? equalWeightHint : null,
+    missingHint,
+  };
 }
 
 function metricLabels(
@@ -229,15 +276,19 @@ export default async function EvidenceOverviewPage({
     repeatsByQuestion.set(group.questionKey, groups);
   }
   const canReadOriginal = canReadOriginalAnswer(scope.role, scope.isPlatformAdmin);
+  const canWrite = scope.role !== null && scope.role !== "read_only";
+  const fixedCoverage = overview.fixedQuestionCoverage;
+  const fixedEntriesByKey = new Map(fixedCoverage.questions.map((entry) => [entry.questionKey, entry]));
+  const hasFixedRoster = fixedCoverage.status === "known" && (fixedCoverage.fixedCount ?? 0) > 0;
   const questionVersions = new Map<string, Map<string, (typeof overview.answers)[number]["frozenQuestion"]>>();
   for (const answer of overview.answers) {
-    if (!primaryIds.has(answer.observationId)) continue;
+    if (!primaryIds.has(answer.observationId) && !answer.frozenQuestion) continue;
     const versions = questionVersions.get(answer.questionKey) ?? new Map();
     versions.set(answer.frozenQuestion?.promptSetId ?? "", answer.frozenQuestion);
     questionVersions.set(answer.questionKey, versions);
   }
   const hasSamples = overview.viewStatus !== "empty" || overview.answers.length > 0;
-  const showMetrics = hasSamples || ((parsed.data.channel !== undefined || parsed.data.condition !== undefined) && overview.coverage.status === "ready");
+  const showMetrics = hasSamples || hasFixedRoster || ((parsed.data.channel !== undefined || parsed.data.condition !== undefined) && overview.coverage.status === "ready");
   const clusterByQuestion = new Map<string, string>();
   const clusterRows = overview.questionClusters.map((row, index) => {
     const label = row.cluster
@@ -457,16 +508,16 @@ export default async function EvidenceOverviewPage({
               ["ownedCiteRate", overview.metrics.ownedPageCited] as const,
             ]).map(([key, metric]) => {
               const labels = metricLabels(t, locale, metric);
+              const hints = metricCoverageHints(t, locale, metric, key, overview.scope.hasOfficialWebsite);
               return (
                 <MetricCard
                   key={key}
                   title={t(key)}
                   metric={metric}
                   locale={locale}
-                  equalWeightHint={t("equalWeightHint", {
-                    covered: formatNumber(locale, metric.coveredQuestions),
-                    fixed: formatNumber(locale, metric.fixedQuestions),
-                  })}
+                  equalWeightHint={hints.equalWeightHint}
+                  coverageHint={hints.coverageHint}
+                  missingHint={hints.missingHint}
                   pooledHint={t("pooledHint", {
                     rate: formatRate(locale, metric.pooled.rate),
                     num: formatNumber(locale, metric.pooled.numerator),
@@ -490,6 +541,7 @@ export default async function EvidenceOverviewPage({
             rows={clusterRows}
             scope={drilldownScope}
             hasOfficialWebsite={overview.scope.hasOfficialWebsite}
+            fixedKnown={fixedCoverage.status === "known"}
             locale={locale}
             t={t}
           />
@@ -497,7 +549,34 @@ export default async function EvidenceOverviewPage({
           <section className="min-w-0 space-y-3" aria-labelledby="overview-per-question">
             <h2 id="overview-per-question" className="break-words text-lg font-semibold">{t("perQuestion")}</h2>
             <p className="max-w-3xl break-words text-sm leading-6 text-muted-foreground">{t("perQuestionNote")}</p>
-            <div id="overview-question-table" className="max-w-full min-w-0 overflow-x-auto rounded-2xl border bg-card">
+            {fixedCoverage.status === "known" && fixedCoverage.promptSetId && fixedCoverage.promptSetVersion !== null ? (
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-secondary/70 px-4 py-2.5 text-xs leading-5">
+                <p className="min-w-0 break-words font-medium">
+                  {t("fixedCoverageKnownBanner", {
+                    version: formatNumber(locale, fixedCoverage.promptSetVersion),
+                    fixed: formatNumber(locale, fixedCoverage.fixedCount ?? 0),
+                  })}
+                </p>
+                <Link
+                  href={`/dashboard/brands/${encodeURIComponent(overview.scope.brandId)}/questions?version=${encodeURIComponent(fixedCoverage.promptSetId)}`}
+                  prefetch={false}
+                  className="inline-flex min-h-9 shrink-0 items-center rounded-md border bg-background px-3 py-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {t("viewFrozenPromptSet")}
+                </Link>
+              </div>
+            ) : fixedCoverage.status === "unknown" ? (
+              <p role="status" className="break-words rounded-xl border border-amber-300 bg-amber-50/70 px-4 py-2.5 text-xs leading-5 text-amber-900">
+                {fixedCoverageHint(t, fixedCoverage.reason)}
+              </p>
+            ) : null}
+            <div
+              id="overview-question-table"
+              role="region"
+              aria-labelledby="overview-per-question"
+              tabIndex={0}
+              className="max-w-full min-w-0 overflow-x-auto rounded-2xl border bg-card focus-visible:outline-2 focus-visible:outline-ring"
+            >
               <table className="min-w-full text-left text-sm">
                 <thead className="bg-secondary/50 text-muted-foreground">
                   <tr>
@@ -510,59 +589,104 @@ export default async function EvidenceOverviewPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {questionMetricRows(overview.metrics).map((row) => (
-                    <tr key={row.questionKey} className="border-t">
-                      <th scope="row" className="wrap-anywhere px-4 py-3 text-left font-normal">{row.questionText}</th>
-                      {(["mentioned", "recommended", "officialSiteCited", "ownedPageCited"] as const).map((kind) => {
-                        const cell = row.cells[kind];
-                        const formatted = formatQuestionCell(
-                          locale,
-                          cell,
-                          t("perQuestionUnknown", { count: formatNumber(locale, cell.unknown) }),
-                        );
-                        return (
-                          <td key={kind} className="px-4 py-3 whitespace-nowrap tabular-nums">
-                            <span>{formatted.value}</span>
-                            {formatted.unknownLabel ? (
-                              <span className="mt-1 block text-xs leading-5 text-muted-foreground">{formatted.unknownLabel}</span>
-                            ) : null}
-                          </td>
-                        );
-                      })}
-                      <td className="min-w-32 px-4 py-3 wrap-anywhere">{clusterByQuestion.get(row.questionKey)}</td>
-                      <td className="min-w-40 px-4 py-3">
-                        <ul className="space-y-1">
-                          {[...(questionVersions.get(row.questionKey)?.values() ?? [])]
-                            .sort((a, b) => (a?.version ?? Infinity) - (b?.version ?? Infinity))
-                            .map((frozenQuestion) => frozenQuestion ? (
-                              <li key={frozenQuestion.promptSetId}>
+                  {questionMetricRows(overview.metrics).map((row) => {
+                    const entry = fixedEntriesByKey.get(row.questionKey);
+                    const versions = [...(questionVersions.get(row.questionKey)?.values() ?? [])]
+                      .sort((a, b) => (a?.version ?? Infinity) - (b?.version ?? Infinity));
+                    const missingHref = entry?.sourceRunId
+                      ? `/dashboard/monitoring/runs/${encodeURIComponent(entry.sourceRunId)}?brandId=${encodeURIComponent(overview.scope.brandId)}${entry.sourceSlotId ? `#slot-${encodeURIComponent(entry.sourceSlotId)}` : ""}`
+                      : entry?.sourcePlanId && entry?.sourceWindowId
+                        ? `/dashboard/monitoring/plans?planId=${encodeURIComponent(entry.sourcePlanId)}&windowId=${encodeURIComponent(entry.sourceWindowId)}&brandId=${encodeURIComponent(overview.scope.brandId)}`
+                        : parsed.data.sourceMode === "consumer_ui" && canWrite
+                          ? `/dashboard/monitoring/capture?brandId=${encodeURIComponent(overview.scope.brandId)}`
+                          : `/dashboard/monitoring/plans?brandId=${encodeURIComponent(overview.scope.brandId)}`;
+                    const missingLinkLabel = entry?.sourceRunId
+                      ? t(canWrite ? "openSourceRun" : "openSourceRunSummary")
+                      : entry?.sourcePlanId && entry?.sourceWindowId
+                        ? t("openPlanWindow")
+                        : parsed.data.sourceMode === "consumer_ui" && canWrite
+                          ? t("openCaptureToBackfill")
+                          : t("openPlansForMissing");
+                    return (
+                      <tr key={row.questionKey} className={["border-t", entry?.missingReason ? "bg-amber-50/40" : ""].join(" ")}>
+                        <th scope="row" className="min-w-48 wrap-anywhere px-4 py-3 text-left font-normal">{row.questionText}</th>
+                        {(["mentioned", "recommended", "officialSiteCited", "ownedPageCited"] as MetricKind[]).map((kind) => {
+                          const cell = row.cells[kind];
+                          const formatted = formatQuestionCell(
+                            locale,
+                            cell,
+                            t("perQuestionUnknown", { count: formatNumber(locale, cell.unknown) }),
+                          );
+                          const cellReason = cell.denominator === 0
+                            ? (kind === "officialSiteCited" && !overview.scope.hasOfficialWebsite
+                              ? t("officialCellNa")
+                              : entry?.metricReasons[kind]
+                                ? missingReasonText(t, entry.metricReasons[kind]!)
+                                : null)
+                            : null;
+                          return (
+                            <td key={kind} className="px-4 py-3 whitespace-nowrap tabular-nums">
+                              <span>{formatted.value}</span>
+                              {cellReason ? (
+                                <span className="mt-1 block text-xs leading-5 text-amber-900">{cellReason}</span>
+                              ) : null}
+                              {formatted.unknownLabel ? (
+                                <span className="mt-1 block text-xs leading-5 text-muted-foreground">{formatted.unknownLabel}</span>
+                              ) : null}
+                            </td>
+                          );
+                        })}
+                        <td className="min-w-32 px-4 py-3 wrap-anywhere">{clusterByQuestion.get(row.questionKey)}</td>
+                        <td className="min-w-44 px-4 py-3">
+                          {versions.length > 0 ? (
+                            <ul className="space-y-1">
+                              {versions.map((frozenQuestion) => frozenQuestion ? (
+                                <li key={frozenQuestion.promptSetId}>
+                                  <Link
+                                    href={answerListPath("/dashboard/monitoring/answers", drilldownScope, { frozenQuestion })}
+                                    prefetch={false}
+                                    className="inline-flex min-h-10 items-center rounded-sm text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    {t("viewFrozenQuestionAnswers", { version: formatNumber(locale, frozenQuestion.version) })}
+                                  </Link>
+                                </li>
+                              ) : (
+                                <li key="legacy" className="text-xs text-muted-foreground">{t("frozenQuestionUnavailable")}</li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          {entry?.missingReason ? (
+                            <div className={versions.length > 0 ? "mt-2 space-y-1" : "space-y-1"}>
+                              <span className="inline-flex items-center rounded-md border border-amber-400/70 bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">
+                                {t("perQuestionMissingLabel", { reason: missingReasonText(t, entry.missingReason) })}
+                              </span>
+                              <div>
                                 <Link
-                                  href={answerListPath("/dashboard/monitoring/answers", drilldownScope, { frozenQuestion })}
+                                  href={missingHref}
                                   prefetch={false}
-                                  className="inline-flex min-h-10 items-center rounded-sm text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring"
+                                  className="inline-flex min-h-9 items-center rounded-sm text-xs font-medium text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring"
                                 >
-                                  {t("viewFrozenQuestionAnswers", { version: formatNumber(locale, frozenQuestion.version) })}
+                                  {missingLinkLabel}
                                 </Link>
-                              </li>
-                            ) : (
-                              <li key="legacy" className="text-xs text-muted-foreground">{t("frozenQuestionUnavailable")}</li>
-                            ))}
-                        </ul>
-                        {parsed.data.sourceMode === "model_api" ? (
-                          <QuestionRecommendationRepeats
-                            groups={repeatsByQuestion.get(row.questionKey) ?? []}
-                            overviewScope={drilldownScope}
-                            answersById={answersById}
-                            channels={channelNames}
-                            canReadOriginal={canReadOriginal}
-                            locale={locale}
-                            t={t}
-                            te={te}
-                          />
-                        ) : null}
-                      </td>
-                    </tr>
-                  ))}
+                              </div>
+                            </div>
+                          ) : null}
+                          {parsed.data.sourceMode === "model_api" ? (
+                            <QuestionRecommendationRepeats
+                              groups={repeatsByQuestion.get(row.questionKey) ?? []}
+                              overviewScope={drilldownScope}
+                              answersById={answersById}
+                              channels={channelNames}
+                              canReadOriginal={canReadOriginal}
+                              locale={locale}
+                              t={t}
+                              te={te}
+                            />
+                          ) : null}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
