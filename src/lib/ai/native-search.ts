@@ -5,12 +5,18 @@ export type SearchPolicy = z.infer<typeof searchPolicySchema>;
 
 // A maintenance verification applies to exactly one immutable channel version.
 // Responses compatibility alone implies neither tool choice nor source support.
+export const nativeSearchSourceSchema = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/);
+
 export const nativeSearchSchema = z.strictObject({
   tool: z.enum(["web_search", "deepseek_web_search"]),
   version: z.string().trim().min(1).max(80),
   forced: z.boolean(),
   includeSources: z.boolean(),
-}).refine((profile) => profile.tool !== "deepseek_web_search" || (!profile.forced && !profile.includeSources));
+  sources: z.array(nativeSearchSourceSchema).min(1).max(10)
+    .refine((items) => new Set(items).size === items.length)
+    .optional(),
+}).refine((profile) => profile.tool !== "deepseek_web_search"
+  || (!profile.forced && !profile.includeSources && !profile.sources?.length));
 export type NativeSearch = z.infer<typeof nativeSearchSchema>;
 
 export function supportsSearch(model: string, profile: NativeSearch | null | undefined, policy: SearchPolicy) {

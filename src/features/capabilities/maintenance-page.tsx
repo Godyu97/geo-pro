@@ -71,8 +71,10 @@ export default async function CapabilityMaintenancePage() {
                     {expiring ? ` · ${t("expiringSoon")}` : null}</p>}
                   {item.kind === "model_api" && <p className="wrap-anywhere">
                     {item.modelVersion} · {item.nativeSearch
-                      ? <>{item.nativeSearch.tool} ({item.nativeSearch.version}) · {t("autoVerified")}
-                        {item.nativeSearch.forced && <> · {t("forceVerified")}</>}
+                      ? <>{item.nativeSearch.tool} ({item.nativeSearch.version})
+                        {item.nativeSearch.sources?.length ? <> · {t("sourcesList", { sources: item.nativeSearch.sources.join(", ") })}</> : null}
+                        {" · "}{t("autoVerified")}
+                        {item.nativeSearch.forced ? <> · {t("forceVerified")}</> : <> · {t("forceUnsupportedShort")}</>}
                         {item.nativeSearch.includeSources && <> · {t("sourcesVerified")}</>}</>
                       : t("textOnly")} · {t(`citation_${item.citationCapability}`)}
                   </p>}

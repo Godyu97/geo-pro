@@ -329,7 +329,9 @@ export function RegistrationForm({
                     <span className="block font-medium [overflow-wrap:anywhere]">{item.displayName}</span>
                     {track === "model_api" && <span className="block text-muted-foreground [overflow-wrap:anywhere]">
                       {item.modelVersion} · v{item.version} · {item.nativeSearch
-                        ? <>{item.nativeSearch.tool} ({item.nativeSearch.version}) · {tp("auto")}{item.nativeSearch.forced && <> / {tp("forced")}</>}</>
+                        ? <>{item.nativeSearch.tool} ({item.nativeSearch.version})
+                          {item.nativeSearch.sources?.length ? ` · sources: ${item.nativeSearch.sources.join(", ")}` : ""}
+                          {" · "}{tp("auto")}{item.nativeSearch.forced && <> / {tp("forced")}</>}</>
                         : t("textOnly")}
                     </span>}
                     {track === "model_api" && item.pricingConflict && (

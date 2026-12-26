@@ -47,6 +47,7 @@ export function CapabilityEditor({
   const router = useRouter();
   const [channelId, setChannelId] = useState("");
   const [tool, setTool] = useState("");
+  const [toolSources, setToolSources] = useState("");
   const [kind, setKind] = useState("model_api");
   const [billingMode, setBillingMode] = useState("");
   const [retrievalIncluded, setRetrievalIncluded] = useState(true);
@@ -82,6 +83,11 @@ export function CapabilityEditor({
         maxBilledUnitsPerRequest: parseOptionalInt(data.get("maxBilledUnitsPerRequest")),
       }
       : undefined;
+    const selectedTool = String(data.get("tool") ?? "").trim();
+    const rawSources = String(data.get("toolSources") ?? "").trim();
+    const parsedSources = selectedTool === "web_search" && rawSources.length > 0
+      ? rawSources.split(/[,，\s]+/).filter(Boolean)
+      : undefined;
     const payload = {
       action: "record" as const,
       actorId,
@@ -96,9 +102,12 @@ export function CapabilityEditor({
       productEntry: String(data.get("productEntry") ?? ""),
       mode: String(data.get("mode") ?? ""),
       modelVersion: String(data.get("modelVersion") ?? ""),
-      ...(data.get("tool") && { nativeSearch: {
-        tool: data.get("tool"), version: data.get("toolVersion"),
-        forced: data.has("forced"), includeSources: data.has("includeSources"),
+      ...(selectedTool && { nativeSearch: {
+        tool: selectedTool,
+        version: data.get("toolVersion"),
+        forced: selectedTool === "web_search" ? data.has("forced") : false,
+        includeSources: selectedTool === "web_search" ? data.has("includeSources") : false,
+        ...(parsedSources && parsedSources.length > 0 ? { sources: parsedSources } : {}),
       } }),
       ...(searchPricingPayload && { searchPricing: searchPricingPayload }),
       availability: String(data.get("availability") ?? ""),
@@ -147,7 +156,7 @@ export function CapabilityEditor({
           className="min-h-20 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm" />
       ) : (
         <Input id={name} name={name} defaultValue={defaultValue} required
-          onChange={["productEntry", "mode", "modelVersion"].includes(name) ? () => setTool("") : undefined} />
+          onChange={["productEntry", "mode", "modelVersion"].includes(name) ? () => { setTool(""); setToolSources(""); } : undefined} />
       )}
     </div>
   );
@@ -162,6 +171,7 @@ export function CapabilityEditor({
             const next = channels.find((item) => item.channelId === nextId);
             setChannelId(nextId);
             setTool("");
+            setToolSources("");
             setKind(next?.kind ?? "model_api");
             setBillingMode(next?.searchPricing?.billingMode ?? "");
             setRetrievalIncluded(next?.searchPricing?.retrievalIncluded ?? true);
@@ -203,19 +213,45 @@ export function CapabilityEditor({
       {field("productEntry", t("productEntry"), selected?.productEntry ?? "")}
       {field("mode", t("mode"), selected?.mode ?? "")}
       {field("modelVersion", t("modelVersion"), selected?.modelVersion ?? "unknown")}
-      <fieldset className="grid min-w-0 gap-2 rounded-lg border p-3 text-sm">
+      <fieldset className="grid min-w-0 gap-3 rounded-lg border p-3 text-sm">
         <legend>{t("nativeVerification")}</legend>
         <p className="text-muted-foreground">{t("nativeHint")}</p>
-        <select name="tool" value={tool} onChange={(event) => setTool(event.target.value)} aria-label={t("nativeVerification")} className="min-w-0 rounded-md border bg-background p-2">
+        <select name="tool" value={tool} onChange={(event) => {
+          setTool(event.target.value);
+          setToolSources("");
+        }} aria-label={t("nativeVerification")} className="min-w-0 rounded-md border bg-background p-2">
           <option value="">{t("textOnly")}</option>
           <option value="web_search">web_search</option>
           <option value="deepseek_web_search">deepseek_web_search</option>
         </select>
-        {tool && <label key={tool}>{t("toolVersion")}<Input name="toolVersion" maxLength={80} required /></label>}
-        {tool === "web_search" && <>
-          <label><input type="checkbox" name="forced" /> {t("forceVerified")}</label>
-          <label><input type="checkbox" name="includeSources" /> {t("sourcesVerified")}</label>
-        </>}
+        {tool && (
+          <div key={tool} className="min-w-0 space-y-1">
+            <Label htmlFor="toolVersion">{t("toolVersion")}</Label>
+            <Input id="toolVersion" name="toolVersion" maxLength={80} required />
+          </div>
+        )}
+        {tool === "web_search" && (
+          <>
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="toolSources">{t("toolSources")}</Label>
+              <Input
+                id="toolSources"
+                name="toolSources"
+                value={toolSources}
+                onChange={(event) => setToolSources(event.target.value)}
+                placeholder={t("toolSourcesPlaceholder")}
+              />
+              <p className="text-xs text-muted-foreground">{t("toolSourcesHint")}</p>
+            </div>
+            <label className="flex items-center gap-2"><input type="checkbox" name="forced" /> {t("forceVerified")}</label>
+            <label className="flex items-center gap-2"><input type="checkbox" name="includeSources" /> {t("sourcesVerified")}</label>
+          </>
+        )}
+        {tool === "deepseek_web_search" && (
+          <p role="note" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground">
+            {t("deepseekPolicyRestriction")}
+          </p>
+        )}
       </fieldset>
       {kind === "model_api" && (
         <fieldset className="grid min-w-0 gap-3 rounded-lg border p-3 text-sm">

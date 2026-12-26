@@ -63,7 +63,9 @@ export async function requestOfficialSample(
     if (!searchPolicy || !nativeSearch || !supportsSearch(request.model, nativeSearch, searchPolicy)) {
       return safeFailureOfficialSample();
     }
-    body.tools = [{ type: nativeSearch.tool }];
+    const toolDef: Record<string, unknown> = { type: nativeSearch.tool };
+    if (nativeSearch.sources?.length) toolDef.sources = [...nativeSearch.sources];
+    body.tools = [toolDef];
     body.tool_choice = searchPolicy === "forced" ? { type: nativeSearch.tool } : "auto";
     if (nativeSearch.includeSources) body.include = ["web_search_call.action.sources"];
     if (effectivePricing?.maxToolCalls != null) body.max_tool_calls = effectivePricing.maxToolCalls;
@@ -100,6 +102,7 @@ export async function requestOfficialSample(
       payload,
       searchPolicy: searchPolicy ?? null,
       searchPricing: effectivePricing,
+      allowedSources: nativeSearch?.sources ?? null,
       requestedModel: request.model,
       requestedNetworkMode: request.requestedNetworkMode,
       citationCapability: request.citationCapability,

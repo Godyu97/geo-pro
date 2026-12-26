@@ -77,6 +77,7 @@ export type SearchConditionScope = {
   channelVersion: number | null;
   searchTool: string | null;
   searchToolVersion: string | null;
+  searchToolSources?: string[] | null;
   requestedNetworkMode: "on" | "off" | "unknown";
   searchPolicy: SearchPolicy | null;
   searchRequired: boolean;
@@ -101,6 +102,7 @@ export function buildSearchConditionScope(input: {
     channelVersion: input.channelVersion ?? null,
     searchTool: profile?.tool ?? null,
     searchToolVersion: profile?.version ?? null,
+    searchToolSources: profile?.sources?.length ? [...profile.sources].sort() : null,
     requestedNetworkMode,
     searchPolicy: input.protocolSearchPolicy ?? input.searchPolicy ?? null,
     searchRequired: Boolean(input.searchRequired),
@@ -115,7 +117,13 @@ export function describeSearchConditionDiff(
   if (before.channelId !== after.channelId || before.channelVersion !== after.channelVersion) {
     changes.push("channel_version_changed");
   }
-  if (before.searchTool !== after.searchTool || before.searchToolVersion !== after.searchToolVersion) {
+  const beforeSources = before.searchToolSources?.length ? [...before.searchToolSources].sort() : null;
+  const afterSources = after.searchToolSources?.length ? [...after.searchToolSources].sort() : null;
+  if (
+    before.searchTool !== after.searchTool
+    || before.searchToolVersion !== after.searchToolVersion
+    || JSON.stringify(beforeSources) !== JSON.stringify(afterSources)
+  ) {
     changes.push("search_tool_version_changed");
   }
   if (before.requestedNetworkMode !== after.requestedNetworkMode) {

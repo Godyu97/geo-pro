@@ -164,6 +164,7 @@ const outputPartSchema = z.looseObject({
 
 const outputItemSchema = z.looseObject({
   type: z.string(),
+  kind: z.string().optional(),
   status: z.string().optional(),
   content: z.array(outputPartSchema).optional(),
   action: z.looseObject({
@@ -183,11 +184,15 @@ const officialPayloadSchema = z.looseObject({
   output_text: z.string().nullish(),
   output: z.array(outputItemSchema).optional(),
   tools: z.array(z.looseObject({ type: z.string() })).optional().catch(undefined),
+  tool_usage: z.unknown().optional(),
   usage: z.looseObject({
     input_tokens: z.number().int().nonnegative(),
     output_tokens: z.number().int().nonnegative(),
     total_tokens: z.number().int().nonnegative(),
     tool_usage: z.unknown().optional(),
+    tool_usage_details: z.unknown().optional(),
+    server_tool_use: z.unknown().optional(),
+    x_tools: z.unknown().optional(),
     web_search_calls: z.unknown().optional(),
     billed_search_queries: z.unknown().optional(),
   }).nullish(),
@@ -412,7 +417,7 @@ function classifyCitations(
 
 const searchActionSchema = z.strictObject({
   id: z.string().max(200).nullable(),
-  type: z.enum(["search", "open_page", "find_in_page", "unknown"]),
+  type: z.enum(["search", "image_search", "open_page", "find_in_page", "unknown"]),
   status: z.enum(["completed", "in_progress", "searching", "failed", "incomplete", "cancelled", "unknown"]),
   access: z.enum(["web", "cache", "unsupported", "unspecified"]),
   error: z.boolean(),
@@ -442,13 +447,70 @@ type SearchAction = z.infer<typeof searchActionSchema>;
 // These guarantees belong to the selected adapter, never to a response extension.
 type SearchGuarantee = "offGuaranteed" | "exhaustive";
 
-function searchAccess(fields: Record<string, unknown>[]): SearchAction["access"] {
+function classifySearchActionType(itemKind: unknown, rawActionType: unknown): {
+  type: SearchAction["type"];
+  conflict: boolean;
+} {
+  let kindType: SearchAction["type"] | null = null;
+  if (itemKind !== undefined && itemKind !== null) {
+    if (typeof itemKind !== "string") {
+      kindType = "unknown";
+    } else {
+      const normalized = itemKind.trim().toLowerCase();
+      if (normalized === "web_search" || normalized === "search" || normalized === "deep_search") {
+        kindType = "search";
+      } else if (normalized === "image_search" || normalized === "deep_image_search") {
+        kindType = "image_search";
+      } else if (
+        normalized === "open_page"
+        || normalized === "fetch"
+        || normalized === "web_fetch"
+        || normalized === "read_url"
+        || normalized === "deepseek_read_url"
+      ) {
+        kindType = "open_page";
+      } else if (normalized === "find_in_page") {
+        kindType = "find_in_page";
+      } else {
+        kindType = "unknown";
+      }
+    }
+  }
+
+  let actionType: SearchAction["type"] | null = null;
+  if (rawActionType !== undefined && rawActionType !== null) {
+    const parsed = searchActionSchema.shape.type.catch("unknown").parse(rawActionType);
+    actionType = parsed;
+  }
+
+  if (kindType === "image_search" || kindType === "open_page" || kindType === "find_in_page") {
+    if (actionType === null || actionType === "search" || actionType === kindType) {
+      return { type: kindType, conflict: false };
+    }
+    return { type: kindType, conflict: true };
+  }
+  if (kindType === "unknown") {
+    return { type: "unknown", conflict: actionType === "search" };
+  }
+  if (kindType === "search") {
+    if (actionType !== null && actionType !== "search") {
+      return { type: actionType, conflict: true };
+    }
+    return { type: "search", conflict: false };
+  }
+  return { type: actionType ?? "unknown", conflict: false };
+}
+
+function searchAccess(fields: Record<string, unknown>[], allowedSet: ReadonlySet<string>): SearchAction["access"] {
   let access: SearchAction["access"] = "unspecified";
   for (const field of fields) {
     if (field.external_web_access === false || field.access_mode === "cache") return "cache";
+    const sourceAllowed = field.source === undefined
+      || field.source === "web"
+      || (typeof field.source === "string" && allowedSet.has(field.source));
     if ((field.external_web_access !== undefined && field.external_web_access !== true)
       || (field.access_mode !== undefined && field.access_mode !== "live" && field.access_mode !== "web")
-      || (field.source !== undefined && field.source !== "web")) return "unsupported";
+      || !sourceAllowed) return "unsupported";
     if (field.external_web_access === true || field.access_mode === "live") access = "web";
   }
   return access;
@@ -459,11 +521,25 @@ export function completedWebSearch(action: SearchAction) {
     && action.access !== "cache" && action.access !== "unsupported";
 }
 
-function inspectSearch(payload: OfficialPayload, requested: "on" | "off" | "unknown", guarantee?: SearchGuarantee) {
+function inspectSearch(
+  payload: OfficialPayload,
+  requested: "on" | "off" | "unknown",
+  guarantee?: SearchGuarantee,
+  allowedSources?: readonly string[] | null,
+) {
+  const allowedSet = new Set(allowedSources ?? []);
   const actions: SearchAction[] = [];
   const tools = payload.tools?.filter((tool) => tool.type === "web_search" || tool.type === "web_search_preview" || tool.type === "deepseek_web_search") ?? [];
   const byId = new Map<string, SearchAction>();
-  const toolAccess = searchAccess([payload, payload.geo_sampling ?? {}, ...tools]);
+  let toolAccess = searchAccess([payload, payload.geo_sampling ?? {}, ...tools], allowedSet);
+  for (const tool of tools) {
+    if (!("sources" in tool) || tool.sources === undefined) continue;
+    const rawSources = tool.sources;
+    if (!Array.isArray(rawSources) || rawSources.length === 0
+      || !rawSources.every((entry) => typeof entry === "string" && (entry === "web" || allowedSet.has(entry)))) {
+      toolAccess = "unsupported";
+    }
+  }
   const searchResults: OfficialCitation[] = [];
   const positions = new Map<string, number>();
   let truncated = false;
@@ -484,9 +560,9 @@ function inspectSearch(payload: OfficialPayload, requested: "on" | "off" | "unkn
     if (item.type !== "web_search_call") continue;
     const raw = item.action;
     const id = responseLocator(typeof item.id === "string" ? item.id : undefined);
-    const type = searchActionSchema.shape.type.catch("unknown").parse(raw?.type);
+    const { type, conflict } = classifySearchActionType(item.kind, raw?.type);
     const status = searchActionSchema.shape.status.catch("unknown").parse(item.status);
-    const localAccess = searchAccess([item, raw ?? {}]);
+    const localAccess = searchAccess([item, raw ?? {}], allowedSet);
     const access = toolAccess === "cache" || toolAccess === "unsupported" || localAccess === "unspecified"
       ? toolAccess : localAccess;
     let action = id ? byId.get(id) : undefined;
@@ -497,7 +573,11 @@ function inspectSearch(payload: OfficialPayload, requested: "on" | "off" | "unkn
     }
     // Keep terminal failures and access restrictions even if a later event omits them.
     if (action.type === "unknown") action.type = type;
-    if (type !== "unknown" && type !== action.type) action.error = true;
+    else if (type !== "unknown" && type !== action.type) {
+      action.error = true;
+      if (action.type === "search") action.type = type;
+    }
+    if (conflict) action.error = true;
     const failed = ["failed", "incomplete", "cancelled"].includes(status);
     if (failed || (!action.error && action.status !== "completed")) action.status = status;
     if (access !== "unspecified" && action.access !== "cache" && action.access !== "unsupported") action.access = access;
@@ -515,7 +595,8 @@ function inspectSearch(payload: OfficialPayload, requested: "on" | "off" | "unkn
       }
     }
     for (const source of raw?.sources ?? []) {
-      if (source.type !== undefined && source.type !== "url") {
+      if (source.type !== undefined && source.type !== "url"
+        && !(typeof source.type === "string" && allowedSet.has(source.type))) {
         action.access = "unsupported";
         continue;
       }
@@ -568,10 +649,9 @@ function parseNonNegSafeInt(value: unknown): ParsedCount {
   return { present: true, valid: false };
 }
 
-function combineUsageCounts(values: unknown[]): ParsedCount {
+function combineParsedCounts(values: ParsedCount[]): ParsedCount {
   let agreed: number | null = null;
-  for (const raw of values) {
-    const parsed = parseNonNegSafeInt(raw);
+  for (const parsed of values) {
     if (!parsed.present) continue;
     if (!parsed.valid) return { present: true, valid: false };
     if (agreed !== null && agreed !== parsed.value) return { present: true, valid: false };
@@ -580,14 +660,59 @@ function combineUsageCounts(values: unknown[]): ParsedCount {
   return agreed === null ? { present: false } : { present: true, valid: true, value: agreed };
 }
 
+function combineUsageCounts(values: unknown[]): ParsedCount {
+  return combineParsedCounts(values.map(parseNonNegSafeInt));
+}
+
 function readToolUsageObject(raw: unknown): { ok: true; record: Record<string, unknown> } | { ok: false } {
   if (raw === undefined || raw === null) return { ok: true, record: {} };
   if (typeof raw !== "object" || Array.isArray(raw)) return { ok: false };
   return { ok: true, record: raw as Record<string, unknown> };
 }
 
+function readCountOrNested(raw: unknown, keys: readonly string[]): ParsedCount {
+  if (raw === undefined || raw === null) return { present: false };
+  if (typeof raw === "number") return parseNonNegSafeInt(raw);
+  if (typeof raw !== "object" || Array.isArray(raw)) return { present: true, valid: false };
+  const record = raw as Record<string, unknown>;
+  const extracted = combineUsageCounts(keys.map((key) => record[key]));
+  return extracted.present ? extracted : { present: true, valid: false };
+}
+
+function sumRecordValues(record: Record<string, unknown>): ParsedCount {
+  const keys = Object.keys(record);
+  if (keys.length === 0) return { present: true, valid: false };
+  let total = 0;
+  for (const key of keys) {
+    const parsed = parseNonNegSafeInt(record[key]);
+    if (!parsed.present || !parsed.valid) return { present: true, valid: false };
+    total += parsed.value;
+    if (!Number.isSafeInteger(total)) return { present: true, valid: false };
+  }
+  return { present: true, valid: true, value: total };
+}
+
+function readToolUsageDetailsCount(rawDetails: unknown, allowedSet: ReadonlySet<string>): ParsedCount {
+  if (rawDetails === undefined || rawDetails === null) return { present: false };
+  if (typeof rawDetails !== "object" || Array.isArray(rawDetails)) return { present: true, valid: false };
+  const record = rawDetails as Record<string, unknown>;
+  if (Object.hasOwn(record, "web_search") && record.web_search !== undefined && record.web_search !== null) {
+    const entry = record.web_search;
+    if (typeof entry === "number") return parseNonNegSafeInt(entry);
+    if (typeof entry !== "object" || Array.isArray(entry)) return { present: true, valid: false };
+    return sumRecordValues(entry as Record<string, unknown>);
+  }
+  const keys = Object.keys(record);
+  if (allowedSet.size > 0 && keys.length > 0 && keys.every((key) => allowedSet.has(key))) {
+    return sumRecordValues(record);
+  }
+  return { present: false };
+}
+
 function extractToolUsage(input: {
   usage: OfficialPayload["usage"];
+  topLevelToolUsage?: unknown;
+  allowedSources?: readonly string[] | null;
   requestedNetworkMode: "on" | "off" | "unknown";
   networkTrigger: OfficialNetworkTrigger;
   searchEvidence: SearchEvidence;
@@ -601,7 +726,9 @@ function extractToolUsage(input: {
   toolUsageSource: ToolUsageSource;
   unexpectedOnOff: boolean;
   invalidUsageField: boolean;
+  hasUnpricedExtraServerTools: boolean;
 } {
+  const allowedSet = new Set(input.allowedSources ?? []);
   const actions = input.searchEvidence.actions;
   const visibleQueryCount = actions.reduce((sum, action) => sum + action.queries.length, 0);
   const nativeCitationCount = input.citationCount;
@@ -610,35 +737,80 @@ function extractToolUsage(input: {
     && actions.every((action) => action.status === "completed" && !action.error);
 
   const toolUsageObj = readToolUsageObject(input.usage?.tool_usage);
-  const invalidToolObj = !toolUsageObj.ok;
+  const serverToolUseObj = readToolUsageObject(input.usage?.server_tool_use);
+  const xToolsObj = readToolUsageObject(input.usage?.x_tools);
+  const topLevelToolUsageObj = readToolUsageObject(input.topLevelToolUsage);
+  const invalidToolObj = !toolUsageObj.ok || !serverToolUseObj.ok || !xToolsObj.ok || !topLevelToolUsageObj.ok;
   const tu = toolUsageObj.ok ? toolUsageObj.record : {};
+  const stu = serverToolUseObj.ok ? serverToolUseObj.record : {};
+  const xt = xToolsObj.ok ? xToolsObj.record : {};
+  const topTu = topLevelToolUsageObj.ok ? topLevelToolUsageObj.record : {};
+  const nestedCountKeys = ["count", "num_requests", "calls"] as const;
 
-  const callUsage = invalidToolObj
-    ? ({ present: true, valid: false } as const)
-    : combineUsageCounts([
-      tu.web_search,
-      tu.deepseek_web_search,
-      tu.search_calls,
-      input.usage?.web_search_calls,
+  const tuCallUsage: ParsedCount = toolUsageObj.ok
+    ? combineParsedCounts([
+      readCountOrNested(tu.web_search, nestedCountKeys),
+      readCountOrNested(tu.deepseek_web_search, nestedCountKeys),
+      readCountOrNested(tu.search_calls, nestedCountKeys),
+    ])
+    : { present: true, valid: false };
+  const webSearchCallsUsage = parseNonNegSafeInt(input.usage?.web_search_calls);
+  const toolUsageDetails = readToolUsageDetailsCount(input.usage?.tool_usage_details, allowedSet);
+  const serverToolSearchUsage: ParsedCount = serverToolUseObj.ok
+    ? combineUsageCounts([stu.tool_search, stu.web_search_requests])
+    : { present: true, valid: false };
+  const toolFetch = serverToolUseObj.ok ? parseNonNegSafeInt(stu.tool_fetch) : ({ present: true, valid: false } as const);
+  const toolImageSearch = serverToolUseObj.ok ? parseNonNegSafeInt(stu.tool_image_search) : ({ present: true, valid: false } as const);
+  const xToolsCallUsage: ParsedCount = xToolsObj.ok
+    ? readCountOrNested(xt.web_search, nestedCountKeys)
+    : { present: true, valid: false };
+  const topLevelCallUsage: ParsedCount = topLevelToolUsageObj.ok
+    ? readCountOrNested(topTu.web_search, nestedCountKeys)
+    : { present: true, valid: false };
+
+  const callUsage: ParsedCount = invalidToolObj
+    ? { present: true, valid: false }
+    : combineParsedCounts([
+      tuCallUsage,
+      webSearchCallsUsage,
+      toolUsageDetails,
+      serverToolSearchUsage,
+      xToolsCallUsage,
+      topLevelCallUsage,
     ]);
-  const explicitQueryUsage = invalidToolObj
-    ? ({ present: true, valid: false } as const)
-    : combineUsageCounts([
-      input.usage?.billed_search_queries,
-      tu.billed_search_queries,
-      tu.search_queries,
+
+  const hasExplicitToolUsageTotal = tuCallUsage.present
+    || webSearchCallsUsage.present
+    || toolUsageDetails.present
+    || xToolsCallUsage.present
+    || topLevelCallUsage.present;
+  const positiveFetch = toolFetch.present && toolFetch.valid && toolFetch.value > 0;
+  const positiveImageSearch = toolImageSearch.present && toolImageSearch.valid && toolImageSearch.value > 0;
+  const hasUnpricedExtraServerTools = !hasExplicitToolUsageTotal && (positiveFetch || positiveImageSearch);
+
+  const explicitQueryUsage: ParsedCount = invalidToolObj
+    ? { present: true, valid: false }
+    : combineParsedCounts([
+      parseNonNegSafeInt(input.usage?.billed_search_queries),
+      parseNonNegSafeInt(tu.billed_search_queries),
+      parseNonNegSafeInt(tu.search_queries),
+      serverToolUseObj.ok ? parseNonNegSafeInt(stu.tool_search) : { present: true, valid: false },
     ]);
-  const queryUsage = explicitQueryUsage.present
+  const queryUsage: ParsedCount = explicitQueryUsage.present
     ? explicitQueryUsage
     : invalidToolObj
-      ? ({ present: true, valid: false } as const)
-      : parseNonNegSafeInt(tu.web_search);
-  const invalidUsageField = (callUsage.present && !callUsage.valid) || (queryUsage.present && !queryUsage.valid);
+      ? { present: true, valid: false }
+      : readCountOrNested(tu.web_search, nestedCountKeys);
+  const invalidUsageField = (callUsage.present && !callUsage.valid)
+    || (queryUsage.present && !queryUsage.valid)
+    || (toolFetch.present && !toolFetch.valid)
+    || (toolImageSearch.present && !toolImageSearch.valid);
 
   if (input.requestedNetworkMode === "off") {
     const positiveCall = callUsage.present && callUsage.valid && callUsage.value > 0;
     const positiveQuery = queryUsage.present && queryUsage.valid && queryUsage.value > 0;
-    const unexpectedOnOff = actions.length > 0 || positiveCall || positiveQuery || invalidUsageField;
+    const unexpectedOnOff = actions.length > 0 || positiveCall || positiveQuery
+      || positiveFetch || positiveImageSearch || invalidUsageField;
     if (!unexpectedOnOff) {
       return {
         toolBilledUnits: 0,
@@ -648,6 +820,7 @@ function extractToolUsage(input: {
         toolUsageSource: "not_applicable",
         unexpectedOnOff: false,
         invalidUsageField: false,
+        hasUnpricedExtraServerTools: false,
       };
     }
     const observedUnits = input.billingMode === "per_query"
@@ -666,6 +839,7 @@ function extractToolUsage(input: {
         : (input.billingMode === "per_query" ? "usage" : (callUsage.present && callUsage.valid ? "usage" : "actions")),
       unexpectedOnOff: true,
       invalidUsageField,
+      hasUnpricedExtraServerTools,
     };
   }
 
@@ -692,7 +866,8 @@ function extractToolUsage(input: {
           nativeCitationCount,
           toolUsageSource: "usage",
           unexpectedOnOff: false,
-          invalidUsageField: false,
+          invalidUsageField: (toolFetch.present && !toolFetch.valid) || (toolImageSearch.present && !toolImageSearch.valid),
+          hasUnpricedExtraServerTools,
         };
       }
       return {
@@ -703,6 +878,7 @@ function extractToolUsage(input: {
         toolUsageSource: "missing",
         unexpectedOnOff: false,
         invalidUsageField: true,
+        hasUnpricedExtraServerTools,
       };
     }
     if (input.networkTrigger === "not_triggered" && actions.length === 0) {
@@ -714,6 +890,7 @@ function extractToolUsage(input: {
         toolUsageSource: "verified_zero",
         unexpectedOnOff: false,
         invalidUsageField: false,
+        hasUnpricedExtraServerTools,
       };
     }
     return {
@@ -724,6 +901,7 @@ function extractToolUsage(input: {
       toolUsageSource: "missing",
       unexpectedOnOff: false,
       invalidUsageField,
+      hasUnpricedExtraServerTools,
     };
   }
 
@@ -737,7 +915,8 @@ function extractToolUsage(input: {
         nativeCitationCount,
         toolUsageSource: "usage",
         unexpectedOnOff: false,
-        invalidUsageField: false,
+        invalidUsageField: (toolFetch.present && !toolFetch.valid) || (toolImageSearch.present && !toolImageSearch.valid),
+        hasUnpricedExtraServerTools,
       };
     }
     return {
@@ -748,6 +927,7 @@ function extractToolUsage(input: {
       toolUsageSource: "missing",
       unexpectedOnOff: false,
       invalidUsageField: true,
+      hasUnpricedExtraServerTools,
     };
   }
   if (allActionsComplete) {
@@ -758,7 +938,8 @@ function extractToolUsage(input: {
       nativeCitationCount,
       toolUsageSource: "actions",
       unexpectedOnOff: false,
-      invalidUsageField: false,
+      invalidUsageField,
+      hasUnpricedExtraServerTools,
     };
   }
   if (input.networkTrigger === "not_triggered" && actions.length === 0) {
@@ -769,7 +950,8 @@ function extractToolUsage(input: {
       nativeCitationCount,
       toolUsageSource: "verified_zero",
       unexpectedOnOff: false,
-      invalidUsageField: false,
+      invalidUsageField,
+      hasUnpricedExtraServerTools,
     };
   }
   return {
@@ -780,11 +962,14 @@ function extractToolUsage(input: {
     toolUsageSource: "missing",
     unexpectedOnOff: false,
     invalidUsageField,
+    hasUnpricedExtraServerTools,
   };
 }
 
 function priceOfficialSample(input: {
   usage: OfficialPayload["usage"];
+  topLevelToolUsage?: unknown;
+  allowedSources?: readonly string[] | null;
   model: string | null;
   table: OfficialPriceTable;
   searchPolicy: SearchPolicy | null;
@@ -802,6 +987,8 @@ function priceOfficialSample(input: {
   const priceVersion = pricing?.priceVersion ?? input.table.version ?? null;
   const extracted = extractToolUsage({
     usage: input.usage,
+    topLevelToolUsage: input.topLevelToolUsage,
+    allowedSources: input.allowedSources,
     requestedNetworkMode: input.requestedNetworkMode,
     networkTrigger: input.networkTrigger,
     searchEvidence: input.searchEvidence,
@@ -860,7 +1047,7 @@ function priceOfficialSample(input: {
     return { totalMinor: null, costBreakdown: baseBreakdown };
   }
 
-  if (extracted.toolBilledUnits === null || extracted.invalidUsageField) {
+  if (extracted.toolBilledUnits === null || extracted.invalidUsageField || extracted.hasUnpricedExtraServerTools) {
     return { totalMinor: null, costBreakdown: baseBreakdown };
   }
 
@@ -912,6 +1099,7 @@ export function interpretOfficialPayload(input: {
   searchGuarantee?: SearchGuarantee;
   searchPolicy?: SearchPolicy | null;
   searchPricing?: SearchToolPricing | null;
+  allowedSources?: readonly string[] | null;
   requestedModel: string;
   requestedNetworkMode: "on" | "off" | "unknown";
   citationCapability: "complete" | "partial" | "unsupported";
@@ -934,9 +1122,11 @@ export function interpretOfficialPayload(input: {
     : { state: payload.model === undefined ? "not_provided" : "unavailable" };
   const priced = payload.model === undefined || payload.model === input.requestedModel ? input.requestedModel : null;
   const citations = classifyCitations(parts, payload.geo_sampling, input.citationCapability);
-  const search = inspectSearch(payload, input.requestedNetworkMode, input.searchGuarantee);
+  const search = inspectSearch(payload, input.requestedNetworkMode, input.searchGuarantee, input.allowedSources);
   const { totalMinor: amount, costBreakdown } = priceOfficialSample({
     usage: payload.usage,
+    topLevelToolUsage: payload.tool_usage,
+    allowedSources: input.allowedSources,
     model: priced,
     table: input.priceTable,
     searchPolicy: input.searchPolicy ?? null,

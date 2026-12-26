@@ -64,8 +64,10 @@ export async function MonitoringCapabilityPanel({ locale, brandId, capabilities 
               {item.kind === "model_api" && <>
                 <dt>{t("nativeVerification")}</dt>
                 <dd className="wrap-anywhere">{item.nativeSearch
-                  ? <>{item.nativeSearch.tool} ({item.nativeSearch.version}) · {t("autoVerified")}
-                    {item.nativeSearch.forced && <> · {t("forceVerified")}</>}
+                  ? <>{item.nativeSearch.tool} ({item.nativeSearch.version})
+                    {item.nativeSearch.sources?.length ? <> · {t("sourcesList", { sources: item.nativeSearch.sources.join(", ") })}</> : null}
+                    {" · "}{t("autoVerified")}
+                    {item.nativeSearch.forced ? <> · {t("forceVerified")}</> : <> · {t("forceUnsupportedShort")}</>}
                     {item.nativeSearch.includeSources && <> · {t("sourcesVerified")}</>}</>
                   : t("textOnly")}</dd>
                 <dt>{t("citation")}</dt><dd>{t(`citation_${item.citationCapability}`)}</dd>
