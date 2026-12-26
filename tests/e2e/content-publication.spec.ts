@@ -16,6 +16,13 @@ const claimedAt = "2026-11-20T10:00:00.000Z";
 const claimA = "合成说明售价 100 CNY";
 const claimB = `合成支持范围 ${"W".repeat(110)}`;
 const privateExcerpt = "Unapproved private fixture excerpt";
+const pngBytes = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+]);
 
 const copy = {
   "zh-CN": {
@@ -47,6 +54,13 @@ const copy = {
     notRun: "这条记录没有完成主张比对。",
     legacy: "这条历史记录未保存逐条主张结果。",
     noClaims: "这次核验没有可比较的主张。",
+    claimedAtLocal: "2026/11/20 18:00 (Asia/Shanghai)",
+    claimedInputLabel: "用户申报发布时间（Asia/Shanghai）",
+    observedInputLabel: "观察时间（Asia/Shanghai）",
+    backfillLocalDisplay: "2026/12/15 15:30 (Asia/Shanghai)",
+    midnightLocalDisplay: "2026/12/15 00:30 (Asia/Shanghai)",
+    claimsLegend: "批准主张核对清单（共 2 条）",
+    mismatchError: "摘录或主张核对未通过全部批准主张，已阻断为 mismatch，请补齐证据后重试。",
   },
   en: {
     title: "Publication verification",
@@ -77,6 +91,13 @@ const copy = {
     notRun: "This record has no completed claim comparison.",
     legacy: "This historical check did not save individual claim results.",
     noClaims: "There were no comparable claims for this check.",
+    claimedAtLocal: "11/20/2026, 18:00 (Asia/Shanghai)",
+    claimedInputLabel: "User-claimed publish time (Asia/Shanghai)",
+    observedInputLabel: "Observed at (Asia/Shanghai)",
+    backfillLocalDisplay: "12/15/2026, 15:30 (Asia/Shanghai)",
+    midnightLocalDisplay: "12/15/2026, 00:30 (Asia/Shanghai)",
+    claimsLegend: "Approved claims checklist (2)",
+    mismatchError: "The excerpt or claim checklist did not confirm all approved claims. Blocked as mismatch; fix the flagged evidence and resubmit.",
   },
 } as const;
 
@@ -222,6 +243,8 @@ test("publication backfill keeps the next check readable and recoverable", async
     const clientObservation = { accessClass: "public", httpStatus: 200, title: "合成报价", bodyText: factFields.claim };
     const rejectedBackfill = await contentCommand({ ...backfillInput, fixturePage: clientObservation });
     expect(rejectedBackfill.status()).toBe(400);
+    const invalidTimeBackfill = await contentCommand({ ...backfillInput, claimedPublishedAt: "2026-02-30T10:00" });
+    expect(invalidTimeBackfill.status()).toBe(400);
     const published = await contentCommand(backfillInput);
     expect(published.ok(), published.ok() ? "" : await published.text()).toBeTruthy();
     const publishedBody = await published.json();
@@ -254,7 +277,7 @@ test("publication backfill keeps the next check readable and recoverable", async
         await expect(main.getByRole("button", { name: current.manual, exact: true })).toHaveCount(0);
         await expect(main.getByText("submitted", { exact: true })).toBeVisible();
         await expect(main.getByText(current.none, { exact: true })).toBeVisible();
-        await expect(main.getByText(claimedAt, { exact: true })).toBeVisible();
+        await expect(main.locator(`time[datetime="${claimedAt}"]`)).toContainText(current.claimedAtLocal);
         await expect(main.getByRole("navigation", { name: current.related })).toBeVisible();
         await expect(main.getByRole("link", { name: current.backToList, exact: true })).toHaveAttribute(
           "href",
@@ -297,7 +320,10 @@ test("publication backfill keeps the next check readable and recoverable", async
         await expect(main.getByRole("button", { name: current.check, exact: true })).toHaveCount(1);
         await expect(main.getByText("access_limited", { exact: true })).toBeVisible();
         await expect(main.getByText(current.none, { exact: true })).toBeVisible();
-        await expect(main.getByText(claimedAt, { exact: true })).toBeVisible();
+        await expect(main.locator(`time[datetime="${claimedAt}"]`)).toContainText(current.claimedAtLocal);
+        await expect(main.getByText(current.claimsLegend, { exact: true })).toBeVisible();
+        await expect(main.locator("#manual-evidence-claims").getByText(claimA)).toBeVisible();
+        await expect(main.locator("#manual-evidence-claims").getByText(claimB)).toBeVisible();
         await expect(main.locator("section").filter({ hasText: current.url }).getByText(longUrl, { exact: true })).toBeVisible();
         if (width === 375) {
           await expect(manual).toBeInViewport();
@@ -465,7 +491,7 @@ test("publication backfill keeps the next check readable and recoverable", async
     await expect(backfill.locator('[name="fixtureBody"], [name="accessClass"]')).toHaveCount(0);
     await backfill.getByRole("textbox", { name: copy.en.url, exact: true }).fill(updatedUrl);
     await backfill.getByRole("textbox", { name: copy.en.targetAccount, exact: true }).fill("合成账号");
-    await backfill.getByLabel("User-claimed publish time").fill(claimedAt);
+    await backfill.getByLabel(copy.en.claimedInputLabel).fill("2026-12-15T15:30");
     await backfill.getByLabel("Channel declaration").fill("合成渠道，仅隔离验收");
     const predecessor = backfill.getByRole("combobox", { name: copy.en.predecessorField });
     await predecessor.focus();
@@ -477,7 +503,13 @@ test("publication backfill keeps the next check readable and recoverable", async
     expect(updateId).not.toBe(publicationId);
     const updateHref = `/dashboard/content/publications/${updateId}`;
     await expect(page.getByRole("link", { name: copy.en.predecessorPending })).toHaveAttribute("href", href);
-    expect(await readRecord(updateId)).toMatchObject({ predecessorId: publicationId, status: "submitted", effectiveAt: null });
+    expect(await readRecord(updateId)).toMatchObject({
+      predecessorId: publicationId,
+      status: "submitted",
+      effectiveAt: null,
+      claimedPublishedAt: "2026-12-15T07:30:00.000Z",
+    });
+    await expect(page.locator('time[datetime="2026-12-15T07:30:00.000Z"]')).toContainText(copy.en.backfillLocalDisplay);
     expect(await readRecord(publicationId)).toMatchObject({ supersededBy: null, effectiveAt: original.effectiveAt });
 
     await context.addCookies([{ name: "geo-publication-restricted", value: "1", url: origin }]);
@@ -485,15 +517,54 @@ test("publication backfill keeps the next check readable and recoverable", async
     expect(restricted.ok(), restricted.ok() ? "" : await restricted.text()).toBeTruthy();
     expect(await readRecord(updateId)).toMatchObject({ status: "access_limited", effectiveAt: null });
     expect(await readRecord(publicationId)).toMatchObject({ supersededBy: null, effectiveAt: original.effectiveAt });
-    const manual = await contentCommand({
+    const badManualTime = await contentCommand({
       action: "submit-manual-evidence", brandId, publicationId: updateId, operationId: randomUUID(),
-      screenshotRef: "isolated-evidence", pageMarker: updatedUrl, observedAt: claimedAt, bodyExcerpt: `${claimA}\n${claimB}`,
+      screenshotRef: "isolated-evidence", pageMarker: updatedUrl, observedAt: "not-a-date", bodyExcerpt: `${claimA}\n${claimB}`,
     });
-    expect(manual.ok(), manual.ok() ? "" : await manual.text()).toBeTruthy();
+    expect(badManualTime.status()).toBe(400);
+
+    // Exercise the browser manual verification form: conflicting excerpt must stay blocked as mismatch.
+    await page.goto(updateHref);
+    const manualForm = page.locator("#manual-evidence-form");
+    await manualForm.locator("#manual-evidence-screenshot").setInputFiles({
+      name: "manual-proof.png", mimeType: "image/png", buffer: pngBytes,
+    });
+    await manualForm.locator("#manual-evidence-page-marker").fill(updatedUrl);
+    await manualForm.locator("#manual-evidence-observed-at").fill("2026-12-15T00:30");
+    await manualForm.locator("#manual-evidence-body-excerpt").fill(claimA);
+    await manualForm.locator("#manual-evidence-claim-0").check();
+    await manualForm.locator("#manual-evidence-claim-1").check();
+    await activateFromKeyboard(page, manualForm.getByRole("button", { name: copy.en.manual, exact: true }));
+    await expect(page).toHaveURL(/evidenceError=MANUAL_CLAIM_MISMATCH&evidenceField=bodyExcerpt/);
+    await expect(page.getByRole("main").getByText(copy.en.mismatchError, { exact: true })).toBeVisible();
+    await expect(page.locator("#manual-evidence-body-excerpt")).toHaveAttribute("aria-invalid", "true");
+    expect(await readRecord(updateId)).toMatchObject({ status: "mismatch", effectiveAt: null });
+    const mismatchApi = await (await context.request.get(`/api/content/publications/${updateId}`)).json();
+    expect(mismatchApi.checks.some((check: { observedAt?: string | null }) => check.observedAt === "2026-12-14T16:30:00.000Z")).toBe(true);
+
+    // Resubmit complete evidence with local Asia/Shanghai time and claim checklist notes.
+    const retryForm = page.locator("#manual-evidence-form");
+    await retryForm.locator("#manual-evidence-screenshot").setInputFiles({
+      name: "manual-proof-complete.png", mimeType: "image/png", buffer: pngBytes,
+    });
+    await retryForm.locator("#manual-evidence-page-marker").fill(updatedUrl);
+    await retryForm.locator("#manual-evidence-observed-at").fill("2026-12-15T15:30");
+    await retryForm.locator("#manual-evidence-body-excerpt").fill(`${claimA}\n${claimB}`);
+    await retryForm.locator("#manual-evidence-claim-0").check();
+    await retryForm.locator("#manual-evidence-claim-note-0").fill("Checked price row");
+    await retryForm.locator("#manual-evidence-claim-1").check();
+    await retryForm.locator("#manual-evidence-claim-note-1").fill("Checked warranty row");
+    await activateFromKeyboard(page, retryForm.getByRole("button", { name: copy.en.manual, exact: true }));
+    await expect(page).toHaveURL(new RegExp(`${updateHref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
     const replacement = await readRecord(updateId);
     expect(replacement).toMatchObject({ predecessorId: publicationId, status: "verified_manual", evidenceGrade: "manual", pageUrl: updatedUrl });
     expect(replacement.effectiveAt).toEqual(expect.any(String));
+    expect(replacement.effectiveAt).not.toBe("2026-12-15T07:30:00.000Z");
     expect(replacement.approvalId).toBe(original.approvalId);
+    const verifiedApi = await (await context.request.get(`/api/content/publications/${updateId}`)).json();
+    expect(verifiedApi.checks.some((check: { resultStatus: string; observedAt?: string | null }) => (
+      check.resultStatus === "verified_manual" && check.observedAt === "2026-12-15T07:30:00.000Z"
+    ))).toBe(true);
     expect(await readRecord(publicationId)).toMatchObject({ supersededBy: updateId, effectiveAt: original.effectiveAt, evidenceGrade: "public", pageUrl: longUrl });
     for (const locale of ["zh-CN", "en"] as const) {
       await context.addCookies([{ name: "geo-locale", value: locale, url: origin }]);
@@ -501,7 +572,10 @@ test("publication backfill keeps the next check readable and recoverable", async
         await page.setViewportSize({ width, height: 800 });
         await page.goto(updateHref);
         await expect(page.getByText("verified_manual", { exact: true })).toBeVisible();
-        await expect(page.getByText(replacement.effectiveAt, { exact: true })).toBeVisible();
+        await expect(page.locator(`time[datetime="${replacement.effectiveAt}"]`).first()).toBeVisible();
+        await expect(page.locator('time[datetime="2026-12-15T07:30:00.000Z"]').first()).toContainText(
+          locale === "zh-CN" ? copy["zh-CN"].backfillLocalDisplay : copy.en.backfillLocalDisplay,
+        );
         await expect(page.getByText(replacement.approvalId, { exact: true })).toBeVisible();
         const previous = page.getByRole("link", { name: copy[locale].predecessor, exact: true });
         await expect(previous).toHaveAttribute("href", href);
@@ -514,7 +588,7 @@ test("publication backfill keeps the next check readable and recoverable", async
           const next = page.getByRole("link", { name: copy[locale].successor, exact: true });
           await expect(next).toHaveAttribute("href", updateHref);
           await expect(next).toBeInViewport();
-          await expect(page.getByText(original.effectiveAt, { exact: true })).toBeVisible();
+          await expect(page.locator(`time[datetime="${original.effectiveAt}"]`).first()).toBeVisible();
           await page.screenshot({ path: `${replacementShots}/predecessor-${locale}-375.png` });
         }
       }

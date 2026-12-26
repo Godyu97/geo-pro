@@ -2,6 +2,7 @@ import { z } from "zod";
 import { serviceAreaSchema, storeNameSchema } from "../local-presence/store-contracts.ts";
 import type { MediaKind } from "../local-presence/media-contracts.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
+import { publicationTimestampInputSchema } from "./publication-time.ts";
 
 export const templateKinds = ["fact_faq", "scenario_solution", "verifiable_comparison"] as const;
 export const templateKindSchema = z.enum(templateKinds);
@@ -391,6 +392,13 @@ export const exportChannelVariantSchema = z.strictObject({
 });
 export type ExportChannelVariantInput = z.infer<typeof exportChannelVariantSchema>;
 
+export const manualClaimCheckSchema = z.strictObject({
+  claim: z.string().trim().min(1).max(2000),
+  matched: z.boolean(),
+  note: z.string().trim().max(500).optional(),
+});
+export type ManualClaimCheckInput = z.infer<typeof manualClaimCheckSchema>;
+
 export const submitPublicationSchema = z.strictObject({
   action: z.literal("submit-publication"),
   brandId: brandIdSchema,
@@ -400,7 +408,7 @@ export const submitPublicationSchema = z.strictObject({
   targetAccount: z.string().trim().min(1).max(200),
   pageUrl: z.string().trim().url().max(2000),
   publisherId: z.string().trim().min(1).max(200),
-  claimedPublishedAt: z.iso.datetime({ precision: 3 }),
+  claimedPublishedAt: publicationTimestampInputSchema,
   channelDeclaration: z.string().trim().min(1).max(500),
 });
 export type SubmitPublicationInput = z.infer<typeof submitPublicationSchema>;
@@ -420,9 +428,10 @@ export const submitManualEvidenceSchema = z.strictObject({
   publicationId: brandIdSchema,
   screenshotRef: z.string().trim().min(1).max(2000),
   pageMarker: z.string().trim().min(1).max(500),
-  observedAt: z.iso.datetime({ precision: 3 }),
+  observedAt: publicationTimestampInputSchema,
   bodyExcerpt: z.string().trim().min(1).max(50_000),
   reviewerNote: z.string().trim().max(2000).optional(),
+  claimChecks: z.array(manualClaimCheckSchema).max(50).optional(),
 });
 export type SubmitManualEvidenceInput = z.infer<typeof submitManualEvidenceSchema>;
 

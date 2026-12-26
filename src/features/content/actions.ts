@@ -59,6 +59,7 @@ import {
 import { scanExpiredContentMaintenance, settleContentMaintenance } from "./maintenance";
 import { contentListHref, parseContentFilter } from "./filters";
 import { MAX_BATCH_BRIEFS, parseSelectedBatchBriefIds } from "./rules";
+import { matchClaims } from "./verify";
 
 export async function saveBriefAction(formData: FormData): Promise<void> {
   const session = await requireSession();
@@ -406,10 +407,32 @@ function publicationPath(publicationId: string) {
   return `/dashboard/content/publications/${publicationId}`;
 }
 
+const publicationFieldNames = new Set([
+  "pageUrl", "targetAccount", "claimedPublishedAt", "channelDeclaration", "predecessorId",
+]);
+
+const evidenceFieldNames = new Set([
+  "screenshot", "pageMarker", "observedAt", "bodyExcerpt", "claimChecks",
+]);
+
+const evidenceFieldHashes: Record<string, string> = {
+  screenshot: "manual-evidence-screenshot",
+  pageMarker: "manual-evidence-page-marker",
+  observedAt: "manual-evidence-observed-at",
+  bodyExcerpt: "manual-evidence-body-excerpt",
+  claimChecks: "manual-evidence-claims",
+};
+
+function publicationRedirect(versionId: string, code: string, field?: string) {
+  const safeField = field && publicationFieldNames.has(field) ? field : undefined;
+  return `${versionPath(versionId)}?publicationError=${code}${safeField ? `&publicationField=${safeField}` : ""}#publication-backfill`;
+}
+
 export async function submitPublicationAction(formData: FormData): Promise<void> {
   const session = await requireSession();
   const versionId = String(formData.get("versionId") ?? "");
   const predecessorId = String(formData.get("predecessorId") ?? "").trim();
+  const claimedPublishedAt = String(formData.get("claimedPublishedAt") ?? "");
   const parsed = submitPublicationSchema.safeParse({
     action: "submit-publication",
     brandId: String(formData.get("brandId") ?? ""),
@@ -419,17 +442,25 @@ export async function submitPublicationAction(formData: FormData): Promise<void>
     targetAccount: String(formData.get("targetAccount") ?? ""),
     pageUrl: String(formData.get("pageUrl") ?? ""),
     publisherId: session.user.id,
-    claimedPublishedAt: String(formData.get("claimedPublishedAt") ?? ""),
+    claimedPublishedAt,
     channelDeclaration: String(formData.get("channelDeclaration") ?? ""),
   });
   if (!parsed.success) {
     if (submitPublicationSchema.shape.versionId.safeParse(versionId).success) {
-      redirect(`${versionPath(versionId)}?publicationError=INVALID_INPUT#publication-backfill`);
+      const firstField = String(parsed.error.issues[0]?.path[0] ?? "");
+      redirect(publicationRedirect(versionId, "INVALID_INPUT", firstField));
     }
     return;
   }
   const result = await submitPublication(getConnection(), session.user.id, parsed.data);
-  if ("error" in result) redirect(`${versionPath(versionId)}?publicationError=${result.error}#publication-backfill`);
+  if ("error" in result) {
+    const field = result.error === "PUBLICATION_PREDECESSOR_CONFLICT"
+      ? "predecessorId"
+      : result.error === "INVALID_INPUT"
+        ? "claimedPublishedAt"
+        : undefined;
+    redirect(publicationRedirect(versionId, result.error, field));
+  }
   revalidatePath(versionPath(versionId));
   redirect(publicationPath(result.publicationId));
 }
@@ -455,21 +486,46 @@ export async function submitManualEvidenceAction(formData: FormData): Promise<vo
   const session = await requireSession();
   const publicationId = String(formData.get("publicationId") ?? "");
   const uploaded = formData.get("screenshot");
-  const evidencePath = (code: string) => `${publicationPath(publicationId)}?evidenceError=${code}`;
-  if (!(uploaded instanceof File) || uploaded.size < 1) redirect(evidencePath("SCREENSHOT_REQUIRED"));
-  if (uploaded.size > MAX_STORED_OBJECT_BYTES) redirect(evidencePath("EVIDENCE_TOO_LARGE"));
+  const evidencePath = (code: string, field?: string, hash?: string) => {
+    const safeField = field && evidenceFieldNames.has(field) ? field : undefined;
+    const anchor = hash ?? (safeField ? evidenceFieldHashes[safeField] : undefined) ?? "manual-evidence-form";
+    return `${publicationPath(publicationId)}?evidenceError=${code}${safeField ? `&evidenceField=${safeField}` : ""}#${anchor}`;
+  };
+  if (!(uploaded instanceof File) || uploaded.size < 1) redirect(evidencePath("SCREENSHOT_REQUIRED", "screenshot"));
+  if (uploaded.size > MAX_STORED_OBJECT_BYTES) redirect(evidencePath("EVIDENCE_TOO_LARGE", "screenshot"));
+  const pageMarker = String(formData.get("pageMarker") ?? "");
+  const observedAt = String(formData.get("observedAt") ?? "");
+  const bodyExcerpt = String(formData.get("bodyExcerpt") ?? "");
+  const reviewerNote = String(formData.get("reviewerNote") ?? "").trim();
+  if (!pageMarker.trim()) redirect(evidencePath("EVIDENCE_REQUIRED", "pageMarker"));
+  if (!bodyExcerpt.trim()) redirect(evidencePath("EVIDENCE_REQUIRED", "bodyExcerpt"));
+  const claimTexts = formData.getAll("claimText").map((value) => String(value).trim()).filter(Boolean);
+  const claimChecks = claimTexts.length > 0
+    ? claimTexts.map((claim, index) => {
+      const note = String(formData.get(`claimNote_${index}`) ?? "").trim();
+      return {
+        claim,
+        matched: formData.get(`claimMatched_${index}`) === "1",
+        ...(note ? { note } : {}),
+      };
+    })
+    : undefined;
   const parsed = submitManualEvidenceSchema.safeParse({
     action: "submit-manual-evidence",
     brandId: String(formData.get("brandId") ?? ""),
     operationId: randomUUID(),
     publicationId,
     screenshotRef: uploaded.name || "screenshot",
-    pageMarker: String(formData.get("pageMarker") ?? ""),
-    observedAt: String(formData.get("observedAt") ?? ""),
-    bodyExcerpt: String(formData.get("bodyExcerpt") ?? ""),
-    reviewerNote: String(formData.get("reviewerNote") ?? "") || undefined,
+    pageMarker,
+    observedAt,
+    bodyExcerpt,
+    reviewerNote: reviewerNote || undefined,
+    claimChecks,
   });
-  if (!parsed.success) redirect(evidencePath("INVALID_INPUT"));
+  if (!parsed.success) {
+    const firstField = String(parsed.error.issues[0]?.path[0] ?? "");
+    redirect(evidencePath("INVALID_INPUT", firstField));
+  }
   const result = await submitManualEvidence(getConnection(), session.user.id, parsed.data, undefined, {
     file: {
       fileName: uploaded.name,
@@ -477,8 +533,26 @@ export async function submitManualEvidenceAction(formData: FormData): Promise<vo
       body: new Uint8Array(await uploaded.arrayBuffer()),
     },
   });
-  if ("error" in result) redirect(evidencePath(result.error));
+  if ("error" in result) {
+    const field = result.error === "EVIDENCE_TYPE_REJECTED"
+      || result.error === "EVIDENCE_TOO_LARGE"
+      || result.error === "SCREENSHOT_REQUIRED"
+      ? "screenshot"
+      : result.error === "EVIDENCE_REQUIRED"
+        ? "pageMarker"
+        : result.error === "INVALID_INPUT"
+          ? "observedAt"
+          : undefined;
+    redirect(evidencePath(result.error, field));
+  }
   revalidatePath(publicationPath(publicationId));
+  if (result.status === "mismatch") {
+    const excerptMissed = matchClaims(parsed.data.bodyExcerpt, result.matches.map((item) => item.claim))
+      .some((item) => !item.matched);
+    const field = excerptMissed ? "bodyExcerpt" : "claimChecks";
+    redirect(evidencePath("MANUAL_CLAIM_MISMATCH", field));
+  }
+  redirect(publicationPath(publicationId));
 }
 
 function variantPath(versionId: string) {

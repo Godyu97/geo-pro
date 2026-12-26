@@ -25,6 +25,7 @@ import { ImageExportBlockers } from "./image-export-blockers";
 import { MediaExportBlockers, VersionMediaReviews } from "./version-media-reviews";
 import { PublicationTargetFields } from "./publication-target-fields";
 import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
+import { formatPublicationDateTime } from "./publication-time";
 import { formatContentActor } from "./rules";
 import { VersionImagePicker, type VersionImagePickerItem } from "./version-image-picker";
 
@@ -194,7 +195,7 @@ export default async function ContentVersionPage({
   const query = await searchParams;
   const rawReturnTo = Array.isArray(query.returnTo) ? query.returnTo[0] : query.returnTo;
   const fallbackReturnTo = safeContentReturnTo(rawReturnTo);
-  const t = await getTranslator("content");
+  const [t, locale] = await Promise.all([getTranslator("content"), getLocale()]);
   const href = `/dashboard/content/versions/${versionId}`;
   const back = [{ href: fallbackReturnTo ?? "/dashboard/content", label: t("backToList") }];
   let detail: Awaited<ReturnType<typeof readContentVersion>>;
@@ -222,7 +223,7 @@ export default async function ContentVersionPage({
   }
 
   const db = getConnection();
-  const { version, approvals, actors, packages, assets, imageUses, imageOptions, publications, publicationPredecessors, approvalCurrent, readOnly, readOnlyReason } = detail;
+  const { version, approvals, actors, packages, assets, imageUses, imageOptions, publications, publicationPredecessors, brandTimeZone, approvalCurrent, readOnly, readOnlyReason } = detail;
   const canAccessDelivery = readOnlyReason !== "grant";
   const operationId = typeof query.op === "string" ? query.op : null;
   const exportError = exportUiError(query.exportError);
@@ -247,6 +248,7 @@ export default async function ContentVersionPage({
   const assetError = assetErrorCode(query.assetError);
   const reviewError = reviewErrorCode(query.reviewError);
   const publicationError = publicationErrorCodes.find((code) => code === query.publicationError);
+  const publicationField = Array.isArray(query.publicationField) ? query.publicationField[0] : query.publicationField;
   const status = version.status;
   const headerPreflight = canEdit && status === "approved" && approvalCurrent;
   const canPreviewExternalAction = headerPreflight && detail.canPreviewExternalAction;
@@ -257,7 +259,7 @@ export default async function ContentVersionPage({
   const links = [
     ...(detail.briefRevision ? [{
       href: `/dashboard/content/briefs/${version.briefId}?fromVersion=${version.id}`,
-      label: t("sourceBrief", { revision: formatNumber(await getLocale(), detail.briefRevision) }),
+      label: t("sourceBrief", { revision: formatNumber(locale, detail.briefRevision) }),
     }] : []),
     { href: backHref, label: t("backToList") },
     { href: `/dashboard/content/versions/${version.id}/variants`, label: t("openChannelVariants") },
@@ -574,7 +576,10 @@ export default async function ContentVersionPage({
                   {item.status} · {item.pageUrl}
                 </Link>
                 <p className="text-xs text-muted-foreground">
-                  {t("effectiveAt")}: {item.effectiveAt ?? t("noEffectiveAt")}
+                  {t("claimedPublishedAt")}: <time dateTime={item.claimedPublishedAt}>{formatPublicationDateTime(locale, item.claimedPublishedAt, brandTimeZone)}</time>
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {t("effectiveAt")}: {item.effectiveAt ? <time dateTime={item.effectiveAt}>{formatPublicationDateTime(locale, item.effectiveAt, brandTimeZone)}</time> : t("noEffectiveAt")}
                 </p>
               </li>
             ))}
@@ -600,8 +605,24 @@ export default async function ContentVersionPage({
               }}
             >
               <label className="block min-w-0 text-sm">
-                <span className="mb-1 block text-muted-foreground">{t("claimedPublishedAt")}</span>
-                <input name="claimedPublishedAt" required placeholder="2026-11-20T10:00:00.000Z" className={inputClass} />
+                <span className="mb-1 block text-muted-foreground">{t("claimedPublishedAtWithZone", { timeZone: brandTimeZone })}</span>
+                <input
+                  id="publication-backfill-claimed-at"
+                  name="claimedPublishedAt"
+                  type="datetime-local"
+                  required
+                  aria-invalid={publicationField === "claimedPublishedAt" || undefined}
+                  aria-describedby={publicationField === "claimedPublishedAt" ? "publication-backfill-claimed-at-hint publication-backfill-claimed-at-error" : "publication-backfill-claimed-at-hint"}
+                  className={inputClass}
+                />
+                <span id="publication-backfill-claimed-at-hint" className="mt-1 block break-words text-xs text-muted-foreground">
+                  {t("localDateTimeZoneHint", { timeZone: brandTimeZone })}
+                </span>
+                {publicationField === "claimedPublishedAt" ? (
+                  <span id="publication-backfill-claimed-at-error" className="mt-1 block break-words text-xs text-destructive">
+                    {t("publicationFieldError_claimedPublishedAt")}
+                  </span>
+                ) : null}
               </label>
             </PublicationTargetFields>
             <label className="block min-w-0 text-sm sm:col-span-2">

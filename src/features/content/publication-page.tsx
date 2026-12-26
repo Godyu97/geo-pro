@@ -9,11 +9,13 @@ import type { Locale } from "@/lib/i18n/locale";
 import { getLocale, getTranslator } from "@/lib/i18n/server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { submitManualEvidenceAction, verifyPublicationAction } from "./actions";
+import { verifyPublicationAction } from "./actions";
 import { readPublication } from "./commands";
 import type { PublicationStatus } from "./contracts";
+import { ManualEvidenceForm, type ManualEvidenceField } from "./manual-evidence-form";
 import { publicationCitationsPath } from "./publication-citation-scope";
 import { publicationCitationGrade } from "./publication-citations";
+import { formatPublicationDateTime } from "./publication-time";
 import { formatContentActor } from "./rules";
 import type { publicationCheckEvidence } from "./verify";
 
@@ -23,8 +25,6 @@ export async function generateMetadata() {
 }
 
 const actionClass = "h-auto max-w-full whitespace-normal";
-const inputClass = "h-10 w-full min-w-0 max-w-full rounded-md border bg-background px-3";
-const areaClass = "w-full min-w-0 max-w-full rounded-md border bg-background px-3 py-2";
 const relatedClass = "inline-flex min-h-10 min-w-0 max-w-full items-center rounded-lg border bg-card px-3 py-2 text-left text-sm leading-5 break-words outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
 const evidenceErrorCodes = [
@@ -32,6 +32,7 @@ const evidenceErrorCodes = [
   "EVIDENCE_TOO_LARGE",
   "SCREENSHOT_REQUIRED",
   "EVIDENCE_REQUIRED",
+  "MANUAL_CLAIM_MISMATCH",
   "INVALID_INPUT",
   "NOT_FOUND",
   "SERVICE_UNAVAILABLE",
@@ -43,6 +44,13 @@ const evidenceErrorCodes = [
   "SEPARATION",
   "DUTY",
 ] as const;
+
+const evidenceFieldValues = ["screenshot", "pageMarker", "observedAt", "bodyExcerpt", "claimChecks"] as const;
+
+function parseEvidenceField(value: string | string[] | undefined): ManualEvidenceField | undefined {
+  const field = Array.isArray(value) ? value[0] : value;
+  return evidenceFieldValues.find((item) => item === field);
+}
 
 type Translate = Awaited<ReturnType<typeof getTranslator<"content">>>;
 type HeaderAction = "check" | "manual";
@@ -57,12 +65,19 @@ const comparisonMessages = {
 function PublicationCheckDetails({
   t,
   locale,
+  brandTimeZone,
   reason,
   comparison,
   instructionMarked,
+  observedAt,
+  reviewerNote,
+  claimChecks,
   removalNote,
-}: ReturnType<typeof publicationCheckEvidence> & { t: Translate; locale: Locale; removalNote: string | null }) {
+}: ReturnType<typeof publicationCheckEvidence> & { t: Translate; locale: Locale; brandTimeZone: string; removalNote: string | null }) {
   const matched = comparison.kind === "compared" ? comparison.matches.filter((item) => item.matched).length : 0;
+  const notesByClaim = new Map(
+    claimChecks.filter((item) => item.note).map((item) => [item.claim.trim(), item.note as string]),
+  );
   return (
     <details className="mt-2 min-w-0 border-t pt-1">
       <summary className="min-h-10 cursor-pointer rounded py-2 font-medium text-primary [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-ring/50">
@@ -75,16 +90,30 @@ function PublicationCheckDetails({
       </summary>
       <div className="space-y-2 pb-2 [overflow-wrap:anywhere]">
         {reason ? <p className="text-muted-foreground">{t(`publicationReason_${reason}`)}</p> : null}
+        {observedAt ? (
+          <p className="text-muted-foreground">
+            {t("observedAt")}: <time dateTime={observedAt}>{formatPublicationDateTime(locale, observedAt, brandTimeZone)}</time>
+          </p>
+        ) : null}
+        {reviewerNote ? (
+          <p className="text-muted-foreground">{t("manualReviewerNote")}: {reviewerNote}</p>
+        ) : null}
         {removalNote ? <p className="text-muted-foreground">{removalNote}</p> : null}
         {instructionMarked ? <p className="text-muted-foreground">{t("publicationCheckInstructionMarked")}</p> : null}
         {comparison.kind === "compared" ? (
           <ul className="space-y-2">
-            {comparison.matches.map(({ claim, matched }) => (
-              <li key={claim} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-                <Badge variant={matched ? "secondary" : "outline"}>{t(matched ? "publicationClaimMatched" : "publicationClaimUnmatched")}</Badge>
-                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{claim}</span>
-              </li>
-            ))}
+            {comparison.matches.map(({ claim, matched }) => {
+              const note = notesByClaim.get(claim.trim());
+              return (
+                <li key={claim} className="space-y-1">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <Badge variant={matched ? "secondary" : "outline"}>{t(matched ? "publicationClaimMatched" : "publicationClaimUnmatched")}</Badge>
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{claim}</span>
+                  </div>
+                  {note ? <p className="pl-1 text-xs text-muted-foreground">{t("manualClaimNotePrefix")}: {note}</p> : null}
+                </li>
+              );
+            })}
           </ul>
         ) : <p>{t(comparisonMessages[comparison.kind])}</p>}
       </div>
@@ -175,51 +204,6 @@ function PublicCheckForm({
   );
 }
 
-function ManualEvidenceForm({
-  publication,
-  t,
-  evidenceError,
-}: {
-  publication: { id: string; brandId: string };
-  t: Translate;
-  evidenceError?: (typeof evidenceErrorCodes)[number];
-}) {
-  return (
-    <form action={submitManualEvidenceAction} className="grid min-w-0 max-w-full gap-3 sm:grid-cols-2">
-      <input type="hidden" name="brandId" value={publication.brandId} />
-      <input type="hidden" name="publicationId" value={publication.id} />
-      <div className="sm:col-span-2">
-        <Button type="submit" className={actionClass}>{t("submitManualEvidence")}</Button>
-      </div>
-      {evidenceError ? <p role="alert" className="break-words text-sm text-destructive sm:col-span-2">{t(evidenceError)}</p> : null}
-      <p className="break-words text-sm leading-6 text-muted-foreground sm:col-span-2">{t("manualEvidenceHint")}</p>
-      <label className="block min-w-0 text-sm sm:col-span-2">
-        <span className="mb-1 block text-muted-foreground">{t("screenshotFile")}</span>
-        <input
-          name="screenshot"
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          required
-          className={inputClass}
-        />
-        <span className="mt-1 block break-words text-xs text-muted-foreground">{t("screenshotFileHint")}</span>
-      </label>
-      <label className="block min-w-0 text-sm">
-        <span className="mb-1 block text-muted-foreground">{t("pageMarker")}</span>
-        <input name="pageMarker" required className={inputClass} />
-      </label>
-      <label className="block min-w-0 text-sm">
-        <span className="mb-1 block text-muted-foreground">{t("observedAt")}</span>
-        <input name="observedAt" required placeholder="2026-11-20T12:00:00.000Z" className={inputClass} />
-      </label>
-      <label className="block min-w-0 text-sm sm:col-span-2">
-        <span className="mb-1 block text-muted-foreground">{t("bodyExcerpt")}</span>
-        <textarea name="bodyExcerpt" required rows={6} className={areaClass} />
-      </label>
-    </form>
-  );
-}
-
 export default async function ContentPublicationPage({
   params,
   searchParams,
@@ -231,6 +215,7 @@ export default async function ContentPublicationPage({
   const { publicationId } = await params;
   const query = await searchParams;
   const evidenceError = evidenceErrorCode(query.evidenceError);
+  const evidenceField = parseEvidenceField(query.evidenceField);
   const verificationError = evidenceErrorCode(query.verificationError);
   const [t, locale] = await Promise.all([getTranslator("content"), getLocale()]);
   const citationText = await getTranslator("publicationCitations");
@@ -261,10 +246,48 @@ export default async function ContentPublicationPage({
     );
   }
 
-  const { publication, checks, actions, actors, version, readOnly, readOnlyReason } = detail;
+  const { publication, brandTimeZone, approvedClaims, checks, actions, actors, version, readOnly, readOnlyReason } = detail;
   const canEdit = !readOnly;
   const status = publication.status;
   const action = headerAction(status, readOnly);
+  const manualFormLabels = {
+    submit: t("submitManualEvidence"),
+    hint: t("manualEvidenceHint"),
+    errorMessage: evidenceError ? t(evidenceError) : null,
+    fieldErrors: {
+      screenshot: t("manualEvidenceFieldError_screenshot"),
+      pageMarker: t("manualEvidenceFieldError_pageMarker"),
+      observedAt: t("manualEvidenceFieldError_observedAt"),
+      bodyExcerpt: t("manualEvidenceFieldError_bodyExcerpt"),
+      claimChecks: t("manualEvidenceFieldError_claimChecks"),
+    },
+    screenshotFile: t("screenshotFile"),
+    screenshotFileHint: t("screenshotFileHint"),
+    pageMarker: t("pageMarker"),
+    observedAtWithZone: t("observedAtWithZone", { timeZone: brandTimeZone }),
+    localTimeHint: t("localDateTimeZoneHint", { timeZone: brandTimeZone }),
+    claimsTitle: t("manualClaimsChecklistTitle", { count: formatNumber(locale, approvedClaims.length) }),
+    claimsHint: t("manualClaimsChecklistHint"),
+    claimsEmpty: t("manualClaimsChecklistEmpty"),
+    claimConfirm: t("manualClaimConfirmLabel"),
+    claimNoteLabel: t("manualClaimNoteLabel"),
+    claimNotePlaceholder: t("manualClaimNotePlaceholder"),
+    claimInExcerpt: t("manualClaimInExcerpt"),
+    claimMissingInExcerpt: t("manualClaimMissingInExcerpt"),
+    bodyExcerpt: t("bodyExcerpt"),
+    reviewerNote: t("manualReviewerNote"),
+    reviewerNotePlaceholder: t("manualReviewerNotePlaceholder"),
+  };
+  const manualForm = (
+    <ManualEvidenceForm
+      brandId={publication.brandId}
+      publicationId={publication.id}
+      approvedClaims={approvedClaims}
+      evidenceError={evidenceError}
+      evidenceField={evidenceField}
+      labels={manualFormLabels}
+    />
+  );
   const backHref = `/dashboard/content?brandId=${encodeURIComponent(publication.brandId)}`;
   const links = [
     ...(detail.canViewCitationSummary && publicationCitationGrade(publication) ? [{
@@ -306,9 +329,7 @@ export default async function ContentPublicationPage({
           <p className="[overflow-wrap:anywhere] text-xs leading-5 text-muted-foreground">{publication.id}</p>
         </div>
       )}
-      primary={action === "check" ? checkForm : action === "manual" ? (
-        <ManualEvidenceForm publication={publication} t={t} evidenceError={evidenceError} />
-      ) : null}
+      primary={action === "check" ? checkForm : action === "manual" ? manualForm : null}
       relatedLabel={t("relatedEntries")}
       related={links}
     >
@@ -316,8 +337,8 @@ export default async function ContentPublicationPage({
       <section className="min-w-0 space-y-2 rounded-2xl border bg-card p-5 text-sm">
         <p>{t("pageUrl")}: <span className="[overflow-wrap:anywhere]">{publication.pageUrl}</span></p>
         <p>{t("targetAccount")}: <span className="[overflow-wrap:anywhere]">{publication.targetAccount}</span></p>
-        <p>{t("claimedPublishedAt")}: <span className="[overflow-wrap:anywhere]">{publication.claimedPublishedAt}</span></p>
-        <p>{t("effectiveAt")}: <span className="[overflow-wrap:anywhere]">{publication.effectiveAt ?? t("noEffectiveAt")}</span></p>
+        <p>{t("claimedPublishedAt")}: <time dateTime={publication.claimedPublishedAt} className="[overflow-wrap:anywhere]">{formatPublicationDateTime(locale, publication.claimedPublishedAt, brandTimeZone)}</time></p>
+        <p>{t("effectiveAt")}: {publication.effectiveAt ? <time dateTime={publication.effectiveAt} className="[overflow-wrap:anywhere]">{formatPublicationDateTime(locale, publication.effectiveAt, brandTimeZone)}</time> : <span className="[overflow-wrap:anywhere]">{t("noEffectiveAt")}</span>}</p>
         <p>{t("evidenceGrade")}: <span>{publication.evidenceGrade ?? t("none")}</span></p>
         <p>{t("channelDeclaration")}: <span className="[overflow-wrap:anywhere]">{publication.channelDeclaration}</span></p>
         <p>{t("publisher")}: <span className="[overflow-wrap:anywhere]">{formatContentActor(actors, publication.publisherId)}</span></p>
@@ -331,16 +352,22 @@ export default async function ContentPublicationPage({
           <ul className="space-y-2 text-sm">
             {checks.map((check) => (
               <li id={`publication-check-${check.id}`} key={check.id} className="min-w-0 rounded-md border px-3 py-2">
-                <p className="[overflow-wrap:anywhere]">{check.checkedAt} · {check.method} · {check.resultStatus}</p>
+                <p className="[overflow-wrap:anywhere]">
+                  <time dateTime={check.checkedAt}>{formatPublicationDateTime(locale, check.checkedAt, brandTimeZone)}</time> · {check.method} · {check.resultStatus}
+                </p>
                 <p className="[overflow-wrap:anywhere] text-xs text-muted-foreground">
                   {t("checkedBy")}: {formatContentActor(actors, check.actorId)}
                 </p>
                 <PublicationCheckDetails
                   t={t}
                   locale={locale}
+                  brandTimeZone={brandTimeZone}
                   reason={check.reason}
                   comparison={check.comparison}
                   instructionMarked={check.instructionMarked}
+                  observedAt={check.observedAt}
+                  reviewerNote={check.reviewerNote}
+                  claimChecks={check.claimChecks}
                   removalNote={check.resultStatus === "removed" && !check.reason ? check.notes : null}
                 />
                 {check.screenshotObjectId ? (
@@ -373,6 +400,13 @@ export default async function ContentPublicationPage({
           </ul>
         )}
       </section>
+
+      {canEdit && status === "mismatch" ? (
+        <section id="manual-evidence-section" className="min-w-0 space-y-3 rounded-2xl border bg-card p-5">
+          <h2 className="text-lg font-semibold">{t("manualEvidence")}</h2>
+          {manualForm}
+        </section>
+      ) : null}
 
       {canEdit && action !== "check" ? (
         <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-5">

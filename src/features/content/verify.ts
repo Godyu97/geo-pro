@@ -23,9 +23,17 @@ const checkReason = z.enum([
   "public_fetch_disabled", "unsupported_url", "blocked_non_public_address", "too_many_redirects",
   "response_too_large", "timeout", "fetch_error", "unsupported_content", "name_not_resolved",
 ]);
+const savedClaimCheck = z.object({
+  claim: z.string().min(1),
+  matched: z.boolean(),
+  note: z.string().max(500).nullable().optional(),
+});
 const savedEvidence = z.object({
   reason: checkReason.nullable().catch(null),
   matches: z.unknown().optional(),
+  observedAt: z.iso.datetime({ offset: true }).optional().catch(undefined),
+  reviewerNote: z.string().trim().max(2000).nullable().optional().catch(null),
+  claimChecks: z.array(savedClaimCheck).optional().catch(undefined),
   containsExecutableInstructions: z.literal(true).optional().catch(undefined),
 });
 const savedMatches = z.array(z.object({ claim: z.string().min(1), matched: z.boolean() }));
@@ -75,6 +83,13 @@ export function publicationCheckEvidence(
   return {
     reason: comparison.kind !== "compared" && (reason === "public_match" || reason === "manual_complete") ? null : reason,
     instructionMarked: evidence?.containsExecutableInstructions === true,
+    observedAt: evidence?.observedAt ?? null,
+    reviewerNote: evidence?.reviewerNote?.trim() ? evidence.reviewerNote.trim() : null,
+    claimChecks: (evidence?.claimChecks ?? []).map((item) => ({
+      claim: item.claim,
+      matched: item.matched,
+      note: item.note?.trim() ? item.note.trim() : null,
+    })),
     comparison,
   };
 }
@@ -90,12 +105,25 @@ export type PublicCheckResult = {
   reason: string;
 };
 
+export type ManualClaimCheck = {
+  claim: string;
+  matched: boolean;
+  note?: string;
+};
+
+export type SavedManualClaimCheck = {
+  claim: string;
+  matched: boolean;
+  note: string | null;
+};
+
 export type ManualEvidenceInput = {
   screenshotRef: string;
   pageMarker: string;
   observedAt: string;
   bodyExcerpt: string;
   reviewerNote?: string;
+  claimChecks?: ManualClaimCheck[];
 };
 
 export type ManualCheckResult = {
@@ -207,7 +235,15 @@ export function evaluateManualEvidence(input: {
     };
   }
 
-  const matches = matchClaims(evidence.bodyExcerpt, claims);
+  const excerptMatches = matchClaims(evidence.bodyExcerpt, claims);
+  const checkedByClaim = new Map(
+    (evidence.claimChecks ?? []).map((item) => [normalizeText(item.claim), item.matched]),
+  );
+  // Both excerpt presence and explicit reviewer confirmation must pass.
+  const matches = excerptMatches.map((item) => ({
+    claim: item.claim,
+    matched: item.matched && (checkedByClaim.get(normalizeText(item.claim)) ?? true),
+  }));
   const allMatched = claims.length > 0 && matches.every((item) => item.matched);
   if (!allMatched) {
     return {

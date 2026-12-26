@@ -8,6 +8,9 @@ import {
   type PublicPageFetcher,
 } from "../../lib/http/public-page-fetch.ts";
 import { containsExecutableInstruction } from "../../lib/http/public-page-policy.ts";
+import { statisticsTimeZone } from "../../lib/i18n/format.ts";
+import { SamplingProtocolDao } from "../monitoring/protocol-dao.ts";
+import { isTimeZone } from "../sampling-plans/due-window.ts";
 import {
   delegatedOwnerId,
   effectiveContentAuthorId,
@@ -131,9 +134,17 @@ import {
   evaluatePublicCheck,
   manualScreenshotSummary,
   nextEffectiveAt,
+  normalizeText,
   publicationCheckEvidence,
   type FixturePage,
+  type SavedManualClaimCheck,
 } from "./verify.ts";
+import { normalizePublicationTimestamp } from "./publication-time.ts";
+
+async function resolveBrandTimeZone(db: QueryConnection, ownerId: string, brandId: string): Promise<string> {
+  const protocol = await new SamplingProtocolDao(db).latestFrozenForBrand(ownerId, brandId);
+  return protocol && isTimeZone(protocol.timezone) ? protocol.timezone : statisticsTimeZone;
+}
 
 type Clock = () => string;
 export type ExportBlocker = {
@@ -1333,7 +1344,7 @@ export async function readContentVersion(
       : null;
   const attachedContentIds = parseIds(version.imageAssetIdsJson);
   const loadEditableImages = !restricted && !scope?.isPlatformAdmin && brand.status === "active";
-  const [sourceBrief, approvals, packageRows, assets, publications, publicationPredecessors, imageUses, brandAssets, brandImageAssets] = await Promise.all([
+  const [sourceBrief, approvals, packageRows, assets, publications, publicationPredecessors, imageUses, brandAssets, brandImageAssets, brandTimeZone] = await Promise.all([
     scope ? dao.getPinnedBriefVersion(ownerId, version.brandId, version.briefId, version.id) : null,
     dao.listApprovals(ownerId, version.id),
     restricted ? [] : dao.listPackagesForVersion(ownerId, version.id),
@@ -1345,6 +1356,7 @@ export async function readContentVersion(
     restricted ? [] : activeImageUses(db, ownerId, version.brandId, [version.id]),
     loadEditableImages ? dao.listAssets(ownerId, version.brandId, 50) : [],
     loadEditableImages ? listOwnedImageAssets(db, ownerId, version.brandId) : [],
+    resolveBrandTimeZone(db, ownerId, version.brandId),
   ]);
   const ledgerIds = new Set(brandImageAssets.map((item) => item.id));
   const missingFileObjectIds = loadEditableImages
@@ -1386,6 +1398,7 @@ export async function readContentVersion(
     imageOptions,
     publications,
     publicationPredecessors,
+    brandTimeZone,
     currentFingerprint,
     approvalCurrent: version.status === "approved"
       && approvals.some((item) => item.decision === "approved" && item.contentFingerprint === currentFingerprint),
@@ -2929,6 +2942,10 @@ export async function submitPublication(
       return denied("PUBLICATION_PREDECESSOR_CONFLICT");
     }
 
+    const brandTimeZone = await resolveBrandTimeZone(transaction, ownerId, input.brandId);
+    const claimedPublishedAt = normalizePublicationTimestamp(input.claimedPublishedAt, brandTimeZone);
+    if (!claimedPublishedAt) return denied("INVALID_INPUT");
+
     const recordedAt = clock();
     const publicationId = randomUUID();
     const publication: PublicationRow = {
@@ -2941,7 +2958,7 @@ export async function submitPublication(
       targetAccount: input.targetAccount,
       pageUrl: input.pageUrl,
       publisherId: actorId,
-      claimedPublishedAt: input.claimedPublishedAt,
+      claimedPublishedAt,
       channelDeclaration: input.channelDeclaration,
       status: input.fixturePage ? "pending_check" : "submitted",
       effectiveAt: null,
@@ -2960,7 +2977,7 @@ export async function submitPublication(
         status: "submitted" as const,
         effectiveAt: null,
         evidenceGrade: null,
-        claimedPublishedAt: input.claimedPublishedAt,
+        claimedPublishedAt,
         replayed: false,
       };
     }
@@ -3069,15 +3086,43 @@ export async function submitManualEvidence(
       if (!evidenceImageTypes.has(file.contentType)) return denied("EVIDENCE_TYPE_REJECTED");
     }
 
+    const brandTimeZone = await resolveBrandTimeZone(transaction, ownerId, input.brandId);
+    const observedAt = normalizePublicationTimestamp(input.observedAt, brandTimeZone);
+    if (!observedAt) return denied("INVALID_INPUT");
+
+    const claims = parseClaims(version);
+    const sanitizedClaimChecks: SavedManualClaimCheck[] = [];
+    if (input.claimChecks && input.claimChecks.length > 0) {
+      const canonicalClaims = new Map<string, string>();
+      for (const claim of claims) canonicalClaims.set(normalizeText(claim), claim);
+      const seen = new Set<string>();
+      for (const item of input.claimChecks) {
+        const key = normalizeText(item.claim);
+        const canonical = canonicalClaims.get(key);
+        if (!canonical || seen.has(key)) return denied("INVALID_INPUT");
+        seen.add(key);
+        sanitizedClaimChecks.push({
+          claim: canonical,
+          matched: item.matched,
+          note: item.note?.trim() ? item.note.trim() : null,
+        });
+      }
+    }
+
     const result = evaluateManualEvidence({
       evidence: {
         screenshotRef: fileName ?? input.screenshotRef,
         pageMarker: input.pageMarker,
-        observedAt: input.observedAt,
+        observedAt,
         bodyExcerpt: input.bodyExcerpt,
         reviewerNote: input.reviewerNote,
+        claimChecks: sanitizedClaimChecks.map((item) => ({
+          claim: item.claim,
+          matched: item.matched,
+          ...(item.note ? { note: item.note } : {}),
+        })),
       },
-      claims: parseClaims(version),
+      claims,
       alreadyHasEffectiveAt: Boolean(publication.effectiveAt),
     });
     if (result.reason === "incomplete_evidence") return denied("EVIDENCE_REQUIRED");
@@ -3141,9 +3186,10 @@ export async function submitManualEvidence(
           sha256: screenshot.sha256,
         } : {}),
         pageMarker: input.pageMarker,
-        observedAt: input.observedAt,
+        observedAt,
         bodyExcerpt: input.bodyExcerpt,
         reviewerNote: input.reviewerNote ?? null,
+        ...(sanitizedClaimChecks.length > 0 ? { claimChecks: sanitizedClaimChecks } : {}),
         matches: result.matches,
         reason: result.reason,
         claimedPublishedAt: publication.claimedPublishedAt,
@@ -3188,6 +3234,7 @@ export async function submitManualEvidence(
       effectiveAt,
       evidenceGrade: result.evidenceGrade,
       claimedPublishedAt: publication.claimedPublishedAt,
+      observedAt,
       matches: result.matches,
       replayed: false,
       ...(screenshot ? { screenshot } : {}),
@@ -3323,11 +3370,12 @@ export async function readPublication(
   const ownerId = publication.ownerId;
   const brand = await new BrandDao(db).owned(ownerId, publication.brandId);
   if (!brand) return denied("NOT_FOUND");
-  const [checks, actions, version, approval] = await Promise.all([
+  const [checks, actions, version, approval, brandTimeZone] = await Promise.all([
     dao.listPublicationChecks(ownerId, publication.id),
     dao.listPublicationActions(ownerId, publication.id),
     dao.getContentVersion(ownerId, publication.contentVersionId),
     dao.getPinnedPublicationApproval(publication),
+    resolveBrandTimeZone(db, ownerId, publication.brandId),
   ]);
   if (!version || version.brandId !== publication.brandId) return denied("NOT_FOUND");
   const readOnly = brand.status !== "active"
@@ -3338,6 +3386,21 @@ export async function readPublication(
   // Claim bindings are set when a version is created. The pinned approval proves
   // which fact versions were eligible then, even if the body or fact state has since changed.
   const approvedFacts = new Set(approval ? parseIds(approval.factVersionIdsJson) : []);
+  const approvedClaimEntries: Array<{ claim: string; factVersionId: string | null }> = [];
+  const seenClaims = new Set<string>();
+  for (const [claim, factVersionId] of Object.entries(claimsRecord(version.claimsJson))) {
+    const trimmed = claim.trim();
+    if (!trimmed || (approval && !approvedFacts.has(factVersionId)) || seenClaims.has(trimmed)) continue;
+    seenClaims.add(trimmed);
+    approvedClaimEntries.push({ claim: trimmed, factVersionId });
+  }
+  if (approvedClaimEntries.length === 0) {
+    for (const claim of parseClaims(version)) {
+      if (seenClaims.has(claim)) continue;
+      seenClaims.add(claim);
+      approvedClaimEntries.push({ claim, factVersionId: null });
+    }
+  }
   const approvedClaims = approval ? new Set(Object.entries(claimsRecord(version.claimsJson))
     .filter(([, factVersionId]) => approvedFacts.has(factVersionId))
     .map(([claim]) => claim.trim())
@@ -3348,14 +3411,21 @@ export async function readPublication(
   ]);
   return {
     publication,
-    checks: checks.map(({ evidenceJson, notes, ...check }) => ({
-      ...check,
-      ...publicationCheckEvidence(evidenceJson, check.resultStatus, approvedClaims),
-      screenshotObjectId: canDownloadScreenshot && check.method === "manual_evidence"
-        ? manualScreenshotSummary(evidenceJson)?.objectId ?? null
-        : null,
-      notes: readOnly ? null : notes,
-    })),
+    brandTimeZone,
+    approvedClaims: approvedClaimEntries,
+    checks: checks.map(({ evidenceJson, notes, ...check }) => {
+      const parsedEvidence = publicationCheckEvidence(evidenceJson, check.resultStatus, approvedClaims);
+      return {
+        ...check,
+        ...parsedEvidence,
+        claimChecks: readOnly ? [] : parsedEvidence.claimChecks,
+        reviewerNote: readOnly ? null : parsedEvidence.reviewerNote,
+        screenshotObjectId: canDownloadScreenshot && check.method === "manual_evidence"
+          ? manualScreenshotSummary(evidenceJson)?.objectId ?? null
+          : null,
+        notes: readOnly ? null : notes,
+      };
+    }),
     actions: actions.map((item) => readOnly && item.kind === "confirm_removal" ? { ...item, reason: null } : item),
     actors,
     version: { id: version.id, title: version.title, status: version.status },
