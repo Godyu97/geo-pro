@@ -538,10 +538,27 @@ export const maintenanceWriteSchema = z.discriminatedUnion("action", [
 ]);
 export type MaintenanceWriteInput = z.infer<typeof maintenanceWriteSchema>;
 
+export const calendarTrackSchema = z.enum(["all", "planned", "effective", "retest"]);
+export const calendarStatusSchema = z.enum([
+  "all",
+  "planned",
+  "verified",
+  "blocked",
+  "upcoming",
+  "due",
+  "completed",
+  "stopped",
+]);
+
 export const calendarQuerySchema = z.strictObject({
   brandId: brandIdSchema,
   factVersionId: brandIdSchema.optional(),
   taskId: brandIdSchema.optional(),
+  track: calendarTrackSchema.optional(),
+  channel: targetChannelSchema.optional(),
+  status: calendarStatusSchema.optional(),
+  from: calendarDate.optional(),
+  to: calendarDate.optional(),
 });
 export type CalendarQuery = z.infer<typeof calendarQuerySchema>;
 

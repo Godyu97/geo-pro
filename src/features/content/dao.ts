@@ -374,6 +374,74 @@ export type MaintenanceTaskRow = z.infer<typeof maintenanceTaskRow>;
 export type MaintenancePageRow = z.infer<typeof maintenancePageRow>;
 export type AffectedPublicationRow = z.infer<typeof affectedPublicationRow>;
 
+const calendarConfirmedBriefRow = z.object({
+  id: brandIdSchema,
+  primaryPage: z.string(),
+  titleCandidatesJson: z.string(),
+  targetGap: z.string(),
+  confirmedAt: z.iso.datetime({ precision: 3 }).nullable(),
+  updatedAt: z.iso.datetime({ precision: 3 }),
+});
+
+const calendarPlannedVersionRow = z.object({
+  id: brandIdSchema,
+  briefId: brandIdSchema,
+  title: z.string(),
+  status: z.enum(["in_review", "approved"]),
+  targetChannel: z.string().min(1),
+  updatedAt: z.iso.datetime({ precision: 3 }),
+});
+
+const calendarPublicationRow = z.object({
+  id: brandIdSchema,
+  contentVersionId: brandIdSchema,
+  contentTitle: z.string(),
+  pageUrl: z.string().min(1),
+  targetAccount: z.string().min(1),
+  channelDeclaration: z.string().min(1),
+  targetChannel: z.string().min(1),
+  variantChannel: z.string().min(1).nullable(),
+  status: publicationStatusSchema,
+  claimedPublishedAt: z.iso.datetime({ precision: 3 }),
+  effectiveAt: z.iso.datetime({ precision: 3 }).nullable(),
+  evidenceGrade: publicationEvidenceGradeSchema.nullable(),
+  supersededBy: brandIdSchema.nullable(),
+  updatedAt: z.iso.datetime({ precision: 3 }),
+});
+
+const calendarBlockedVariantRow = z.object({
+  id: brandIdSchema,
+  contentVersionId: brandIdSchema,
+  contentTitle: z.string(),
+  channel: z.string().min(1),
+  approvalStatus: z.enum(["draft", "approved"]),
+  updatedAt: z.iso.datetime({ precision: 3 }),
+});
+
+const calendarRetestTodoRow = z.object({
+  id: brandIdSchema,
+  retestId: brandIdSchema,
+  status: z.enum(["scheduled", "due", "done", "cancelled"]),
+  dueAt: z.iso.datetime({ precision: 3 }),
+  updatedAt: z.iso.datetime({ precision: 3 }),
+  publicationId: brandIdSchema.nullable(),
+  effectiveAt: z.iso.datetime({ precision: 3 }).nullable(),
+  timezone: z.string().min(1),
+  track: z.enum(["model_api", "consumer_ui"]),
+  pageUrl: z.string().min(1).nullable(),
+  channelDeclaration: z.string().min(1).nullable(),
+  contentVersionId: brandIdSchema.nullable(),
+  contentTitle: z.string().nullable(),
+  targetChannel: z.string().min(1).nullable(),
+  variantChannel: z.string().min(1).nullable(),
+});
+
+export type CalendarConfirmedBriefRow = z.infer<typeof calendarConfirmedBriefRow>;
+export type CalendarPlannedVersionRow = z.infer<typeof calendarPlannedVersionRow>;
+export type CalendarPublicationRow = z.infer<typeof calendarPublicationRow>;
+export type CalendarBlockedVariantRow = z.infer<typeof calendarBlockedVariantRow>;
+export type CalendarRetestTodoRow = z.infer<typeof calendarRetestTodoRow>;
+
 const planColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", question_cluster AS "questionCluster",
   coverage_json AS "coverageJson", created_at AS "createdAt", updated_at AS "updatedAt"`;
 
@@ -1956,6 +2024,131 @@ export class ContentDao {
       contentVersionId: brandIdSchema,
       channel: z.string(),
     })).parse(rows);
+  }
+
+  async listCalendarConfirmedBriefs(ownerId: string, brandId: string, limit: number): Promise<CalendarConfirmedBriefRow[]> {
+    const rows = await this.query(
+      `SELECT b.id,
+              COALESCE(bv.primary_page, '') AS "primaryPage",
+              COALESCE(bv.title_candidates_json, '[]') AS "titleCandidatesJson",
+              COALESCE(bv.target_gap, '') AS "targetGap",
+              bv.confirmed_at AS "confirmedAt",
+              b.updated_at AS "updatedAt"
+       FROM content_brief b
+       LEFT JOIN (
+         SELECT brief_id, MAX(revision) AS max_rev
+         FROM content_brief_version
+         WHERE brand_id = ?
+         GROUP BY brief_id
+       ) latest ON latest.brief_id = b.id
+       LEFT JOIN content_brief_version bv
+         ON bv.brief_id = b.id AND bv.brand_id = b.brand_id AND bv.revision = latest.max_rev
+       WHERE b.owner_id = ? AND b.brand_id = ? AND b.status = 'confirmed'
+         AND NOT EXISTS (
+           SELECT 1 FROM content_version v
+           WHERE v.owner_id = b.owner_id
+             AND v.brand_id = b.brand_id
+             AND v.brief_id = b.id
+             AND v.status IN ('in_review', 'approved')
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM content_publication p
+           JOIN content_version pv
+             ON pv.id = p.content_version_id AND pv.owner_id = p.owner_id AND pv.brand_id = p.brand_id
+           WHERE p.owner_id = b.owner_id
+             AND p.brand_id = b.brand_id
+             AND pv.brief_id = b.id
+             AND p.status IN ('verified_public', 'verified_manual')
+             AND p.effective_at IS NOT NULL
+         )
+       ORDER BY COALESCE(bv.confirmed_at, b.updated_at) DESC, b.id DESC
+       LIMIT ?`,
+      [brandId, ownerId, brandId, limit],
+    );
+    return z.array(calendarConfirmedBriefRow).parse(rows);
+  }
+
+  async listCalendarPlannedVersions(ownerId: string, brandId: string, limit: number): Promise<CalendarPlannedVersionRow[]> {
+    const rows = await this.query(
+      `SELECT v.id, v.brief_id AS "briefId", v.title, v.status,
+              v.target_channel AS "targetChannel", v.updated_at AS "updatedAt"
+       FROM content_version v
+       WHERE v.owner_id = ? AND v.brand_id = ? AND v.status IN ('in_review', 'approved')
+         AND NOT EXISTS (
+           SELECT 1 FROM content_publication p
+           WHERE p.owner_id = v.owner_id
+             AND p.brand_id = v.brand_id
+             AND p.content_version_id = v.id
+             AND p.status IN ('verified_public', 'verified_manual')
+             AND p.effective_at IS NOT NULL
+         )
+       ORDER BY v.updated_at DESC, v.id DESC
+       LIMIT ?`,
+      [ownerId, brandId, limit],
+    );
+    return z.array(calendarPlannedVersionRow).parse(rows);
+  }
+
+  async listCalendarPublications(ownerId: string, brandId: string, limit: number): Promise<CalendarPublicationRow[]> {
+    const rows = await this.query(
+      `SELECT p.id, p.content_version_id AS "contentVersionId", v.title AS "contentTitle",
+              p.page_url AS "pageUrl", p.target_account AS "targetAccount",
+              p.channel_declaration AS "channelDeclaration", v.target_channel AS "targetChannel",
+              cv.channel AS "variantChannel", p.status,
+              p.claimed_published_at AS "claimedPublishedAt", p.effective_at AS "effectiveAt",
+              p.evidence_grade AS "evidenceGrade", p.superseded_by AS "supersededBy",
+              p.updated_at AS "updatedAt"
+       FROM content_publication p
+       JOIN content_version v
+         ON v.id = p.content_version_id AND v.owner_id = p.owner_id AND v.brand_id = p.brand_id
+       LEFT JOIN content_channel_variant cv
+         ON cv.id = p.channel_variant_id AND cv.owner_id = p.owner_id AND cv.brand_id = p.brand_id
+       WHERE p.owner_id = ? AND p.brand_id = ?
+       ORDER BY COALESCE(p.effective_at, p.updated_at) DESC, p.id DESC
+       LIMIT ?`,
+      [ownerId, brandId, limit],
+    );
+    return z.array(calendarPublicationRow).parse(rows);
+  }
+
+  async listCalendarBlockedVariants(ownerId: string, brandId: string, limit: number): Promise<CalendarBlockedVariantRow[]> {
+    const rows = await this.query(
+      `SELECT cv.id, cv.content_version_id AS "contentVersionId", v.title AS "contentTitle",
+              cv.channel, cv.approval_status AS "approvalStatus", cv.updated_at AS "updatedAt"
+       FROM content_channel_variant cv
+       JOIN content_version v
+         ON v.id = cv.content_version_id AND v.owner_id = cv.owner_id AND v.brand_id = cv.brand_id
+       WHERE cv.owner_id = ? AND cv.brand_id = ? AND cv.blocked = 1
+       ORDER BY cv.updated_at DESC, cv.id DESC
+       LIMIT ?`,
+      [ownerId, brandId, limit],
+    );
+    return z.array(calendarBlockedVariantRow).parse(rows);
+  }
+
+  async listCalendarRetestTodos(ownerId: string, brandId: string, limit: number): Promise<CalendarRetestTodoRow[]> {
+    const rows = await this.query(
+      `SELECT t.id, t.retest_id AS "retestId", t.status, t.due_at AS "dueAt", t.updated_at AS "updatedAt",
+              r.publication_id AS "publicationId", r.effective_at AS "effectiveAt",
+              r.timezone, r.track,
+              p.page_url AS "pageUrl", p.channel_declaration AS "channelDeclaration",
+              p.content_version_id AS "contentVersionId", v.title AS "contentTitle",
+              v.target_channel AS "targetChannel", cv.channel AS "variantChannel"
+       FROM report_todo t
+       JOIN report_retest r
+         ON r.id = t.retest_id AND r.owner_id = t.owner_id AND r.brand_id = t.brand_id
+       LEFT JOIN content_publication p
+         ON p.id = r.publication_id AND p.owner_id = t.owner_id AND p.brand_id = t.brand_id
+       LEFT JOIN content_version v
+         ON v.id = p.content_version_id AND v.owner_id = t.owner_id AND v.brand_id = t.brand_id
+       LEFT JOIN content_channel_variant cv
+         ON cv.id = p.channel_variant_id AND cv.owner_id = t.owner_id AND cv.brand_id = t.brand_id
+       WHERE t.owner_id = ? AND t.brand_id = ? AND t.kind = 'd7_reminder'
+       ORDER BY t.due_at ASC, t.id ASC
+       LIMIT ?`,
+      [ownerId, brandId, limit],
+    );
+    return z.array(calendarRetestTodoRow).parse(rows);
   }
 }
 

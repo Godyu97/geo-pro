@@ -27,7 +27,7 @@ async function FactMaintenance({ actorId, brandId, factId }: { actorId: string; 
   const t = await getTranslator("content");
   const facts = await getTranslator("brandFacts");
   const tasks = await Promise.resolve()
-    .then(() => readContentCalendar(getConnection(), actorId, { brandId, factVersionId: factId }))
+    .then(() => readContentCalendar(getConnection(), actorId, { brandId, factVersionId: factId }, { includeTimeline: false }))
     .catch(() => ({ error: "SERVICE_UNAVAILABLE" as const }));
   if ("error" in tasks && tasks.error === "NOT_FOUND") return null;
   const href = `/dashboard/content/calendar?brandId=${encodeURIComponent(brandId)}&factVersionId=${encodeURIComponent(factId)}`;

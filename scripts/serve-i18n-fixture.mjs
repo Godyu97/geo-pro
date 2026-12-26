@@ -175,6 +175,7 @@ const calendarRead = `export async function readContentCalendar(
   db: DatabaseConnection,
   actorId: string,
   query: CalendarQuery,
+  options?: { clock?: Clock; includeTimeline?: boolean },
 ) {`;
 assert.ok((await readFile(calendarService, "utf8")).includes(calendarRead));
 await writeFile(calendarService, (await readFile(calendarService, "utf8")).replace(calendarRead, `${calendarRead}

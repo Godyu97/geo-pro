@@ -3,14 +3,19 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { cache } from "react";
 import type { DatabaseConnection, QueryConnection, TransactionConnection } from "../../lib/db/connection.ts";
+import { statisticsTimeZone } from "../../lib/i18n/format.ts";
 import { FactDao } from "../brand-facts/dao.ts";
 import { factStatus } from "../brand-facts/rules.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { calendarRow, impactSurface, settleChannels } from "../channel-variants/rules.ts";
+import { FormalObservationDao } from "../formal-retest/dao.ts";
+import { SamplingProtocolDao } from "../monitoring/protocol-dao.ts";
+import { isTimeZone } from "../sampling-plans/due-window.ts";
 import { authorizeBrandActor } from "../team-access/brand-scope.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
 import { authorizePlatformAdmin } from "../team-access/platform-role.ts";
 import { brandDutyAllows } from "../team-access/rules.ts";
+import { buildCalendarTimeline, type CalendarTimeline } from "./calendar-timeline.ts";
 import {
   targetChannelSchema,
   type CalendarQuery,
@@ -311,10 +316,13 @@ export async function settleContentMaintenance(
   });
 }
 
+const timelineLimit = 100;
+
 export async function readContentCalendar(
   db: DatabaseConnection,
   actorId: string,
   query: CalendarQuery,
+  options?: { clock?: Clock; includeTimeline?: boolean },
 ) {
   const access = await readMaintenanceAccess(db, actorId, query.brandId);
   if (!access) return denied("NOT_FOUND");
@@ -322,6 +330,47 @@ export async function readContentCalendar(
   const dao = new ContentDao(db);
   const tasks = await dao.listMaintenanceTasks(ownerId, query.brandId, query.factVersionId, taskCap, query.taskId);
   const pages = await presentPages(dao, ownerId, await dao.listMaintenancePages(ownerId, tasks.map((task) => task.id)));
+  const includeTimeline = options?.includeTimeline !== false;
+  let timeline: CalendarTimeline | null = null;
+  if (includeTimeline) {
+    const observationDao = new FormalObservationDao(db);
+    const [protocol, briefs, versions, publications, blockedVariants, retestTodos, observations] = await Promise.all([
+      new SamplingProtocolDao(db).latestFrozenForBrand(ownerId, query.brandId),
+      dao.listCalendarConfirmedBriefs(ownerId, query.brandId, timelineLimit),
+      dao.listCalendarPlannedVersions(ownerId, query.brandId, timelineLimit),
+      dao.listCalendarPublications(ownerId, query.brandId, timelineLimit),
+      dao.listCalendarBlockedVariants(ownerId, query.brandId, timelineLimit),
+      dao.listCalendarRetestTodos(ownerId, query.brandId, timelineLimit),
+      observationDao.observationsForBrand(ownerId, query.brandId),
+    ]);
+    const observationIds = observations.map((item) => item.id);
+    const checkpoints = observationIds.length > 0
+      ? await observationDao.checkpointsFor(ownerId, observationIds)
+      : [];
+    const brandTimeZone = protocol && isTimeZone(protocol.timezone) ? protocol.timezone : statisticsTimeZone;
+    const nowIso = (options?.clock ?? (() => new Date().toISOString()))();
+    const filter = {
+      track: query.track ?? "all",
+      channel: query.channel ?? "",
+      status: query.status ?? "all",
+      from: query.from ?? "",
+      to: query.to ?? "",
+    };
+    timeline = buildCalendarTimeline({
+      brandId: query.brandId,
+      brandTimeZone,
+      nowIso,
+      filter,
+      briefs,
+      versions,
+      publications,
+      blockedVariants,
+      maintenancePages: pages,
+      retestTodos,
+      observations,
+      checkpoints,
+    });
+  }
   return {
     canWrite: access.canWrite,
     canOpenPublication: access.canWrite && ownerId === actorId,
@@ -332,6 +381,7 @@ export async function readContentCalendar(
       reason: task.reason,
       pages: pages.filter((page) => page.taskId === task.id),
     })),
+    timeline,
   };
 }
 

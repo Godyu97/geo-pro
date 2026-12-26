@@ -229,7 +229,7 @@ export async function contentCalendarResponse(request: Request) {
     .then(() => readContentCalendar(getConnection(), session.user.id, query.data))
     .catch(() => ({ error: "SERVICE_UNAVAILABLE" as const }));
   if ("error" in result) return errorResponse(result.error);
-  return Response.json({ tasks: result.tasks }, { headers });
+  return Response.json({ tasks: result.tasks, timeline: result.timeline }, { headers });
 }
 
 export async function contentMaintenanceResponse(request: Request) {
