@@ -311,15 +311,58 @@ test("persistent development workspace", async (t) => {
     assert.ok(accounts.admin?.personalGroupId && brand.groupId && accounts.admin.personalGroupId !== brand.groupId,
       "The persisted administrator and the selected brand must be in different groups.");
     const path = "/dashboard/reports/shares";
+    const api = "/api/reports/shares";
+    const settings = await request(base, "/dashboard/settings", { cookie: adminCookie, query });
+    assert.equal(settings.status, 200, "administrator settings page");
+    assert.ok((await settings.text()).includes(`href="${path}?brandId=${brand.id}"`),
+      "Settings white-label shares link must preserve the cross-group brand.");
+
     const ownerPage = await request(base, path, { cookie: ownerCookie, query });
     const adminPage = await request(base, path, { cookie: adminCookie, query });
     assert.equal(ownerPage.status, 200, "owner share history");
     assert.equal(adminPage.status, 200, "administrator share history");
     const shareIds = (html) => Array.from(html.matchAll(/<article aria-labelledby="whitelabel-share-([a-zA-Z0-9-]+)"/g), ([, id]) => id);
     const ownerShares = shareIds(await ownerPage.text());
-    assert.ok(ownerShares.length > 0, "The selected brand must have saved shares.");
-    assert.ok(isDeepStrictEqual(shareIds(await adminPage.text()), ownerShares),
+    assert.ok(ownerShares.length >= 2, "The selected brand must have at least two saved shares.");
+    const adminHtml = await adminPage.text();
+    assert.ok(isDeepStrictEqual(shareIds(adminHtml), ownerShares),
       "The administrator must see the same share records as the owner.");
+    assert.ok(adminHtml.includes(`href="/dashboard/settings?brandId=${brand.id}"`),
+      "Cross-group share history must keep the back-to-settings link with brandId.");
+    assert.ok(adminHtml.includes(`href="/dashboard/reports?brandId=${brand.id}"`),
+      "Cross-group share history must keep the back-to-reports link with brandId.");
+    assert.ok(!adminHtml.includes("<form"), "Cross-group share history must not render forms.");
+    assert.ok(!adminHtml.includes('id="whitelabel-share-brand"'), "Cross-group share history must not render create form fields.");
+    assert.ok(!adminHtml.includes(`href="${path}/`), "Cross-group share history must not expose controlled preview links.");
+
+    const targetShareId = ownerShares[0];
+    const futureExpiry = new Date(Date.now() + 86_400_000).toISOString();
+    const createDenied = await readJson(await request(base, api, {
+      cookie: adminCookie,
+      method: "POST",
+      body: { brandId: brand.id, snapshotId: crypto.randomUUID(), expiresAt: futureExpiry },
+    }), 404, "administrator share create");
+    assert.equal(createDenied.error?.code, "NOT_FOUND");
+    const revokeDenied = await readJson(await request(base, `${api}/${targetShareId}/revoke`, {
+      cookie: adminCookie,
+      method: "POST",
+    }), 404, "administrator share revoke");
+    assert.equal(revokeDenied.error?.code, "NOT_FOUND");
+    const previewGetDenied = await readJson(await request(base, `${api}/${targetShareId}`, {
+      cookie: adminCookie,
+    }), 404, "administrator share preview GET");
+    assert.equal(previewGetDenied.error?.code, "NOT_FOUND");
+    const previewPostDenied = await readJson(await request(base, `${api}/${targetShareId}`, {
+      cookie: adminCookie,
+      method: "POST",
+    }), 404, "administrator share preview POST");
+    assert.equal(previewPostDenied.error?.code, "NOT_FOUND");
+
+    const ownerReread = await request(base, path, { cookie: ownerCookie, query });
+    assert.equal(ownerReread.status, 200, "owner share history reread");
+    assert.ok(isDeepStrictEqual(shareIds(await ownerReread.text()), ownerShares),
+      "Denied administrator requests must leave saved shares unchanged.");
+
     const unscoped = await request(base, path, { cookie: adminCookie });
     assert.equal(unscoped.status, 200, "unscoped administrator share history");
     assert.ok(shareIds(await unscoped.text()).every((id) => !ownerShares.includes(id)),
@@ -889,5 +932,11 @@ test("persistent development workspace", async (t) => {
     assert.equal(shares.status, 404, "outsider share history");
     assert.ok(!(await shares.text()).includes('<article aria-labelledby="whitelabel-share-'),
       "Outsider page must not render share cards.");
+    const shareCreateDenied = await readJson(await request(base, "/api/reports/shares", {
+      cookie,
+      method: "POST",
+      body: { brandId: brand.id, snapshotId: crypto.randomUUID(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
+    }), 404, "outsider share create");
+    assert.equal(shareCreateDenied.error?.code, "NOT_FOUND");
   });
 });

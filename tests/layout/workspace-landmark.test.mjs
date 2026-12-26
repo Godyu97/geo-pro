@@ -727,7 +727,7 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/orders", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/deliveries", viewerBrandId\)/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/commercial\/entitlements", viewerBrandId\)/);
-  assert.match(settings, /withBrandQuery\("\/dashboard\/reports\/shares", scopedBrandId\)/);
+  assert.match(settings, /withBrandQuery\("\/dashboard\/reports\/shares", viewerBrandId\)/);
   assert.match(settings, /href="\/dashboard\/settings\/connections"/);
   assert.match(settings, /withBrandQuery\("\/dashboard\/settings\/delegations", viewerBrandId\)/);
   assert.match(capabilitiesPanel, /brandId \? `\/dashboard\/monitoring\/new\?brandId=\$\{encodeURIComponent\(brandId\)\}` : "\/dashboard\/monitoring\/new"/);
@@ -736,6 +736,7 @@ test("brand readiness, settings, commercial, approval policy, data connections, 
     assert.match(page, /const settingsHref = `\/dashboard\/settings\$\{brandQuery\}`/);
     assert.match(page, /href=\{settingsHref\}/);
   }
+  assert.doesNotMatch(shares, /!workspace\?\.historyOnly[\s\S]*backSettings/);
   assert.match(approvalPolicy, /const backSettingsHref = `\$\{settingsHref\}\$\{brandQuery\}`/);
   assert.match(approvalPolicy, /href=\{backSettingsHref\}/);
 });

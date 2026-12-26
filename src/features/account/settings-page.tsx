@@ -162,7 +162,7 @@ export default async function AccountSettingsPage({
           </section>
           <section id="whitelabel-shares" aria-labelledby="whitelabel-shares-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="whitelabel-shares-heading" className="font-medium">{t("whitelabelShares")}</h2>
-            <Link href={withBrandQuery("/dashboard/reports/shares", scopedBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openWhitelabelShares")}</Link>
+            <Link href={withBrandQuery("/dashboard/reports/shares", viewerBrandId)} prefetch={false} className="text-sm underline underline-offset-4">{t("openWhitelabelShares")}</Link>
           </section>
           <section id="data-management" aria-labelledby="data-heading" className="min-w-0 space-y-3 rounded-xl border bg-card p-5">
             <h2 id="data-heading" className="font-medium">{t("dataManagement")}</h2>

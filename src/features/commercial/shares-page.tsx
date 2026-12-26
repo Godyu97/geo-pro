@@ -93,11 +93,9 @@ export default async function SharesPage({
               <Link href={reloadHref} prefetch={false}>{t("reload")}</Link>
             </Button>
           )}
-          {!workspace?.historyOnly && (
-            <Button asChild variant="outline" className={actionClass}>
-              <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
-            </Button>
-          )}
+          <Button asChild variant="outline" className={actionClass}>
+            <Link href={settingsHref} prefetch={false}>{t("backSettings")}</Link>
+          </Button>
           <Button asChild variant="ghost" className={actionClass}>
             <Link href={reportsHref} prefetch={false}>{t("backReports")}</Link>
           </Button>
