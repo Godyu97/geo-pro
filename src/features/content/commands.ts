@@ -140,6 +140,13 @@ import {
   type SavedManualClaimCheck,
 } from "./verify.ts";
 import { normalizePublicationTimestamp } from "./publication-time.ts";
+import {
+  buildBoundFactDetails,
+  buildVersionDiffComparisons,
+  buildVersionSnapshot,
+  detectUnboundNumericClaims,
+  type UnboundClaimFinding,
+} from "./version-review.ts";
 
 async function resolveBrandTimeZone(db: QueryConnection, ownerId: string, brandId: string): Promise<string> {
   const protocol = await new SamplingProtocolDao(db).latestFrozenForBrand(ownerId, brandId);
@@ -153,6 +160,7 @@ export type ExportBlocker = {
   sourceBriefId?: string;
   invalidImageAssets?: InvalidImageAsset[];
   invalidMediaReviews?: MediaDeliveryBlocker[];
+  unboundClaims?: UnboundClaimFinding[];
 };
 type Failure = {
   error: ContentError;
@@ -1324,6 +1332,7 @@ export async function readContentVersion(
   db: DatabaseConnection,
   actorId: string,
   versionId: string,
+  clock: Clock = () => new Date().toISOString(),
 ) {
   const dao = new ContentDao(db);
   const identity = await dao.contentVersionIdentity(versionId);
@@ -1336,15 +1345,31 @@ export async function readContentVersion(
   // Frozen or foreign brands never expose approvals or package metadata.
   const brand = await new BrandDao(db).owned(ownerId, version.brandId);
   if (!brand) return denied("NOT_FOUND");
-  const restricted = scope?.role === "read_only";
-  const readOnlyReason: "grant" | "archived" | null = restricted || scope?.isPlatformAdmin
+  const isReadOnlyGrant = scope?.role === "read_only";
+  const isPlatformAdmin = Boolean(scope?.isPlatformAdmin);
+  const restricted = isReadOnlyGrant || isPlatformAdmin;
+  const readOnlyReason: "grant" | "archived" | null = restricted
     ? "grant"
     : brand.status === "archived"
       ? "archived"
       : null;
   const attachedContentIds = parseIds(version.imageAssetIdsJson);
-  const loadEditableImages = !restricted && !scope?.isPlatformAdmin && brand.status === "active";
-  const [sourceBrief, approvals, packageRows, assets, publications, publicationPredecessors, imageUses, brandAssets, brandImageAssets, brandTimeZone] = await Promise.all([
+  const loadEditableImages = !restricted && brand.status === "active";
+  const now = clock();
+  const today = now.slice(0, 10);
+  const [
+    sourceBrief,
+    approvals,
+    packageRows,
+    assets,
+    publications,
+    publicationPredecessors,
+    currentImageUses,
+    brandAssets,
+    brandImageAssets,
+    brandTimeZone,
+    siblingRows,
+  ] = await Promise.all([
     scope ? dao.getPinnedBriefVersion(ownerId, version.brandId, version.briefId, version.id) : null,
     dao.listApprovals(ownerId, version.id),
     restricted ? [] : dao.listPackagesForVersion(ownerId, version.id),
@@ -1353,11 +1378,60 @@ export async function readContentVersion(
     loadEditableImages && version.status === "approved"
       ? dao.listPublicationPredecessors(ownerId, version.brandId, 30)
       : [],
-    restricted ? [] : activeImageUses(db, ownerId, version.brandId, [version.id]),
+    activeImageUses(db, ownerId, version.brandId, [version.id]),
     loadEditableImages ? dao.listAssets(ownerId, version.brandId, 50) : [],
     loadEditableImages ? listOwnedImageAssets(db, ownerId, version.brandId) : [],
     resolveBrandTimeZone(db, ownerId, version.brandId),
+    dao.listBriefVersionsForDiff(ownerId, version.brandId, version.briefId, version.id, 10),
   ]);
+  const versionFactIds = parseIds(version.factVersionIdsJson);
+  const packageFactIds = packageRows.flatMap((row) => parseIds(row.factVersionIdsJson));
+  const allFactIds = [...new Set([...versionFactIds, ...packageFactIds])];
+  const factRows = allFactIds.length
+    ? await new FactDao(db, { ownerId, brandId: version.brandId }).versionsById(allFactIds)
+    : [];
+  const usableFactRows = factRows.length
+    ? await usableFactVersions(db, { ownerId, brandId: version.brandId }, factRows, today)
+    : [];
+  const usableFactIds = new Set(usableFactRows.map((fact) => fact.id));
+  const boundFacts = buildBoundFactDetails(versionFactIds, factRows, usableFactIds, today);
+  const boundUsableFacts = usableFactRows.filter((fact) => versionFactIds.includes(fact.id));
+  const unboundClaims = detectUnboundNumericClaims({
+    title: version.title,
+    bodyMarkdown: version.bodyMarkdown,
+    usableFacts: boundUsableFacts,
+    store: sourceBrief?.store ?? null,
+  });
+  const siblingImageUses = siblingRows.length
+    ? await activeImageUses(db, ownerId, version.brandId, siblingRows.map((row) => row.id))
+    : [];
+  const siblingImagesByVersion = Map.groupBy(siblingImageUses, (use) => use.contentVersionId);
+  const currentFingerprint = versionFingerprint(version);
+  const currentAllImageIds = [...new Set([...attachedContentIds, ...currentImageUses.map((image) => image.id)])];
+  const versionDiff = buildVersionDiffComparisons({
+    version,
+    currentFingerprint,
+    currentImageIds: currentAllImageIds,
+    approvals,
+    siblingVersions: siblingRows.map((sibling) => ({
+      id: sibling.id,
+      title: sibling.title,
+      bodyMarkdown: sibling.bodyMarkdown,
+      targetChannel: sibling.targetChannel,
+      labelingProfileVersion: sibling.labelingProfileVersion,
+      labelingProfileStatus: sibling.labelingProfileStatus,
+      factVersionIdsJson: sibling.factVersionIdsJson,
+      fingerprint: versionFingerprint(sibling),
+      status: sibling.status,
+      createdAt: sibling.createdAt,
+      imageAssetIds: [...new Set([
+        ...parseIds(sibling.imageAssetIdsJson),
+        ...(siblingImagesByVersion.get(sibling.id) ?? []).map((use) => use.id),
+      ])],
+    })),
+    redactImageIds: restricted,
+  });
+  const imageUses = restricted ? [] : currentImageUses;
   const ledgerIds = new Set(brandImageAssets.map((item) => item.id));
   const missingFileObjectIds = loadEditableImages
     ? [...new Set(
@@ -1381,18 +1455,31 @@ export async function readContentVersion(
       storedFileNames,
     })
     : [];
-  const currentFingerprint = versionFingerprint(version);
   const actors = await resolveActorLabels(db, [
     ...approvals.map((item) => item.actorId),
     version.authorId,
     version.submittedBy,
+    versionDiff.primary.baselineActorId,
+    ...versionDiff.alternatives.map((item) => item.baselineActorId),
   ]);
+  const sanitizedApprovals = approvals.map(({ snapshotJson: _snapshot, ...rest }) => {
+    void _snapshot;
+    return rest;
+  });
+  const { previousSnapshotJson: _previousSnapshot, ...versionBase } = version;
+  void _previousSnapshot;
+  const packages = packageRows.map((row) => {
+    const summary = summarizePackage(row);
+    const pkgFacts = parseIds(row.factVersionIdsJson);
+    const hasInvalidFact = pkgFacts.some((id) => !usableFactIds.has(id));
+    return hasInvalidFact ? { ...summary, doNotReuse: true } : summary;
+  });
   return {
-    version: restricted ? { ...version, imageAssetIdsJson: "[]", mediaReviewLinksJson: "[]" } : version,
+    version: restricted ? { ...versionBase, imageAssetIdsJson: "[]", mediaReviewLinksJson: "[]" } : versionBase,
     briefRevision: sourceBrief?.revision ?? null,
-    approvals,
+    approvals: sanitizedApprovals,
     actors,
-    packages: packageRows.map(summarizePackage),
+    packages,
     assets,
     imageUses,
     imageOptions,
@@ -1405,6 +1492,9 @@ export async function readContentVersion(
     canPreviewExternalAction: readOnlyReason === null && (scope?.role === "owner" || scope?.role === "member"),
     readOnly: readOnlyReason !== null,
     readOnlyReason,
+    boundFacts,
+    unboundClaims,
+    versionDiff,
   };
 }
 
@@ -1451,13 +1541,24 @@ export async function readDeliveryPackage(
   const row = await authorizedPackage(db, actorId, packageId);
   if (!row) return denied("NOT_FOUND");
   const parsed: unknown = JSON.parse(row.filesJson);
+  const today = (options.now ?? new Date()).toISOString().slice(0, 10);
+  const factIds = parseIds(row.factVersionIdsJson);
+  const hasInvalidFact = await (async () => {
+    if (factIds.length === 0) return true;
+    const scope = { ownerId: row.ownerId, brandId: row.brandId };
+    const facts = await new FactDao(db, scope).versionsById(factIds);
+    const usable = new Set((await usableFactVersions(db, scope, facts, today)).map((fact) => fact.id));
+    return factIds.some((id) => !usable.has(id));
+  })();
+  const summary = summarizePackage(row);
+  const pkgSummary = hasInvalidFact ? { ...summary, doNotReuse: true } : summary;
   const inline = inlinePackageFiles(parsed);
-  if (inline) return { package: summarizePackage(row), files: inline };
+  if (inline) return { package: pkgSummary, files: inline };
   const index = storedPackageIndex(parsed);
   if (!index) return denied("NOT_FOUND");
   const loaded = await readStoredPackageFiles(db, row.ownerId, row.brandId, index, options);
   if (!loaded.ok) return denied(loaded.error);
-  return { package: summarizePackage(row), files: loaded.files };
+  return { package: pkgSummary, files: loaded.files };
 }
 
 /** Returns null for historical inline, review or server-streamed downloads. */
@@ -1684,6 +1785,12 @@ export async function submitReview(
       return { versionId: version.id, status: "in_review" as const, replayed: true };
     }
     if (version.status === "approved") return denied("INVALID_INPUT");
+    const factVersionIds = parseIds(version.factVersionIdsJson);
+    if (factVersionIds.length === 0) return denied("FACT_INVALID");
+    const scope = { ownerId, brandId: input.brandId };
+    const factRows = await new FactDao(transaction, scope).versionsById(factVersionIds);
+    const usable = new Set((await usableFactVersions(transaction, scope, factRows, now.slice(0, 10))).map((fact) => fact.id));
+    if (factVersionIds.some((id) => !usable.has(id))) return denied("FACT_INVALID");
     await dao.markContentVersionInReview(version.id, actorId, clock());
     return { versionId: version.id, status: "in_review" as const, replayed: false };
   });
@@ -1745,6 +1852,22 @@ export async function approveContent(
       if (!separatedNow.ok) return { outcome: "denied" as const, error: separatedNow.error };
       const fingerprint = versionFingerprint(current);
       const approvalId = randomUUID();
+      const currentImageUses = await activeImageUses(transaction, ownerId, input.brandId, [current.id]);
+      const snapshotJson = JSON.stringify(buildVersionSnapshot(
+        {
+          title: current.title,
+          bodyMarkdown: current.bodyMarkdown,
+          targetChannel: current.targetChannel,
+          labelingProfileVersion: current.labelingProfileVersion,
+          labelingProfileStatus: current.labelingProfileStatus,
+          factVersionIdsJson: current.factVersionIdsJson,
+          status: "approved",
+        },
+        [...parseIds(current.imageAssetIdsJson), ...currentImageUses.map((use) => use.id)],
+        fingerprint,
+        now,
+        approvalId,
+      ));
       await txDao.insertApproval({
         id: approvalId,
         brandId: input.brandId,
@@ -1755,6 +1878,7 @@ export async function approveContent(
         decision: "approved",
         actorId,
         createdAt: now,
+        snapshotJson,
       });
       await txDao.updateContentVersionStatus(current.id, "approved", now);
       await txDao.markPackagesDoNotReuse(current.ownerId, current.id, fingerprint);
@@ -1837,17 +1961,22 @@ export async function updateVariant(
     const version = await ownedVersion(dao, ownerId, input.brandId, input.versionId);
     if (!version) return denied("NOT_FOUND");
 
-    let imageAssetIds = parseIds(version.imageAssetIdsJson);
+    const previousContentImageIds = parseIds(version.imageAssetIdsJson);
+    const previousImageUses = await activeImageUses(transaction, ownerId, input.brandId, [version.id]);
+    const previousAllImageIds = [...new Set([...previousContentImageIds, ...previousImageUses.map((use) => use.id)])];
+    const previousFingerprint = versionFingerprint(version);
+
+    let imageAssetIds = previousContentImageIds;
     let removedImageUses: string[] = [];
     let addedImageUses = 0;
     const updatedAt = clock();
     if (input.imageAssetIds) {
       const selected = [...new Set(input.imageAssetIds)];
-      const [assets, ledger, current] = await Promise.all([
+      const [assets, ledger] = await Promise.all([
         dao.getAssetsByIds(ownerId, input.brandId, selected),
         loadImageAssetsByIds(transaction, ownerId, input.brandId, selected),
-        activeImageUses(transaction, ownerId, input.brandId, [version.id]),
       ]);
+      const current = previousImageUses;
       const contentIds = new Set(assets.map((asset) => asset.id));
       const ledgerIds = new Set(ledger.map((asset) => asset.id));
       const currentIds = new Set(current.map((asset) => asset.id));
@@ -1877,9 +2006,38 @@ export async function updateVariant(
       labelingProfileStatus: input.labelingProfileStatus ?? version.labelingProfileStatus,
       imageAssetIdsJson: JSON.stringify(imageAssetIds),
     };
-    if (versionFingerprint(next) === versionFingerprint(version) && !imageUsesChanged) {
+    if (versionFingerprint(next) === previousFingerprint && !imageUsesChanged) {
       return { versionId: version.id, status: version.status, changed: false, invalidated: false };
     }
+
+    // Preserve pre-edit state for version diff, and backfill legacy approved snapshots if missing.
+    let matchedApprovalId: string | null = null;
+    if (version.status === "approved") {
+      const priorApprovals = await dao.listApprovals(ownerId, version.id);
+      const matchedApproval = priorApprovals.find(
+        (item) => item.decision === "approved" && item.contentFingerprint === previousFingerprint,
+      );
+      if (matchedApproval) {
+        matchedApprovalId = matchedApproval.id;
+        if (!matchedApproval.snapshotJson) {
+          const backfilled = buildVersionSnapshot(
+            version,
+            previousAllImageIds,
+            previousFingerprint,
+            matchedApproval.createdAt,
+            matchedApproval.id,
+          );
+          await dao.backfillApprovalSnapshot(ownerId, matchedApproval.id, JSON.stringify(backfilled));
+        }
+      }
+    }
+    const previousSnapshotJson = JSON.stringify(buildVersionSnapshot(
+      version,
+      previousAllImageIds,
+      previousFingerprint,
+      version.updatedAt,
+      matchedApprovalId,
+    ));
 
     // Any variant change voids an approval; old approvals and packages stay readable.
     const invalidated = version.status === "approved";
@@ -1890,6 +2048,7 @@ export async function updateVariant(
       updatedAt,
       authorId: actorId,
       submittedBy: null,
+      previousSnapshotJson,
     });
     if (next.imageAssetIdsJson !== version.imageAssetIdsJson || imageUsesChanged) {
       await dao.invalidateChannelApprovalsForVersion(ownerId, version.id, updatedAt);
@@ -2024,6 +2183,7 @@ type PreflightItem = {
   invalidFactVersionIds: string[];
   invalidImageAssets?: InvalidImageAsset[];
   invalidMediaReviews?: MediaDeliveryBlocker[];
+  unboundClaims?: UnboundClaimFinding[];
   deliveryFingerprint?: string;
   eligible: boolean;
 };
@@ -2105,6 +2265,7 @@ function exportBlocker(item: PreflightItem): ExportBlocker {
     ...(item.sourceBriefId ? { sourceBriefId: item.sourceBriefId } : {}),
     ...(item.invalidImageAssets ? { invalidImageAssets: item.invalidImageAssets } : {}),
     ...(item.invalidMediaReviews ? { invalidMediaReviews: item.invalidMediaReviews } : {}),
+    ...(item.unboundClaims?.length ? { unboundClaims: item.unboundClaims } : {}),
   };
 }
 
@@ -2132,19 +2293,32 @@ async function computePreflight(
     ...versions.flatMap((version) => parseIds(version.factVersionIdsJson)),
     ...links.map((link) => link.factVersionId),
   ])];
-  const [approvals, facts, imageUses, reviews] = await Promise.all([
+  const [approvals, facts, imageUses, reviews, pinnedBriefs] = await Promise.all([
     dao.listApprovalsForVersions(ownerId, versionIds),
     factIds.length ? new FactDao(db, { ownerId, brandId }).versionsById(factIds) : [],
     activeImageUses(db, ownerId, brandId, versionIds),
     loadLinkedMediaReviews(db, { ownerId, brandId }, links),
+    Promise.all(versions.map(async (version) => [
+      version.id,
+      await dao.getPinnedBriefVersion(ownerId, brandId, version.briefId, version.id),
+    ] as const)),
   ]);
+  const pinnedByVersion = new Map(pinnedBriefs);
   const imagesByVersion = Map.groupBy(imageUses, (use) => use.contentVersionId);
   const today = now.slice(0, 10);
-  const usable = new Set((await usableFactVersions(db, { ownerId, brandId }, facts, today)).map((fact) => fact.id));
+  const usableRows = await usableFactVersions(db, { ownerId, brandId }, facts, today);
+  const usable = new Set(usableRows.map((fact) => fact.id));
 
   const items = versions.map((version) => {
     const ids = parseIds(version.factVersionIdsJson);
     const invalid = ids.length ? ids.filter((id) => !usable.has(id)) : ["unbound"];
+    const boundUsableFacts = usableRows.filter((fact) => ids.includes(fact.id));
+    const unboundClaims = detectUnboundNumericClaims({
+      title: version.title,
+      bodyMarkdown: version.bodyMarkdown,
+      usableFacts: boundUsableFacts,
+      store: pinnedByVersion.get(version.id)?.store ?? null,
+    });
     const kind = resolveExportKind(mode, version.labelingProfileStatus);
     const currentFingerprint = versionFingerprint(version);
     const versionLinks = linksByVersion.get(version.id) ?? [];
@@ -2161,6 +2335,7 @@ async function computePreflight(
         .filter((approval) => approval.contentVersionId === version.id)
         .map((approval) => approval.contentFingerprint),
       invalidFactVersionIds: invalid,
+      unboundClaimCount: unboundClaims.length,
     });
     if (invalidMediaReviews.length) blockers.push("MEDIA_REVIEW_BLOCKED");
     const baseFingerprint = [currentFingerprint, images.map((image) => [image.id, image.assetVersion])];
@@ -2177,6 +2352,7 @@ async function computePreflight(
       blockers,
       invalidFactVersionIds: invalid,
       ...(invalidMediaReviews.length ? { invalidMediaReviews } : {}),
+      ...(unboundClaims.length ? { unboundClaims } : {}),
       deliveryFingerprint: createHash("sha256")
         .update(JSON.stringify(fingerprintMaterial))
         .digest("hex"),
@@ -2551,7 +2727,7 @@ export async function exportConfirm(
     if (!subset.ok) {
       return denied("SUBSET_INVALID", undefined, subset.invalid.map((versionId) => {
         const item = stored.items.find((item) => item.versionId === versionId);
-        return item && (item.invalidImageAssets || item.invalidMediaReviews || item.blockers.includes("PRIMARY_PAGE_MISSING"))
+        return item && (item.invalidImageAssets || item.invalidMediaReviews || item.blockers.includes("PRIMARY_PAGE_MISSING") || item.blockers.includes("UNGROUNDED_CLAIM"))
           ? exportBlocker(item)
           : { versionId, codes: [] };
       }));

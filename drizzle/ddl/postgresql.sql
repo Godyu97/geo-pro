@@ -929,6 +929,7 @@ CREATE TABLE "content_approval" (
 	"decision" text NOT NULL,
 	"actor_id" text NOT NULL,
 	"created_at" text NOT NULL,
+	"snapshot_json" text,
 	CONSTRAINT "content_approval_state_check" CHECK ("content_approval"."decision" in ('approved', 'rejected')
     and length("content_approval"."content_fingerprint") > 0
     and length("content_approval"."fact_version_ids_json") > 1)
@@ -1229,6 +1230,7 @@ CREATE TABLE "content_version" (
 	"author_id" text,
 	"submitted_by" text,
 	"media_review_links_json" text DEFAULT '[]' NOT NULL,
+	"previous_snapshot_json" text,
 	CONSTRAINT "content_version_state_check" CHECK ("content_version"."status" in ('draft', 'in_review', 'approved', 'rejected', 'invalidated')
     and "content_version"."labeling_profile_status" in ('verified', 'unverified')
     and length("content_version"."target_channel") > 0

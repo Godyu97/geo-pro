@@ -28,6 +28,8 @@ import { PrimaryPageExportBlocker } from "./primary-page-export-blocker";
 import { formatPublicationDateTime } from "./publication-time";
 import { formatContentActor } from "./rules";
 import { VersionImagePicker, type VersionImagePickerItem } from "./version-image-picker";
+import { VersionComplianceSection } from "./version-compliance-section";
+import { VersionDiffPanel, type VersionDiffLabels } from "./version-diff-panel";
 
 export async function generateMetadata() {
   const t = await getTranslator("content");
@@ -35,7 +37,7 @@ export async function generateMetadata() {
 }
 
 const assetErrorCodes = ["ASSET_TYPE_REJECTED", "ASSET_TOO_LARGE", "ASSET_UNREVIEWED", "IMAGE_RIGHTS_INVALID", "INVALID_INPUT", "NOT_FOUND", "SERVICE_UNAVAILABLE"] as const;
-const reviewErrorCodes = ["SEPARATION", "DUTY", "FORBIDDEN", "FACT_INVALID", "INVALID_INPUT", "OPERATION_CONFLICT", "NOT_FOUND"] as const;
+const reviewErrorCodes = ["SEPARATION", "DUTY", "FORBIDDEN", "FACT_INVALID", "UNGROUNDED_CLAIM", "INVALID_INPUT", "OPERATION_CONFLICT", "NOT_FOUND"] as const;
 const publicationErrorCodes = [
   "INVALID_INPUT", "FORBIDDEN", "NOT_FOUND", "APPROVAL_REQUIRED", "APPROVAL_INVALID", "OPERATION_CONFLICT", "PUBLICATION_PREDECESSOR_CONFLICT",
 ] as const;
@@ -97,18 +99,22 @@ function ReviewButton({
   version,
   label,
   variant,
+  disabled,
+  describedBy,
 }: {
   action: ReviewName;
   version: { id: string; brandId: string };
   label: string;
   variant?: "outline";
+  disabled?: boolean;
+  describedBy?: string;
 }) {
   return (
     <form action={reviewVersionAction}>
       <input type="hidden" name="brandId" value={version.brandId} />
       <input type="hidden" name="versionId" value={version.id} />
       <input type="hidden" name="action" value={action} />
-      <Button type="submit" variant={variant} className={actionClass}>{label}</Button>
+      <Button type="submit" variant={variant} disabled={disabled} aria-describedby={describedBy} className={actionClass}>{label}</Button>
     </form>
   );
 }
@@ -223,8 +229,56 @@ export default async function ContentVersionPage({
   }
 
   const db = getConnection();
-  const { version, approvals, actors, packages, assets, imageUses, imageOptions, publications, publicationPredecessors, brandTimeZone, approvalCurrent, readOnly, readOnlyReason } = detail;
+  const { version, approvals, actors, packages, assets, imageUses, imageOptions, publications, publicationPredecessors, brandTimeZone, approvalCurrent, readOnly, readOnlyReason, boundFacts, unboundClaims, versionDiff } = detail;
   const canAccessDelivery = readOnlyReason !== "grant";
+  const invalidBoundFacts = boundFacts.filter((fact) => !fact.usable);
+  const hasInvalidFacts = invalidBoundFacts.length > 0;
+  const hasComplianceAlert = hasInvalidFacts || unboundClaims.length > 0;
+  const diffActorLabels = Object.fromEntries(
+    Object.keys(actors).map((id) => [id, formatContentActor(actors, id)]),
+  );
+  const diffLabels: VersionDiffLabels = {
+    heading: t("diffHeading"),
+    emptyBaseline: t("diffEmptyBaseline"),
+    legacyApprovalOnly: t("diffLegacyApprovalOnly"),
+    baselineLabels: {
+      last_approved: t("diffBaselineLastApproved"),
+      previous_saved: t("diffBaselinePreviousSaved"),
+      prior_brief_version: t("diffBaselinePriorBriefVersion"),
+      legacy_approval_only: t("diffBaselineLegacyApprovalOnly"),
+      none: t("diffBaselineNone"),
+    },
+    fingerprintLabel: t("fingerprint"),
+    fingerprintChanged: t("diffFingerprintChanged"),
+    fingerprintUnchanged: t("diffFingerprintUnchanged"),
+    capturedAtLabel: t("diffCapturedAt"),
+    actorLabel: t("operator"),
+    invalidationReasonsLabel: t("diffInvalidationReasons"),
+    reasonLabels: {
+      title: t("diffReason_title"),
+      body: t("diffReason_body"),
+      images: t("diffReason_images"),
+      channel: t("diffReason_channel"),
+      labeling_version: t("diffReason_labeling_version"),
+      labeling_status: t("diffReason_labeling_status"),
+      facts: t("diffReason_facts"),
+    },
+    titleLabel: t("titleField"),
+    bodyLabel: t("bodyMarkdown"),
+    imagesLabel: t("diffImagesLabel"),
+    channelLabel: t("channel"),
+    labelingLabel: t("diffLabelingLabel"),
+    factsLabel: t("diffFactsLabel"),
+    noChanges: t("diffNoChanges"),
+    addedLabel: t("diffAdded"),
+    removedLabel: t("diffRemoved"),
+    beforeLabel: t("diffBefore"),
+    afterLabel: t("diffAfter"),
+    unchangedCount: t("diffUnchangedCount"),
+    imagesCountSummary: t("diffImagesCountSummary"),
+    imagesDeltaSummary: t("diffImagesDeltaSummary"),
+    collapsedLinesLabel: t("diffCollapsedLines"),
+  };
   const operationId = typeof query.op === "string" ? query.op : null;
   const exportError = exportUiError(query.exportError);
   const exported = operationId && canAccessDelivery
@@ -279,12 +333,40 @@ export default async function ContentVersionPage({
             {taskCopy(t, status, approvalCurrent, readOnlyReason)}
           </p>
           {reviewError ? <p role="alert" className="break-words text-sm leading-7 text-destructive">{t(reviewError)}</p> : null}
+          {hasComplianceAlert ? (
+            <div
+              id="version-compliance-alert"
+              role="alert"
+              className="rounded-xl border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm leading-6 text-destructive"
+            >
+              <p className="break-words">
+                {t("headerComplianceAlert", {
+                  invalidFacts: invalidBoundFacts.length,
+                  unboundClaims: unboundClaims.length,
+                })}
+              </p>
+              <div className="mt-1 flex flex-wrap gap-3 text-xs">
+                <a href="#version-compliance" className="font-medium underline underline-offset-4">
+                  {t("jumpToCompliance")}
+                </a>
+                <Link href={`/dashboard/brands/${encodeURIComponent(version.brandId)}/facts`} prefetch={false} className="underline underline-offset-4">
+                  {t("openFactPage")}
+                </Link>
+              </div>
+            </div>
+          ) : null}
           <Badge variant="secondary">{status}</Badge>
           <p className="[overflow-wrap:anywhere] text-xs leading-5 text-muted-foreground">{version.id}</p>
         </div>
       )}
       primary={canEdit && (status === "draft" || status === "rejected" || status === "invalidated") ? (
-        <ReviewButton action="submit-review" version={version} label={t("submit-review")} />
+        <ReviewButton
+          action="submit-review"
+          version={version}
+          label={t("submit-review")}
+          disabled={hasInvalidFacts}
+          describedBy={hasComplianceAlert ? "version-compliance-alert" : undefined}
+        />
       ) : canEdit && status === "in_review" ? (
         <ReviewButton action="approve-content" version={version} label={t("approve-content")} />
       ) : headerPreflight ? (
@@ -318,8 +400,24 @@ export default async function ContentVersionPage({
         ) : null}
       </section>
 
+      <VersionDiffPanel
+        comparisons={versionDiff}
+        defaultOpen={status === "invalidated" || (versionDiff.primary.baselineKind === "last_approved" && versionDiff.primary.fingerprintChanged)}
+        actorLabels={diffActorLabels}
+        labels={diffLabels}
+        statusLabels={{ verified: t("verified"), unverified: t("unverified") }}
+      />
+
+      <VersionComplianceSection
+        brandId={version.brandId}
+        boundFacts={boundFacts}
+        unboundClaims={unboundClaims}
+        canEdit={canEdit}
+        t={t}
+      />
+
       {canEdit ? (
-        <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-5">
+        <section id="version-editor" className="min-w-0 scroll-mt-24 space-y-3 rounded-2xl border bg-card p-5">
           <h2 className="text-lg font-semibold">{t("saveVariant")}</h2>
           <p className="break-words text-sm leading-6 text-muted-foreground">{t("variantHint")}</p>
           <form action={updateVariantAction} className="grid min-w-0 gap-3 sm:grid-cols-2">
@@ -496,7 +594,16 @@ export default async function ContentVersionPage({
                         <li key={code}>
                           {code === "PRIMARY_PAGE_MISSING"
                             ? <PrimaryPageExportBlocker brandId={version.brandId} sourceBriefId={item.sourceBriefId} t={t} />
-                            : t(code)}
+                            : code === "UNGROUNDED_CLAIM"
+                              ? (
+                                <span>
+                                  {t("blocker_UNGROUNDED_CLAIM")}
+                                  {item.unboundClaims?.length
+                                    ? ` (${item.unboundClaims.map((claim) => claim.token).join(", ")})`
+                                    : ""}
+                                </span>
+                              )
+                              : t(code)}
                         </li>
                       ))}
                     </ul>

@@ -382,6 +382,7 @@ export async function executeFactCommand(db: DatabaseConnection, inputScope: unk
       case "revoke":
         if (current.state !== "approved") return fail("conflict");
         await dao.transition(current, "revoked", now);
+        await new ContentDao(transaction).markFactPackagesDoNotReuse(effectiveOwnerId, scope.brandId, current.id);
         await openRevokedFactMaintenance(transaction, effectiveOwnerId, scope.brandId, current.id, now);
         break;
     }

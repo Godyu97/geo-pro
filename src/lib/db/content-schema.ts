@@ -139,6 +139,7 @@ export const contentVersion = pgTable("content_version", {
   authorId: text("author_id"),
   submittedBy: text("submitted_by"),
   mediaReviewLinksJson: text("media_review_links_json").notNull().default("[]"),
+  previousSnapshotJson: text("previous_snapshot_json"),
 }, (table) => [
   foreignKey({
     name: "content_version_brief_fk",
@@ -207,6 +208,7 @@ export const contentApproval = pgTable("content_approval", {
   decision: text("decision").notNull(),
   actorId: text("actor_id").notNull(),
   createdAt: text("created_at").notNull(),
+  snapshotJson: text("snapshot_json"),
 }, (table) => [
   foreignKey({
     name: "content_approval_version_fk",

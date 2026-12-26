@@ -6,9 +6,11 @@ import { FactDao } from "../brand-facts/dao.ts";
 import { factGaps } from "../brand-facts/rules.ts";
 import { canReviewOriginalFragment, withEligibleFacts } from "../brand-facts/service.ts";
 import { BrandDao } from "../brands/dao.ts";
+import { activeImageUses } from "../asset-reuse/image-asset-dao.ts";
 import { approveContent } from "../content/commands.ts";
 import { computeApprovalFingerprint } from "../content/package.ts";
 import { ContentDao } from "../content/dao.ts";
+import { buildVersionSnapshot } from "../content/version-review.ts";
 import { authorizeBrandActor, authorizeBrandViewer } from "../team-access/brand-scope.ts";
 import type { TeamRole } from "../team-access/contracts.ts";
 import { TeamAccessDao } from "../team-access/dao.ts";
@@ -360,6 +362,30 @@ async function writeContentApproval(
   const fingerprint = versionFingerprint(current);
   const approvalId = randomUUID();
   const content = new ContentDao(tx);
+  const imageUses = await activeImageUses(tx, ownerId, brandId, [current.id]);
+  const currentContentImageIds = (() => {
+    try {
+      const parsed: unknown = JSON.parse(current.imageAssetIdsJson);
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+    } catch {
+      return [];
+    }
+  })();
+  const snapshotJson = JSON.stringify(buildVersionSnapshot(
+    {
+      title: current.title,
+      bodyMarkdown: current.bodyMarkdown,
+      targetChannel: current.targetChannel,
+      labelingProfileVersion: current.labelingProfileVersion,
+      labelingProfileStatus: current.labelingProfileStatus,
+      factVersionIdsJson: current.factVersionIdsJson,
+      status: "approved",
+    },
+    [...currentContentImageIds, ...imageUses.map((use) => use.id)],
+    fingerprint,
+    now,
+    approvalId,
+  ));
   await content.insertApproval({
     id: approvalId,
     brandId,
@@ -370,6 +396,7 @@ async function writeContentApproval(
     decision: "approved",
     actorId,
     createdAt: now,
+    snapshotJson,
   });
   await content.updateContentVersionStatus(current.id, "approved", now);
   await content.markPackagesDoNotReuse(ownerId, current.id, fingerprint);

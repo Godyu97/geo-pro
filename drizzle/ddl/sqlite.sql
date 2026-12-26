@@ -1071,6 +1071,7 @@ CREATE TABLE `content_approval` (
 	`decision` text NOT NULL,
 	`actor_id` text NOT NULL,
 	`created_at` text NOT NULL,
+	`snapshot_json` text,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`content_version_id`) REFERENCES `content_version`(`id`) ON UPDATE no action ON DELETE restrict,
 	CONSTRAINT "content_approval_state_check" CHECK("content_approval"."decision" in ('approved', 'rejected')
@@ -1439,6 +1440,7 @@ CREATE TABLE `content_version` (
 	`author_id` text,
 	`submitted_by` text,
 	`media_review_links_json` text DEFAULT '[]' NOT NULL,
+	`previous_snapshot_json` text,
 	FOREIGN KEY (`brand_id`) REFERENCES `brand`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`brief_id`) REFERENCES `content_brief`(`id`) ON UPDATE no action ON DELETE restrict,
 	FOREIGN KEY (`brief_version_id`) REFERENCES `content_brief_version`(`id`) ON UPDATE no action ON DELETE restrict,

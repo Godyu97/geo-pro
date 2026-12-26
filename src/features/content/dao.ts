@@ -137,6 +137,7 @@ const versionRow = z.object({
   updatedAt: z.iso.datetime({ precision: 3 }),
   authorId: z.string().min(1).nullable().optional(),
   submittedBy: z.string().min(1).nullable().optional(),
+  previousSnapshotJson: z.string().nullable().optional(),
 });
 
 const briefContentVersionRow = versionRow.pick({ id: true, title: true, briefVersionId: true, createdAt: true }).extend({
@@ -155,6 +156,7 @@ const approvalRow = z.object({
   decision: approvalDecisionSchema,
   actorId: z.string().min(1),
   createdAt: z.iso.datetime({ precision: 3 }),
+  snapshotJson: z.string().nullable().optional(),
 });
 
 const assetRow = z.object({
@@ -386,7 +388,8 @@ const versionColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", brief_
   image_asset_ids_json AS "imageAssetIdsJson", fact_version_ids_json AS "factVersionIdsJson",
   media_review_links_json AS "mediaReviewLinksJson",
   created_at AS "createdAt", updated_at AS "updatedAt",
-  author_id AS "authorId", submitted_by AS "submittedBy"`;
+  author_id AS "authorId", submitted_by AS "submittedBy",
+  previous_snapshot_json AS "previousSnapshotJson"`;
 
 function prefixColumns(columns: string, alias: string) {
   return columns
@@ -516,7 +519,8 @@ export function filteredContentVersionsQuery(
 
 const approvalColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", content_version_id AS "contentVersionId",
   content_fingerprint AS "contentFingerprint", fact_version_ids_json AS "factVersionIdsJson",
-  decision, actor_id AS "actorId", created_at AS "createdAt"`;
+  decision, actor_id AS "actorId", created_at AS "createdAt",
+  snapshot_json AS "snapshotJson"`;
 
 const assetColumns = `id, brand_id AS "brandId", owner_id AS "ownerId", kind, source,
   rights_statement AS "rightsStatement", visibility, review_status AS "reviewStatus",
@@ -1170,11 +1174,37 @@ export class ContentDao {
     );
   }
 
+  async listBriefVersionsForDiff(ownerId: string, brandId: string, briefId: string, excludeVersionId: string, limit = 10) {
+    const rows = await this.query(
+      `SELECT ${versionColumns} FROM content_version
+       WHERE owner_id = ? AND brand_id = ? AND brief_id = ? AND id <> ?
+       ORDER BY created_at DESC, id DESC LIMIT ?`,
+      [ownerId, brandId, briefId, excludeVersionId, limit],
+    );
+    return rows.map((row) => versionRow.parse(row));
+  }
+
   async updateContentVersionVariant(
     row: Pick<ContentVersionRow,
       "id" | "title" | "bodyMarkdown" | "targetChannel" | "labelingProfileVersion"
-      | "labelingProfileStatus" | "imageAssetIdsJson" | "status" | "updatedAt" | "authorId" | "submittedBy">,
+      | "labelingProfileStatus" | "imageAssetIdsJson" | "status" | "updatedAt" | "authorId" | "submittedBy"
+      | "previousSnapshotJson">,
   ) {
+    if (row.previousSnapshotJson !== undefined) {
+      await this.query(
+        `UPDATE content_version SET
+          title = ?, body_markdown = ?, target_channel = ?, labeling_profile_version = ?,
+          labeling_profile_status = ?, image_asset_ids_json = ?, status = ?, updated_at = ?,
+          author_id = ?, submitted_by = ?, previous_snapshot_json = ?
+         WHERE id = ?`,
+        [
+          row.title, row.bodyMarkdown, row.targetChannel, row.labelingProfileVersion,
+          row.labelingProfileStatus, row.imageAssetIdsJson, row.status, row.updatedAt,
+          row.authorId ?? null, row.submittedBy ?? null, row.previousSnapshotJson, row.id,
+        ],
+      );
+      return;
+    }
     await this.query(
       `UPDATE content_version SET
         title = ?, body_markdown = ?, target_channel = ?, labeling_profile_version = ?,
@@ -1193,12 +1223,20 @@ export class ContentDao {
     await this.query(
       `INSERT INTO content_approval (
         id, brand_id, owner_id, content_version_id, content_fingerprint,
-        fact_version_ids_json, decision, actor_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        fact_version_ids_json, decision, actor_id, created_at, snapshot_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.id, row.brandId, row.ownerId, row.contentVersionId, row.contentFingerprint,
-        row.factVersionIdsJson, row.decision, row.actorId, row.createdAt,
+        row.factVersionIdsJson, row.decision, row.actorId, row.createdAt, row.snapshotJson ?? null,
       ],
+    );
+  }
+
+  async backfillApprovalSnapshot(ownerId: string, approvalId: string, snapshotJson: string) {
+    await this.query(
+      `UPDATE content_approval SET snapshot_json = ?
+       WHERE owner_id = ? AND id = ? AND snapshot_json IS NULL`,
+      [snapshotJson, ownerId, approvalId],
     );
   }
 
@@ -1345,6 +1383,19 @@ export class ContentDao {
       `UPDATE content_delivery_package SET do_not_reuse = 1
        WHERE owner_id = ? AND content_version_id = ? AND do_not_reuse = 0 AND content_fingerprint <> ?`,
       [ownerId, versionId, exceptFingerprint],
+    );
+  }
+
+  /** Mark historical packages referencing a revoked/invalidated fact version as do-not-reuse. */
+  async markFactPackagesDoNotReuse(ownerId: string, brandId: string, factVersionId: string) {
+    await this.query(
+      `UPDATE content_delivery_package SET do_not_reuse = 1
+       WHERE owner_id = ? AND brand_id = ? AND do_not_reuse = 0
+         AND content_version_id IN (
+           SELECT content_version_id FROM brand_fact_use
+           WHERE brand_id = ? AND fact_version_id = ?
+         )`,
+      [ownerId, brandId, brandId, factVersionId],
     );
   }
 

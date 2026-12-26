@@ -475,6 +475,7 @@ export type PreflightInput = {
   /** Fingerprints of approvals with decision=approved for this version. */
   approvedFingerprints: string[];
   invalidFactVersionIds: string[];
+  unboundClaimCount?: number;
 };
 
 export function preflightBlockers(input: PreflightInput): PreflightBlockerCode[] {
@@ -484,6 +485,7 @@ export function preflightBlockers(input: PreflightInput): PreflightBlockerCode[]
       blockers.push("APPROVAL_REQUIRED");
     }
     if (input.labelingStatus !== "verified") blockers.push("LABELING_UNVERIFIED");
+    if ((input.unboundClaimCount ?? 0) > 0) blockers.push("UNGROUNDED_CLAIM");
   }
   if (input.invalidFactVersionIds.length) blockers.push("FACT_INVALID");
   return blockers;

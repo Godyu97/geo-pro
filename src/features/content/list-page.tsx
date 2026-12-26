@@ -795,7 +795,16 @@ export default async function ContentListPage({
                         {" "}
                         {code === "PRIMARY_PAGE_MISSING"
                           ? <PrimaryPageExportBlocker brandId={brandId} sourceBriefId={item.sourceBriefId} t={t} />
-                          : t(code)}
+                          : code === "UNGROUNDED_CLAIM"
+                            ? (
+                              <span>
+                                {t("blocker_UNGROUNDED_CLAIM")}
+                                {item.unboundClaims?.length
+                                  ? ` (${item.unboundClaims.map((claim) => claim.token).join(", ")})`
+                                  : ""}
+                              </span>
+                            )
+                            : t(code)}
                       </li>
                     ))}
                   </ul>
