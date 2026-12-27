@@ -73,7 +73,7 @@ function stageDetailText(
 function stageActionLabel(messages: LoopMessages, stage: OperatingLoopProgress["stages"][number], readOnly: boolean): string {
   if (stage.key === "sampling_ready") {
     if (stage.detailCode === "prompt_set_incomplete") return messages.actionConfigurePrompts;
-    return readOnly ? messages.actionViewRuns : (stage.recordRef ? messages.actionOpenRun : messages.actionStartSampling);
+    return readOnly || stage.href.includes("/runs?") ? messages.actionViewRuns : (stage.recordRef ? messages.actionOpenRun : messages.actionStartSampling);
   }
   if (stage.key === "qualified_evidence") {
     return readOnly || !stage.recordRef ? messages.actionViewAnswers : messages.actionViewEvidence;
@@ -84,7 +84,7 @@ function stageActionLabel(messages: LoopMessages, stage: OperatingLoopProgress["
   if (stage.key === "verified_publication") {
     return readOnly || !stage.recordRef ? messages.actionViewPublications : messages.actionOpenPublication;
   }
-  return messages.actionViewReports;
+  return !readOnly && stage.verificationGrade ? messages.actionViewSnapshot : messages.actionViewReports;
 }
 
 function blockerLabel(messages: LoopMessages, locale: Locale, key: LoopBlockerKey, count: number): string {
@@ -119,6 +119,7 @@ export function OperatingLoopCard({
   locale: Locale;
   messages: LoopMessages;
 }) {
+  const publication = progress.stages.find(stage => stage.key === "verified_publication");
   return (
     <section
       aria-labelledby="operating-loop-title"
@@ -175,6 +176,16 @@ export function OperatingLoopCard({
           {messages.methodologyNote}
         </p>
       </div>
+
+      {progress.trace && (
+        <p className="rounded-xl bg-primary/5 px-4 py-3 text-sm font-medium break-words text-foreground">
+          {fill(messages[progress.trace], {
+            publication: progress.readOnly
+              ? messages.thisPublication
+              : fill(messages.publicationRef, { ref: publication?.recordRef ?? "" }),
+          })}
+        </p>
+      )}
 
       <ol className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {progress.stages.map((stage) => (

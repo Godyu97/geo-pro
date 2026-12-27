@@ -227,13 +227,13 @@ async function seedBrandChain(sql: postgres.Sql, ownerId: string, brandId: strin
               body_markdown, claims_json, status, fingerprint, created_at, updated_at
             ) VALUES (
               ${versionId}, ${brandId}, ${ownerId}, ${briefId}, ${briefVersionId}, ${unitId}, 'fact_faq', '购买指南',
-              ${RAW_CONTENT_SECRET}, '[]', 'approved', ${fp()}, ${earlier}, ${earlier}
+              ${RAW_CONTENT_SECRET}, '[]', 'approved', ${fp(versionId)}, ${earlier}, ${earlier}
             )`;
   await sql`INSERT INTO content_approval (
               id, brand_id, owner_id, content_version_id, content_fingerprint, fact_version_ids_json,
               decision, actor_id, created_at
             ) VALUES (
-              ${approvalId}, ${brandId}, ${ownerId}, ${versionId}, ${fp()}, '[]', 'approved', ${ownerId}, ${earlier}
+              ${approvalId}, ${brandId}, ${ownerId}, ${versionId}, ${fp(versionId)}, '[]', 'approved', ${ownerId}, ${earlier}
             )`;
 
   if (mode === "incomplete_with_blockers") {
@@ -262,7 +262,7 @@ async function seedBrandChain(sql: postgres.Sql, ownerId: string, brandId: strin
                 page_url, publisher_id, claimed_published_at, channel_declaration, status, effective_at,
                 evidence_grade, operation_id, created_at, updated_at
               ) VALUES (
-                ${randomUUID()}, ${brandId}, ${ownerId}, ${versionId}, ${approvalId}, ${fp()}, 'official',
+                ${randomUUID()}, ${brandId}, ${ownerId}, ${versionId}, ${approvalId}, ${fp(versionId)}, 'official',
                 'https://loop-e2e.example.com/guide', ${ownerId}, ${earlier}, 'self', 'submitted', NULL,
                 NULL, ${randomUUID()}, ${earlier}, ${earlier}
               )`;
@@ -313,7 +313,7 @@ async function seedBrandChain(sql: postgres.Sql, ownerId: string, brandId: strin
               page_url, publisher_id, claimed_published_at, channel_declaration, status, effective_at,
               evidence_grade, operation_id, created_at, updated_at
             ) VALUES (
-              ${pubId}, ${brandId}, ${ownerId}, ${versionId}, ${approvalId}, ${fp()}, 'official',
+              ${pubId}, ${brandId}, ${ownerId}, ${versionId}, ${approvalId}, ${fp(versionId)}, 'official',
               'https://loop-e2e.example.com/guide', ${ownerId}, ${earlier}, 'self', 'verified_public', ${earlier},
               'public', ${randomUUID()}, ${earlier}, ${earlier}
             )`;

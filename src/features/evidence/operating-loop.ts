@@ -78,6 +78,7 @@ export type OperatingLoopProgress = {
     endDay: string;
     days: number;
   };
+  trace: "matched" | "missingApproval" | "missingEvidence" | "missingSnapshot" | null;
   completed: boolean;
   completedStages: number;
   totalStages: 5;
@@ -102,6 +103,7 @@ export type OperatingLoopRawData = {
     createdAt: string;
   }>;
   observationsIn28d: Array<{
+    runId: string | null;
     id: string;
     sourceMode: "model_api" | "consumer_ui";
     capturedAt: string;
@@ -129,15 +131,16 @@ export type OperatingLoopRawData = {
     versionUpdatedAt: string;
     taskId: string | null;
     approvedAt: string | null;
-    hasFormalDelivery: boolean;
-    evidenceLinked: boolean;
   }>;
   evidenceLinkedTasks: Array<{
+    observationId: string;
+    publicationId: string | null;
     id: string;
     status: string;
     updatedAt: string;
   }>;
   publications: Array<{
+    approvedAt: string | null;
     id: string;
     contentVersionId: string;
     status: string;
@@ -156,10 +159,6 @@ export type OperatingLoopRawData = {
     createdAt: string;
     publicationId: string | null;
     effectiveAt: string | null;
-    publicationStatus: string | null;
-    publicationEvidenceGrade: string | null;
-    publicationEffectiveAt: string | null;
-    publicationContentVersionId: string | null;
   }>;
   counts: {
     reconciliationSlotCount: number;
@@ -305,14 +304,14 @@ export function evaluateOperatingLoop(
       && inWindow(row.capturedAt, window.startAt, window.nowIso),
   );
   const qualifiedObservations = validObservations.filter(observationQualifies);
-  const latestQualifiedObs = latestBy(qualifiedObservations, (row) => row.capturedAt);
+
   const latestValidObs = latestBy(validObservations, (row) => row.capturedAt);
 
   // Stage 1: Prompt set and sampling readiness.
   const naturalCount = raw.promptSet?.naturalCount ?? 0;
   const promptSetReady = naturalCount >= minimumNaturalQuestions;
   const runsInWindow = raw.runsIn28d.filter((run) => inWindow(run.createdAt, window.startAt, window.nowIso));
-  const latestRun = latestBy(runsInWindow, (run) => run.createdAt);
+
   const hasRecentSampling = runsInWindow.length > 0 || qualifiedObservations.length > 0;
   const stage1Status: LoopStageStatus = promptSetReady && hasRecentSampling
     ? "completed"
@@ -328,24 +327,38 @@ export function evaluateOperatingLoop(
   // Stage 3: Evidence-linked approved content actions (manual task clicks alone never close the loop).
   const actionTime = (version: OperatingLoopRawData["contentVersions"][number]) =>
     version.approvedAt ?? version.versionUpdatedAt ?? version.versionCreatedAt;
-  const evidenceLinkedApprovedVersions = raw.contentVersions.filter(
-    (v) => v.versionStatus === "approved" && v.evidenceLinked,
-  );
-  const evidenceLinkedVersionIds = new Set(evidenceLinkedApprovedVersions.map((v) => v.versionId));
-  const approvedLinkedIn28d = evidenceLinkedApprovedVersions.filter(
-    (v) => inWindow(actionTime(v), window.startAt, window.nowIso),
-  );
-  const approvedUnlinkedIn28d = raw.contentVersions.filter(
-    (v) => v.versionStatus === "approved" && !v.evidenceLinked && inWindow(actionTime(v), window.startAt, window.nowIso),
-  );
+  const qualifiedById = new Map(qualifiedObservations.map(o => [o.id, o]));
+  type Evidence = typeof qualifiedObservations[number];
+  const byTask = new Map<string, Evidence>();
+  const byPublication = new Map<string, Evidence>();
+  const linkedTasks = new Set<string>();
+  const directPublications = new Set<string>();
+  for (const task of raw.evidenceLinkedTasks) {
+    if (task.status === "dismissed") continue;
+    linkedTasks.add(task.id);
+    if (task.publicationId) directPublications.add(task.publicationId);
+    const observation = qualifiedById.get(task.observationId);
+    if (!observation) continue;
+    // An earlier qualifying answer still counts when a later finding is added.
+    const previous = byTask.get(task.id);
+    if (!previous || observation.capturedAt < previous.capturedAt) byTask.set(task.id, observation);
+    if (task.publicationId) {
+      const direct = byPublication.get(task.publicationId);
+      if (!direct || observation.capturedAt < direct.capturedAt) byPublication.set(task.publicationId, observation);
+    }
+  }
+  const directVersions = new Set(raw.publications.filter(p => directPublications.has(p.id)).map(p => p.contentVersionId));
+  const approved = raw.contentVersions.filter(v => v.versionStatus === "approved");
+  const approvedById = new Map(approved.map(v => [v.versionId, v]));
+  const approvedInWindow = approved.filter(v => inWindow(actionTime(v), window.startAt, window.nowIso));
+  const linked = (v: typeof approved[number]) =>
+    Boolean(v.taskId && linkedTasks.has(v.taskId)) || directVersions.has(v.versionId);
+  const approvedLinkedIn28d = approvedInWindow.filter(linked);
+  const approvedUnlinkedIn28d = approvedInWindow.filter(v => !linked(v));
   const evidenceLinkedTasksIn28d = raw.evidenceLinkedTasks.filter(
     (t) => inWindow(t.updatedAt, window.startAt, window.nowIso),
   );
-  const latestLinkedVersion = latestBy(approvedLinkedIn28d, actionTime);
-  const latestLinkedTask = latestBy(
-    evidenceLinkedTasksIn28d.length > 0 ? evidenceLinkedTasksIn28d : raw.evidenceLinkedTasks,
-    (t) => t.updatedAt,
-  );
+
   const stage3Status: LoopStageStatus = approvedLinkedIn28d.length > 0
     ? "completed"
     : (evidenceLinkedTasksIn28d.length > 0 || approvedUnlinkedIn28d.length > 0 || raw.evidenceLinkedTasks.length > 0)
@@ -362,22 +375,56 @@ export function evaluateOperatingLoop(
   // Stage 4: Verified publications in 28d (distinguish public vs manual verification grade).
   const verifiedVersionIds = new Set(
     raw.publications
-      .filter((p) => isVerifiedPublicationStatus(p.status))
+      .filter((p) => !p.supersededBy && isVerifiedPublicationStatus(p.status))
       .map((p) => p.contentVersionId),
   );
   const approvedWithoutVerifiedPubCount = raw.contentVersions.filter(
     (v) => v.versionStatus === "approved" && !verifiedVersionIds.has(v.versionId),
   ).length;
   const verifiedPubsIn28d = raw.publications.filter(
-    (p) => isVerifiedPublicationStatus(p.status) && p.effectiveAt !== null && inWindow(p.effectiveAt, window.startAt, window.nowIso),
+    (p) => !p.supersededBy && isVerifiedPublicationStatus(p.status) && p.effectiveAt !== null && inWindow(p.effectiveAt, window.startAt, window.nowIso),
   );
-  const linkedVerifiedPubsIn28d = verifiedPubsIn28d.filter((p) => evidenceLinkedVersionIds.has(p.contentVersionId));
-  const candidateVerifiedPubs = linkedVerifiedPubsIn28d.length > 0 ? linkedVerifiedPubsIn28d : verifiedPubsIn28d;
-  const publicVerifiedIn28d = candidateVerifiedPubs.filter((p) => p.status === "verified_public");
-  const latestVerifiedPub = latestBy(
-    publicVerifiedIn28d.length > 0 ? publicVerifiedIn28d : candidateVerifiedPubs,
-    (p) => p.effectiveAt ?? p.updatedAt,
+  // Index snapshots by the actual publication and frozen effective time.
+  const activeSnapshotsIn28d = raw.snapshotsIn28d.filter(
+    s => s.status === "created" && inWindow(s.createdAt, window.startAt, window.nowIso),
   );
+  const comparableBusinessSnapshots = activeSnapshotsIn28d.filter(s =>
+    s.intent === "business_loop" && s.loopCompleted === 1 && s.grade === "exploratory"
+    && s.publicationId && s.effectiveAt && Date.parse(s.createdAt) >= Date.parse(s.effectiveAt));
+  const snapshotKey = (id: string | null, at: string | null) => JSON.stringify([id, at && Date.parse(at)]);
+  const snapshots = new Map<string, typeof activeSnapshotsIn28d[number]>();
+  for (const snapshot of comparableBusinessSnapshots) {
+    const key = snapshotKey(snapshot.publicationId, snapshot.effectiveAt);
+    const previous = snapshots.get(key);
+    if (!previous || previous.createdAt < snapshot.createdAt) snapshots.set(key, snapshot);
+  }
+  const paths = verifiedPubsIn28d.map(publication => {
+    const version = approvedById.get(publication.contentVersionId);
+    const observation = [
+      version?.taskId ? byTask.get(version.taskId) : undefined,
+      byPublication.get(publication.id),
+    ].find(o => o && publication.approvedAt && Date.parse(o.capturedAt) <= Date.parse(publication.approvedAt));
+    const snapshot = snapshots.get(snapshotKey(publication.id, publication.effectiveAt));
+    const trace = !version || !inWindow(publication.approvedAt, window.startAt, publication.effectiveAt ?? window.nowIso)
+      ? "missingApproval" : !observation ? "missingEvidence" : !snapshot ? "missingSnapshot" : "matched";
+    return { publication, version, observation, snapshot, trace } as const;
+  });
+  // Prefer a complete path, then the nearest actionable gap. SQL orders ties by ID.
+  const selected = (["matched", "missingSnapshot", "missingEvidence", "missingApproval"] as const)
+    .map(reason => latestBy(paths.filter(p => p.trace === reason), p => p.publication.effectiveAt ?? p.publication.updatedAt))
+    .find(Boolean);
+  const latestLinkedTask = selected ? null : latestBy(
+    evidenceLinkedTasksIn28d.length > 0 ? evidenceLinkedTasksIn28d : raw.evidenceLinkedTasks,
+    (t) => t.updatedAt,
+  );
+  const latestVerifiedPub = selected?.publication;
+  const latestLinkedVersion = selected ? selected.version : latestBy(approvedLinkedIn28d, actionTime);
+  const latestQualifiedObs = selected ? selected.observation : latestBy(qualifiedObservations, row => row.capturedAt);
+  const latestRun = selected ? runsInWindow.find(r => r.id === latestQualifiedObs?.runId) : latestBy(runsInWindow, run => run.createdAt);
+  const runHref = latestRun
+    ? `/dashboard/monitoring/runs/${encodeURIComponent(latestRun.id)}?brandId=${q}`
+    : `/dashboard/monitoring/new?brandId=${q}`;
+  const stage4Grade = latestVerifiedPub ? gradeOfPublicationStatus(latestVerifiedPub.status) : null;
   const unverifiedActivePubs = raw.publications.filter(
     (p) => p.supersededBy === null && unverifiedActivePublicationStatuses.has(p.status),
   );
@@ -386,9 +433,6 @@ export function evaluateOperatingLoop(
     : unverifiedActivePubs.length > 0
       ? "in_progress"
       : "missing";
-  const stage4Grade: VerificationGrade | null = verifiedPubsIn28d.length > 0
-    ? (publicVerifiedIn28d.length > 0 ? "public" : "manual")
-    : null;
   const missingVerifiedPublication = stage4Status !== "completed" && (
     approvedLinkedIn28d.length > 0
     || approvedUnlinkedIn28d.length > 0
@@ -403,25 +447,7 @@ export function evaluateOperatingLoop(
         : "missing";
 
   // Stage 5: Frozen comparable business-loop retest snapshot in 28d.
-  const activeSnapshotsIn28d = raw.snapshotsIn28d.filter(
-    (s) => s.status === "created" && inWindow(s.createdAt, window.startAt, window.nowIso),
-  );
-  const comparableBusinessSnapshots = activeSnapshotsIn28d.filter(
-    (s) => s.intent === "business_loop"
-      && s.loopCompleted === 1
-      && s.grade !== "incomparable"
-      && s.publicationId !== null
-      && s.effectiveAt !== null
-      && isVerifiedPublicationStatus(s.publicationStatus)
-      && s.publicationEffectiveAt !== null
-      && s.publicationContentVersionId !== null
-      && evidenceLinkedVersionIds.has(s.publicationContentVersionId),
-  );
-  const publicComparableSnapshots = comparableBusinessSnapshots.filter((s) => s.publicationStatus === "verified_public");
-  const latestComparableSnapshot = latestBy(
-    publicComparableSnapshots.length > 0 ? publicComparableSnapshots : comparableBusinessSnapshots,
-    (s) => s.createdAt,
-  );
+  const latestComparableSnapshot = selected?.snapshot;
   const incomparableBusinessSnapshots = activeSnapshotsIn28d.filter(
     (s) => s.intent === "business_loop"
       && s.grade === "incomparable"
@@ -432,7 +458,7 @@ export function evaluateOperatingLoop(
     (s) => s.intent === "diagnostic" || !s.publicationId || !s.effectiveAt
       || (s.loopCompleted === 0 && s.grade !== "incomparable"),
   );
-  const latestAnySnapshot = latestBy(activeSnapshotsIn28d, (s) => s.createdAt);
+  const activitySnapshot = selected ? selected.snapshot : latestBy(activeSnapshotsIn28d, s => s.createdAt);
   const stage5Status: LoopStageStatus = comparableBusinessSnapshots.length > 0
     ? "completed"
     : (diagnosticOnlySnapshots.length > 0 || incomparableBusinessSnapshots.length > 0)
@@ -459,11 +485,11 @@ export function evaluateOperatingLoop(
       status: stage1Status,
       count: runsInWindow.length,
       latestAt: latestRun?.createdAt ?? null,
-      recordRef: shortRef(latestRun?.id ?? raw.promptSet?.id),
+      recordRef: canWrite ? shortRef(latestRun?.id ?? (selected ? null : raw.promptSet?.id)) : null,
       href: !promptSetReady
         ? `/dashboard/brands/${q}/questions`
-        : canWrite
-          ? (latestRun ? `/dashboard/monitoring/runs/${encodeURIComponent(latestRun.id)}?brandId=${q}` : `/dashboard/monitoring/new?brandId=${q}`)
+        : canWrite && (!selected || latestRun)
+          ? runHref
           : `/dashboard/monitoring/runs?brandId=${q}`,
       detailCode: stage1Detail,
       extraCount: naturalCount,
@@ -473,8 +499,8 @@ export function evaluateOperatingLoop(
       order: 2,
       status: stage2Status,
       count: qualifiedObservations.length,
-      latestAt: (latestQualifiedObs ?? latestValidObs)?.capturedAt ?? null,
-      recordRef: canWrite ? shortRef(latestQualifiedObs?.id ?? latestValidObs?.id) : null,
+      latestAt: (latestQualifiedObs ?? (selected ? null : latestValidObs))?.capturedAt ?? null,
+      recordRef: canWrite ? shortRef(latestQualifiedObs?.id ?? (selected ? null : latestValidObs?.id)) : null,
       href: canWrite && latestQualifiedObs
         ? `/dashboard/monitoring/evidence/${encodeURIComponent(latestQualifiedObs.id)}`
         : `/dashboard/monitoring/answers?brandId=${q}`,
@@ -491,9 +517,9 @@ export function evaluateOperatingLoop(
       status: stage3Status,
       count: approvedLinkedIn28d.length > 0 ? approvedLinkedIn28d.length : approvedUnlinkedIn28d.length,
       latestAt: latestLinkedVersion
-        ? actionTime(latestLinkedVersion)
+        ? latestVerifiedPub?.approvedAt ?? actionTime(latestLinkedVersion)
         : (latestLinkedTask?.updatedAt ?? null),
-      recordRef: shortRef(latestLinkedVersion?.versionId ?? latestLinkedTask?.id),
+      recordRef: canWrite ? shortRef(latestLinkedVersion?.versionId ?? latestLinkedTask?.id) : null,
       href: canWrite
         ? (latestLinkedVersion
           ? `/dashboard/content/versions/${encodeURIComponent(latestLinkedVersion.versionId)}`
@@ -510,9 +536,9 @@ export function evaluateOperatingLoop(
       key: "verified_publication",
       order: 4,
       status: stage4Status,
-      count: candidateVerifiedPubs.length,
+      count: verifiedPubsIn28d.length,
       latestAt: latestVerifiedPub?.effectiveAt ?? null,
-      recordRef: shortRef(latestVerifiedPub?.id),
+      recordRef: canWrite ? shortRef(latestVerifiedPub?.id) : null,
       href: canWrite && latestVerifiedPub
         ? `/dashboard/content/publications/${encodeURIComponent(latestVerifiedPub.id)}`
         : `/dashboard/content?brandId=${q}`,
@@ -524,22 +550,22 @@ export function evaluateOperatingLoop(
       order: 5,
       status: stage5Status,
       count: comparableBusinessSnapshots.length,
-      latestAt: (latestComparableSnapshot ?? latestAnySnapshot)?.createdAt ?? null,
-      recordRef: shortRef((latestComparableSnapshot ?? latestAnySnapshot)?.id),
-      href: `/dashboard/reports?brandId=${q}`,
+      latestAt: activitySnapshot?.createdAt ?? null,
+      recordRef: canWrite ? shortRef(activitySnapshot?.id) : null,
+      href: canWrite && latestComparableSnapshot
+        ? `/dashboard/reports?brandId=${q}&snapshotId=${encodeURIComponent(latestComparableSnapshot.id)}`
+        : canWrite && latestVerifiedPub
+          ? `/dashboard/reports?brandId=${q}&publicationId=${encodeURIComponent(latestVerifiedPub.id)}`
+          : `/dashboard/reports?brandId=${q}`,
       detailCode: stage5Detail,
-      verificationGrade: latestComparableSnapshot ? gradeOfPublicationStatus(latestComparableSnapshot.publicationStatus) : null,
+      verificationGrade: latestComparableSnapshot ? stage4Grade : null,
       extraCount: diagnosticOnlySnapshots.length,
     },
   ];
 
   const completedStages = stages.filter((stage) => stage.status === "completed").length;
-  const completed = stages.every((stage) => stage.status === "completed")
-    && linkedVerifiedPubsIn28d.length > 0
-    && comparableBusinessSnapshots.length > 0;
-  const verificationGrade: VerificationGrade | null = completed && latestComparableSnapshot
-    ? gradeOfPublicationStatus(latestComparableSnapshot.publicationStatus)
-    : stage4Grade;
+  const completed = selected?.trace === "matched";
+  const verificationGrade = stage4Grade;
 
   const blockers: OperatingLoopBlocker[] = [];
   if (raw.counts.reconciliationSlotCount > 0) {
@@ -616,6 +642,7 @@ export function evaluateOperatingLoop(
       endDay: window.endDay,
       days: window.days,
     },
+    trace: selected?.trace ?? null,
     completed,
     completedStages,
     totalStages: 5,

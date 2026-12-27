@@ -450,6 +450,87 @@ test("evaluateOperatingLoop rejects manual task closure, diagnostic reruns, and 
 });
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: activity cannot combine different improvements or borrow another verification grade`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const owner = await createUser(db);
+    const brand = await createBrand(db, owner);
+    await seedPromptSet(db, brand);
+    const start = rollingLoopWindow(NOW, "Asia/Shanghai").startAt;
+    const outside = new Date(Date.parse(start) - 1).toISOString();
+    const read = async () => {
+      const result = await readBrandOperatingLoop(db, owner, brand, () => NOW);
+      assert.equal(result.status, "ok");
+      return result.progress;
+    };
+    const publish = async (at, cluster, observationId, linkTask = true) => {
+      const content = await seedTaskAndContent(db, owner, brand, { at, cluster, observationId, linkTask });
+      const publicationId = await seedPublication(db, owner, brand, content.versionId, content.approvalId, {
+        effectiveAt: at, status: cluster === "current" ? "verified_manual" : "verified_public",
+      });
+      return { ...content, publicationId, effectiveAt: at };
+    };
+    const report = (pub, options = {}) => seedSnapshot(db, owner, brand, {
+      intent: "business_loop", grade: "exploratory", loopCompleted: 1,
+      publicationId: pub.publicationId, effectiveAt: pub.effectiveAt, ...options,
+    });
+
+    const oldAnswer = await seedObservation(db, owner, brand, { capturedAt: outside });
+    const old = await publish(outside, "old", oldAnswer);
+    await report(old);
+    const answer = await seedObservation(db, owner, brand, { capturedAt: start });
+    const current = await publish(start, "current", answer);
+    const mixed = await read();
+    assert.equal(mixed.completedStages, 5);
+    assert.equal(mixed.completed, false);
+    assert.equal(mixed.trace, "missingSnapshot");
+    assert.ok(mixed.stages[4].href.endsWith(`publicationId=${current.publicationId}`));
+    await report(current, { grade: "incomparable", loopCompleted: 0 });
+    await report(current, { effectiveAt: outside });
+    const stale = await report(current);
+    await queryWithParameters(db, "UPDATE report_snapshot SET status = 'superseded' WHERE id = ?", [stale.snapshotId]);
+    assert.equal((await read()).completed, false);
+
+    const otherAnswer = await seedObservation(db, owner, brand);
+    const other = await publish(IN_WINDOW, "other", otherAnswer);
+    const snapshot = await report(current);
+    const matched = await read();
+    assert.equal(matched.completed, true);
+    assert.equal(matched.verificationGrade, "manual");
+    assert.equal(matched.stages[3].verificationGrade, "manual");
+    assert.equal(matched.stages[4].verificationGrade, "manual");
+    for (const [index, id] of [answer, current.versionId, current.publicationId, snapshot.snapshotId].entries()) {
+      assert.ok(matched.stages[index + 1].href.endsWith(id));
+    }
+    await queryWithParameters(db, "UPDATE answer_observation SET captured_at = ? WHERE id = ?", [outside, answer]);
+    assert.equal((await read()).completed, false);
+
+    // Even another publication of the same approved version must not suffice.
+    const direct = await publish(IN_WINDOW, "direct", otherAnswer, false);
+    await report(direct);
+    const link = id => queryWithParameters(db, "UPDATE optimization_task SET publication_id = ? WHERE id = ?", [id, direct.taskId]);
+    const sibling = await seedPublication(db, owner, brand, direct.versionId, direct.approvalId, {
+      status: "verified_public", effectiveAt: IN_WINDOW,
+    });
+    await link(sibling);
+    assert.equal((await read()).completed, false);
+    await link(other.publicationId);
+    assert.equal((await read()).completed, false);
+    await link(direct.publicationId);
+    const linked = await read();
+    assert.equal(linked.completed, true);
+    assert.ok(linked.stages[1].href.endsWith(otherAnswer));
+    assert.ok(linked.stages[2].href.endsWith(direct.versionId));
+    await queryWithParameters(db, "UPDATE optimization_finding SET observation_id = ? WHERE id = ?", [oldAnswer, direct.findingId]);
+    assert.equal((await read()).completed, false);
+    await queryWithParameters(db, `INSERT INTO optimization_task_evidence (task_id, finding_id, brand_id, created_at)
+      VALUES (?, ?, ?, ?)`, [direct.taskId, other.findingId, brand, IN_WINDOW]);
+    assert.equal((await read()).completed, true);
+    await queryWithParameters(db, "UPDATE content_approval SET created_at = ? WHERE id = ?", [outside, direct.approvalId]);
+    assert.equal((await read()).completed, false);
+  });
+
   test(`${kind}: approved draft without verified publication surfaces missing step and blockers`, async (t) => {
     const fixture = await testDatabase(kind);
     t.after(() => fixture.cleanup());
@@ -645,6 +726,13 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(manualRes.progress.verificationGrade, "manual");
     assert.equal(manualRes.progress.stages.every((s) => s.status === "completed"), true);
 
+    assert.ok(manualRes.progress.stages[0].href.includes(run.runId));
+    await queryWithParameters(db, "UPDATE monitoring_attempt SET transport = 'isolated', synthetic = 1 WHERE id = ?", [run.attemptId]);
+    const synthetic = await readBrandOperatingLoop(db, ownerId, brandId, () => NOW);
+    assert.equal(synthetic.progress.completed, false);
+    assert.equal(synthetic.progress.trace, "missingEvidence");
+    await queryWithParameters(db, "UPDATE monitoring_attempt SET transport = 'official_api', synthetic = 0 WHERE id = ?", [run.attemptId]);
+
     // Add verified_public publication + comparable business-loop snapshot.
     const publicPubId = await seedPublication(db, ownerId, brandId, content.versionId, content.approvalId, {
       status: "verified_public",
@@ -710,7 +798,9 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(viewerRes.status, "ok");
       assert.equal(viewerRes.progress.readOnly, true);
       assert.equal(viewerRes.progress.completed, true);
+      assert.ok(viewerRes.progress.stages.every(stage => stage.recordRef === null));
       const serialized = JSON.stringify(viewerRes.progress);
+      assert.equal(serialized.includes("snapshotId="), false);
       assert.equal(serialized.includes("/dashboard/monitoring/evidence/"), false);
       assert.equal(serialized.includes("/dashboard/monitoring/new"), false);
       assert.equal(serialized.includes("/api/"), false);
