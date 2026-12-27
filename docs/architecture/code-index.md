@@ -1,24 +1,25 @@
 # GeoPro 代码索引
 
-根据用户正在做的事选一行。先读对应模块的 `AGENTS.md`，需要追踪实现时再打开同目录的 `README.md`。以下源码路径相对于仓库根目录，符号可直接用于文本搜索或 LSP 跳转。
-
-[全局数据流](code-map.md) · [页面和交互寻址](../feature-map/README.md) · [产品需求 ID](../product-map.json)
+知道用户动作或异常但不清楚源码时选一行。先看模块内 `AGENTS.md`，文件相对模块目录，按符号直接定位。
+只查页面用[功能地图](../feature-map/README.md)，只查领域归属用[代码地图](code-map.md#domains)。
 
 ## 主链路
 
-| 用户操作或异常 | 实现说明 | 第一跳 |
+| 用户操作或异常 | 模块 | 入口文件与符号 |
 | --- | --- | --- |
-| 登录、回跳、退出后仍有旧页面 | `src/lib/auth/README.md` | `src/lib/auth/session.ts` 的 `getSessionState`，接着看实际入口及 `return-to.ts` |
-| 建档、取旧实体版本、冻结或恢复 | `src/features/brands/README.md` | `src/features/brands/commands.ts` 的 `executeBrandCommand`，读取走 `api.ts` 的 `readBrandResponse` |
-| 组内可读、无法下载或跨组管理员 | `src/features/team-access/README.md` | `src/features/team-access/brand-scope.ts` 的 `authorizeBrandActor`、`authorizeBrandViewer` |
-| 冻结范围、确认登记、运行不可重试 | `src/features/monitoring/README.md` | `src/features/monitoring/commands.ts` 的 `acceptMonitoringRun`，实际执行进入 `execution.ts` |
-| 原文不见、引用未知、概览分母变动 | `src/features/evidence/README.md` | `src/features/evidence/overview-commands.ts` 与 `src/features/evidence/commands.ts` 的 `readObservation` |
-| 从证据找建议、确认任务、查完成依据 | `src/features/optimization/README.md` | `src/features/optimization/action-drafts.ts` 的 `confirmActionDraft` 与 `commands.ts` |
-| 确认 Brief、审核、出包或核验发布 | `src/features/content/README.md` | `src/features/content/actions.ts` 和 `commands.ts`，发布引用读取另查 `publication-citations.ts` |
-| 复测窗口、历史快照、样本或摘要导出 | `src/features/reports/README.md` | `src/features/reports/saved-retest.ts` 与 `snapshot-membership.ts` |
-| 干预生效、未到检查点或降级探索 | `src/features/formal-retest/README.md` | `src/features/formal-retest/commands.ts` 的 `recordFormalCheckpoint`，日期和资格进入 `rules.ts` |
+| 登录、回跳、退出后仍有旧页面 | `src/lib/auth` | `session.ts` 的 `getSessionState`，回跳查 `return-to.ts` |
+| 建档、旧版本、冻结或恢复 | `src/features/brands` | `commands.ts` 的 `executeBrandCommand`，读取查 `api.ts` 的 `readBrandResponse` |
+| 组内可读、无法下载或跨组管理员 | `src/features/team-access` | `brand-scope.ts` 的 `authorizeBrandActor`、`authorizeBrandViewer` |
+| 冻结范围、确认登记、运行不可重试 | `src/features/monitoring` | `commands.ts` 的 `acceptMonitoringRun` → `execution.ts` 的 `executeMonitoringRun`、`reconcileMonitoringCost` |
+| 原文不见、引用未知、概览分母变动 | `src/features/evidence` | `commands.ts` 的 `ingestAdoptedObservation`、`readObservation`，概览查 `overview-commands.ts` |
+| 从证据找建议、确认任务、查完成依据 | `src/features/optimization` | `action-drafts.ts` 的 `confirmActionDraft`，去重查 `rules.ts` 的 `dedupeKey` |
+| 确认 Brief、审核、出包或核验发布 | `src/features/content` | `actions.ts` → `commands.ts` 的 `approveContent`、`exportConfirm`、`verifyPublication` |
+| 复测窗口、历史快照、样本或摘要导出 | `src/features/reports` | `saved-retest.ts`、`snapshot-membership.ts`、`summary-export.ts` |
+| 干预生效、未到检查点或降级探索 | `src/features/formal-retest` | `commands.ts` 的 `recordFormalCheckpoint`，日期和资格查 `rules.ts` |
 
 ## 相邻领域
+
+路径相对仓库根目录。
 
 | 用户操作 | 定位点 |
 | --- | --- |
@@ -42,13 +43,16 @@
 
 ## 跨模块检索
 
-在仓库根目录执行，查到第一跳后再沿调用方检索。
+沿符号查直接调用方。优先用 LSP 查引用或限定目录和文件类型，先看定义与调用位置。例：
 
 ```bash
-rg -n 'authorizeBrandActor|authorizeBrandViewer' src/features/team-access
-rg -n 'acceptMonitoringRun|executeMonitoringRun|ingestAdoptedObservation' src/features/monitoring src/features/evidence
-rg -n 'approveContent|exportConfirm|verifyPublication|readPublicationCitations' src/features/content
-rg -n 'previewSavedComparison|readFrozenSnapshotWindows|recordFormalCheckpoint' src/features/reports src/features/formal-retest
+rg -n -g '*.ts' 'ingestAdoptedObservation\(' src/features/{monitoring,evidence}
 ```
 
-当实际行为与文档有差异，按路由回读服务端入口、作用域和业务结果。用 [产品合同](../README.md) 决定预期规则，再在相应实现说明记录可核验的当前路径。历史 OpenSpec 工件按当前规格配置定位，变更证据留在对应任务记录。
+按[产品映射](../product-map.json)查需求、直接依赖、规格和验收位置。将 ID 换成目标值，用返回的文件名和 ID 取对应章节。
+
+```bash
+jq '.features[] | select(.requirement=="R-M0-05") | {spec_file,spec,task_file,task,dependencies,acceptance:[.acceptance[].id]}' docs/product-map.json
+```
+
+[产品合同](../README.md)决定预期，入口、授权和实际回读证明现状。实现链变动只同步对应模块 README 的相关行。

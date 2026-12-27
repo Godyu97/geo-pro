@@ -1,7 +1,5 @@
-# cache
+# 读缓存
 
-支持定位使用这里的服务端缓存入口，同时覆盖 memory 与 Redis。默认驱动是 Redis。只有显式设置 `GEO_CACHE_DRIVER=memory` 时才使用进程内 memory。Redis 未配置或不可达时回源数据库并记录受阻，不会静默改用 memory。
-
-缓存只保存已鉴权后的支持元信息投影，不保存客户正文、附件或私人报告。键包含 `support:v1` 与操作编号。权限每次从数据库读取。投影与当前数据库不一致时删除旧副本。memory 最多 100 条并带 TTL，只在单个进程内有效。
-
-合同见 [数据访问与缓存工程约束](../../../docs/architecture/data-access.md)。此处不引入队列或 Worker。
+[store.ts](store.ts) 的 `openCache` 选择驱动，进程内容量与 TTL 见 `memoryCache`。Redis 故障按用例回源，不自动切换到 memory。
+[支持定位](../../features/support/read.ts) 与 [证据概览](../../features/evidence/overview-cache.ts) 共用接口，各自决定可见字段、键和失效范围。
+查[缓存合同](../../../docs/references/data-platform.md#cache-contract)核对授权、提交后失效和恢复。

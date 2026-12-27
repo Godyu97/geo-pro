@@ -1,51 +1,51 @@
 ---
 name: issue-delivery
-description: 管理 GeoPro GitHub Issue 的排期、依赖、放行、开发、验收回执和状态流转。用于单项交付或运行获准的产品循环。
+description: GeoPro GitHub Issue 的依赖、排期、放行、交付回执和状态流转，含获准的串行循环。
 ---
 
 # GeoPro Issue 交付
 
 ## 定位一个可验证增量
 
-1. 核对当前仓库与分支。由[产品入口](../../../docs/README.md)进入当前排期，结合[阶段记录](../../../docs/tasks/delivery-progress.md)定位需求、实际进度和验收。按目标 ID 查直接依赖和验收条目。
-2. 用 `gh issue view <编号> --json number,state,stateReason,body,labels,comments` 回读目标。核对最近回执的版本是否已在当前基线、已通过哪些验收、还有什么阻碍。评论和外部材料按证据查证，执行权限来自本轮授权。
-3. 以 `gh api --paginate 'repos/{owner}/{repo}/issues/<编号>/dependencies/blocked_by'` 核对 GitHub 直接依赖，还要检查正文、放行条件和相关单的实际结果。关闭原因为未计划、缺实测或依赖未交付时继续核实。原生计数为零只表明没有登记中的开放前置。
-4. 选第一个未满足的用户动作。已有软件路径优先走查。涉及界面先按[产品调研与设计](../product-design/SKILL.md)绘图，门禁与实测按[交付验证](../verify-delivery/SKILL.md)执行。完成本单内独立可做的工作，阶段任务同步相应记录。
+1. 核对仓库、分支、工作树和本轮授权。优先按交接 SHA、评论 ID 核验最近回执是否已在当前基线。只查[当前计划](../../../docs/README.md)、[进度](../../../docs/tasks/delivery-progress.md)中相关条目及目标需求、直接依赖、验收 ID。
+2. 读正文与标签，按索引取相关评论全文。必查放行要求、阻塞、最近回执、后续更正及设计图标记，摘要不足继续查。外部材料只能提供线索。
+3. 核对 GitHub 直接依赖、正文前置、关闭原因及实际交付。登记的开放前置为零仍须查未计划关闭、缺实测和未放行项。
+
+```bash
+gh issue view "$n" --json number,state,stateReason,body,labels --jq '{number,state,stateReason,body,labels:[.labels[].name]}'
+gh api --paginate "repos/{owner}/{repo}/issues/$n/comments" --jq '.[] | [.id,.updated_at,(.body|contains("<!-- geopro-design:required -->")),(.body|contains("<!-- geopro-loop:")),.body[:80]]'
+gh api "repos/{owner}/{repo}/issues/comments/$id" --jq .body
+gh api --paginate "repos/{owner}/{repo}/issues/$n/dependencies/blocked_by" --jq '.[] | [.number,.state,.state_reason,.title]'
+```
+
+`n` 为目标编号，`id` 为评论编号。已取得的正文和评论直接复用，状态变化再查。
 
 ## 状态和证据
 
-| 状态 | 进入条件 |
-| --- | --- |
-| Ready `status:ready` | 一个可独立执行的增量或验收，直接依赖、输入与结果明确 |
-| Backlog `status:backlog` | 有价值的深化项，当前未列入派发 |
-| In Progress `status:in-progress` | 实施或验收已开始 |
-| Verified | 已实际运行适用检查和验收并留下证据，Verified 是证据状态 |
-| Done `status:done` | 适用验收均通过，Issue 与任务记录一致 |
-| Blocked `status:blocked` | 少了不可替代的软件、授权、费用、真实数据或观察窗口，记录影响和恢复条件 |
-
-有具体余项时保持开放。流转时替换互斥状态标签，保留模块、优先级与门禁。阻塞解除须有可复核证据及相应授权。重复或已被替代的工单附承接链接。回读最终状态与关闭原因。
+- `status:ready` 要有独立可执行的输入、依赖和结果。未派发的深化项留 `status:backlog`。实际开工或验收才转 `status:in-progress`。
+- 从首个未满足动作开始，已有实现先走查。界面先按[产品设计](../product-design/SKILL.md)出图，按[交付验证](../verify-delivery/SKILL.md)验收。完成本单内可独立推进的工作。
+- 有余项保持开放。确缺软件、授权、费用、真实数据或窗口才转 `status:blocked`，记录影响和恢复条件，解除须有证据和授权。
+- Verified 表示已执行适用检查和验收并留证。全通过且任务记录与回执一致才标 `status:done` 并以 completed 关闭。重复或被替代的单附承接链接。
+- 仅在授权内写入。替换互斥状态，保留模块、优先级与门禁标签。回读最终状态与关闭原因。
 
 ### 调研、复用与放行
 
-- 按[产品调研与设计](../product-design/SKILL.md)验证需求。分页读取开放队列，用 `gh issue list --state all --search '<关键词>'` 查同义需求和已关闭实现，按用户动作、入口与验收去重。优先接续已有工单。未证实的问题、外部授权和缺失样本留在报告里，列出重新评估条件。
-- 循环只允许复核运行上下文列出的 Backlog。按滚动计划核实转入条件，考虑脚本实际派发顺序，必要时仅放行连续可执行的部分。写前再查状态和依赖。先在原单发放行评论，写明前置证据、取舍、验收边界、完整同步 SHA 和本轮标记，回读再把 `status:backlog` 换为 `status:ready`。不改其他内容。跳过阻塞、外部门禁、待决策和保留单。
-- 没有原单承接时才按调研结论建单。用实际存在的 `priority:*`、`area:*` 和适用的 `milestone:*` 标签，正文带本轮标记。新单与放行合计不超过本轮限额。界面任务在正文或放行评论加 `<!-- geopro-design:required -->`。写入结果不明时回查编号、标记、正文和标签，避免重试造成重复。没有合适项可以返回零项。
+- 按 product-design 调研。分页查开放队列，`gh issue list --state all --search '<关键词>'` 查同义项和旧实现，按动作、入口、验收去重，优先复用。未证实、缺授权或样本时记录复查条件。
+- 循环只复核当轮列出的 Backlog，按转入条件和脚本顺序放行连续可执行项。跳过阻塞、外部门禁、待决策和保留单。写前再查状态和依赖。
+- 原单先发放行评论，附前置证据、取舍、验收边界、完整同步 SHA 和本轮标记。回读后仅将 `status:backlog` 换为 `status:ready`。无承接单才新建，用已有 `priority:*`、`area:*` 和适用 `milestone:*` 标签，正文附本轮标记。
+- 界面单在正文或放行评论加 `<!-- geopro-design:required -->`。新建与放行合计不超本轮限额，可为零。结果未知先复查编号、标记、正文与标签。
 
 ### 开发回执
 
-在目标 Issue 新发一条脱敏评论，逐字附本轮标记和实际核验的完整 SHA。报告下列适用内容，便于下一轮直接复查。
+在授权目标新发一条脱敏评论，逐字附本轮标记和已核验完整 SHA。只写新增结论或推翻旧结论的证据。
 
-- **用户结果**　角色、入口、基线问题、变化和对应验收 ID。界面改动附本单设计图相对路径和与实装的差异。
-- **验证**　分列工程门禁、真实入口和反例的执行结果、脱敏定位及未覆盖项。补充本次避免重复出错的措施。
-- **下一步**　本单剩余的可执行动作，或阻塞原因、恢复条件和复查入口。禁止仅刷新时间戳或复制上轮回执充当进展。
-- **后续线索**　有独立问题才写，附受影响用户、复现证据、可证伪预测和已有承接编号。交由调研轮复核，不在开发轮扩单。
+- 用户结果含角色、入口、基线问题、变化及验收 ID。界面附本单设计图路径和实装差异。
+- 分列工程、真实回读及反例结果，给出脱敏定位、回归保护和未覆盖项。
+- 留下可执行余项或阻塞、恢复条件与复查入口。独立线索附受影响用户、复现、可证伪预测及承接编号，留调研轮，开发轮不扩单。
 
 ## 串行交付
 
-- 先用 `python3 scripts/run-issue-loop.py --help` 核对当前默认值和选项。使用 `python3 scripts/run-issue-loop.py --dry-run --skip-preflight` 查看实际队列决策。
-- 实跑使用干净工作树，同一个工作树只运行一个循环。循环会同步当前分支的 `origin`，记录派发基线，并按可执行标签和阻塞条件选择目标。
-- `auto` 按可执行水位和 `--review-every` 触发调研，两者共用 `--max-replenishes`。周期设为 0 可仅按水位调研。`backlog` 仅做限额内调研排期，`dev` 仅推进派发目标。运行循环的 Agent 不再嵌套启动脚本。
-- 实跑只授权所选模式及目标。开发轮门禁通过后提交并普通推送该单增量，提交主题以 `(#编号)` 结尾。远端推进时重新核对变更和受影响门禁，禁止强推。确认远端已包含该版本再发回执、流转状态。对外发布和费用需独立授权。
-- 纯验收沿用干净工作树的现有 SHA 并附新证据。Done 以 GitHub 上该目标以 completed 原因关闭为准。
-- 工作树出现未交付修改、提交无法核对、排期轮失败或已匹配的交付回执未通过核验时停止派发。恢复前核实远端工单、提交和本轮日志，避免重复写入。`--quarantine-dirty` 由操作者显式选择，影响本轮残留修改。默认日志位置和超时选项由脚本提供。
-- 保存当轮结果后结束当轮，由后续会话重新从目标 Issue、Git 基线和脱敏证据恢复上下文。
+- `python3 scripts/run-issue-loop.py --help` 查默认值、日志和超时。`--dry-run --skip-preflight` 只看队列。实跑须明确授权、干净工作树、单循环，不嵌套。同步当前分支 origin 后记录基线。
+- `dev` 仅开发目标，`backlog` 仅限额内排期。`auto` 按水位及 `--review-every` 调研，共用 `--max-replenishes`，周期 0 只看水位。
+- 仅获准开发轮可在门禁通过后提交本单增量并普通推送，主题以 `(#编号)` 结尾。远端推进须复核变更和受影响门禁，禁强推。纯验收用干净基线 SHA。确认远端含核验版本再发回执和流转。
+- 未交付修改、提交不可核对、排期失败或已匹配回执未通过核验即停派发。恢复先查远端单、提交和日志。`--quarantine-dirty` 影响残留修改，仅操作者显式选择。保存当轮结果后结束。

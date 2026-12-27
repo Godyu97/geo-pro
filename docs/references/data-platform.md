@@ -20,7 +20,7 @@ last_verified: 2026-12-09
 | Schema、迁移、空库部署或恢复 | [迁移与全量 DDL](#database-setup) |
 | 附件、下载、导出或对象清除 | [私有对象存储](#object-storage) |
 
-业务值、生命周期、可见范围以对应产品合同和模块不变量为准。按用例查阅 [产品索引](../README.md)。
+按表中锚点取目标小节。仅需回归判例时再查相邻样板。业务值、生命周期和可见性按[产品合同](../README.md)与模块约定。
 
 <a id="development-services"></a>
 ## 开发服务
@@ -47,11 +47,9 @@ last_verified: 2026-12-09
 
 ### 权威输入
 
-- DAO 接收已校验的值与服务端确认的授权范围。页面、API 和 Server Action 在入口解析会话与当前操作者。
-- 用授权后的用户、归属人或品牌条件读写对象。跨品牌关联同时验证双方的归属，按外部提交 ID 查询时仍带作用域。
-- 数据库连接与方言适配在 `src/lib/db/`。业务查询、聚合与写入事务在所归属的 feature。
-- 对调用方保留同一业务 ID、版本、状态、结果排序和错误语义。转换驱动行和值的差异留在适配边界。
-- 表与查询围绕已授权用例演进。业务对象、状态或标签可由共享表、约束或结构化快照承载。
+- DAO 只收校验过的值和服务端授权范围。按用户、归属人或品牌过滤，包括外部 ID 查询。跨品牌关联核对两端归属。
+- 业务查询、聚合和事务归 feature。`src/lib/db/` 适配驱动与值转换，保持 ID、版本、状态、排序和错误语义一致。
+- 按用例选择表、约束或结构化快照，优先复用满足业务隔离的结构。
 
 ### 方言兼容
 
@@ -67,7 +65,7 @@ last_verified: 2026-12-09
 - 将版本校验、幂等登记及依赖它们的业务写入放在同一提交边界。处理锁竞争、重复键及回滚后可见状态。
 - 对已提交结果或未知结果先回读，再决定是否重试。重试保留操作归属、输入指纹以及已成功部分。
 - 有外部费用、对象存储或网络调用时，用对应领域的预留、完成回执与补偿合同确定事务顺序。
-- 涉及双方言行为时，分别核对结构和已有真实数据。缺少某方言获准的真实数据目标时，记录该方言未覆盖的数据行为。
+- 结构与行为证据分开核对，见[证据范围](#database-evidence)。
 
 **样板**　用 `src/lib/db/connection.ts` 理解查询与事务边界，用 `src/lib/db/sqlite.ts` 查 SQLite 驱动行为。历史迁移对照见 `tests/db/dual-database.test.mjs`，现行真实回读见 `tests/live/workspace-readback.test.mjs`。
 
@@ -153,28 +151,29 @@ last_verified: 2026-12-09
 | PostgreSQL | `drizzle.config.ts` | `drizzle/`、`drizzle/meta/` | `drizzle/ddl/postgresql.sql` |
 | SQLite3 | `drizzle.sqlite.config.ts` | `drizzle/sqlite/`、`drizzle/sqlite/meta/` | `drizzle/ddl/sqlite.sql` |
 
-- Schema 描述目标结构，已审核的 migration 记录应用的初始化与升级，全量 DDL 描述空库的应用表、约束和索引。
-- Auth 生成配置 `auth.schema.config.ts` 复用 `src/lib/auth/options.ts`，不连接运行数据库。官方 CLI 版本与参数见 `scripts/database.mjs`。
-- SQLite 按 Drizzle journal、解析器与校验和在一个 `BEGIN IMMEDIATE` 事务中应用并记账。历史校验和不匹配时拒绝迁移。
-- `scripts/export-ddl.mjs` 调本地 Drizzle Kit 离线导出双方言。生成失败时该方言原产物保留。检查模式比较仓库快照。
-- 全量 DDL 含应用数据结构，客户数据与迁移历史由独立的受控流程承接。持续由项目管理的空库也从审核过的 migration 开始。
-- 独立集成或 DBA 审核可向隔离空库导入 DDL。PostgreSQL 在显式事务中遇错回滚，SQLite 在启用外键的事务中整批执行。
-- 导入 DDL 的库缺少 Drizzle 迁移历史。后续由项目接管前，先核对真实结构并拟定迁移基线。
-- 恢复含已删除品牌资料的备份时，在隔离库应用受控的清除记录并核对旧下载不可见，再决定开放。清除清单与账务恢复资料分别保管。
+- Schema 是目标结构。应用初始化、升级走已审核迁移，全量 DDL 只含结构，不带客户数据和迁移历史。
+- `auth.schema.config.ts` 复用 `src/lib/auth/options.ts`，生成不连运行库。认证 CLI 版本与参数见 `scripts/database.mjs`。
+- SQLite 依 journal、解析器和校验和在一个 `BEGIN IMMEDIATE` 事务内迁移并记账，历史校验和不符拒绝。
+- `scripts/export-ddl.mjs` 用本地 Drizzle Kit 离线导出。生成失败保留该方言原产物，检查模式比较仓库快照。
+- 生成、SQL 审核、目标库选择和验证命令归 `.agents/skills/database-change/SKILL.md`。涉及导入、恢复才查[操作边界](#database-operations)。
 
-需要独立本地 PostgreSQL 时，`compose.yaml` 的 `local-postgres` profile 绑定回环。
-从私有 Compose env 文件传入 `POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` 和 `GEO_POSTGRES_PORT`。应用连接须指向同一实例。
-
-生成、SQL 审核、目标库选择、空库部署和双库专项命令见仓库 `.agents/skills/database-change/SKILL.md`。
-
-[双库结构与升级记录](../tasks/M0-38-dual-database-verification.md) · [品牌清除后的恢复顺序](../tasks/B07-brand-purge.md#backup-replay)
-
+<a id="database-evidence"></a>
 ### 证据范围
 
 - DDL 比较结果证明快照与 Schema 一致。升级和空库对照另提供真实数据库证据。
 - 一次仅迁移一个目标后端。验证双库时分别记录环境、实际 migration 范围、历史表与结构。
 - 对空库核对表、列、外键、唯一规则和索引。需要持续管理的库还要验证迁移历史和重复启动行为。
 - 数据行为按本次确实运行的真实数据目标分别记录。历史双库脚本的产物用于核对既有结构证据。
+
+<a id="database-operations"></a>
+### 独立服务、导入与恢复
+
+- 独立开发 PostgreSQL 使用 `compose.yaml` 的回环 profile。私有 env 提供 `POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB`、`GEO_POSTGRES_PORT`。指定实际 env 文件，应用连接同一实例。
+  `docker compose --env-file /path/to/private-compose.env -p geo-pro-local --profile local-postgres up -d postgres`
+- 隔离空库导入需确认目标。PostgreSQL 客户端安全配置连接后用 `psql -X -v ON_ERROR_STOP=1 --single-transaction -f drizzle/ddl/postgresql.sql`，SQLite 启用外键后显式开启事务整批执行。接管前核实真实结构并拟定迁移基线。
+- 恢复含已删除品牌的备份时隔离[重放清除决定](../tasks/B07-brand-purge.md#backup-replay)，验证旧下载不可见再考虑开放。清除清单和账务恢复资料分别保管。
+
+[双库结构与升级记录](../tasks/M0-38-dual-database-verification.md)
 
 <a id="object-storage"></a>
 ## 私有对象存储

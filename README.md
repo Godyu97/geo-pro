@@ -2,12 +2,12 @@
 
 GeoPro 面向中国大陆品牌经营者，帮助负责人从 AI 回答中查找品牌提及、推荐与引用，追溯原始证据，并用同口径复测。
 
-工作台已有双语账号、品牌建档和事实管理、冻结题集、监测登记与预算、证据下钻、内容审核交付、报告、本人导出和品牌冻结恢复。用户文件走私有 S3 对象存储。M1/M2 已有多项可运行的软件切片，各阶段的真实试点验收仍待完成。二期按[模块首版计划](docs/tasks/phase-2.md)推进，开发环境的用户实测直接用于业务验收。当前实现与验证证据见 [交付进度](docs/tasks/delivery-progress.md)。
+工作台已有双语账号、品牌建档和事实管理、冻结题集、监测登记与预算、证据下钻、内容审核交付、报告、本人导出和品牌冻结恢复。用户文件走私有 S3 对象存储。M1/M2 已有多项可运行的软件切片，各阶段的真实试点验收仍待完成。当前排期从[产品入口](docs/README.md)定位，[二期计划](docs/tasks/phase-2.md)供追溯。开发环境的用户实测直接用于业务验收。当前实现与验证证据见 [交付进度](docs/tasks/delivery-progress.md)。
 
 <a id="local-development"></a>
 ## 本地开发
 
-使用 Node.js 24 LTS 和 `pnpm@12.14.0`。复用现有开发数据库、Redis 和 S3 兼容文件存储，在 gitignored 的 `.env.local` 或进程环境准备以下配置。新环境可从 [.env.example](.env.example) 复制，认证密钥可用 `openssl rand -base64 48` 生成。
+使用 [.node-version](.node-version) 和 [package.json](package.json) 的 `packageManager` 指定的版本。复用现有开发数据库、Redis 和 S3 兼容文件存储，在 gitignored 的 `.env.local` 或进程环境准备以下配置。新环境可从 [.env.example](.env.example) 复制，认证密钥可用 `openssl rand -base64 48` 生成。
 
 | 组件 | 必填配置 |
 | --- | --- |
@@ -25,7 +25,7 @@ pnpm env:check
 pnpm dev
 ```
 
-`pnpm dev` 和 `pnpm start` 启动前检查数据库、Redis、对象存储与认证配置。`pnpm env:check` 进一步读取开发库表结构，验证 Redis 短时键和对象存储探针的写入、读取与清理，也检查 AI 配置。各服务地址由显式配置提供。需要单独建本机 PostgreSQL 时，见 [可选 Compose 与数据库迁移](docs/architecture/database-deployment.md#database-setup)。
+`pnpm dev` 和 `pnpm start` 启动前检查数据库、Redis、对象存储与认证配置。`pnpm env:check` 进一步读取开发库表结构，验证 Redis 短时键和对象存储探针的写入、读取与清理，也检查 AI 配置。各服务地址由显式配置提供。需要单独建本机 PostgreSQL 时，见 [可选 Compose 与数据库迁移](docs/references/data-platform.md#database-setup)。
 
 用 `BETTER_AUTH_URL` 对应的主机访问 `/`、`/login` 和 `/dashboard`。`/api/health` 仅用于存活检查。开发期真实数据联调见 [品牌管理与 AI 品牌监测计划](docs/tasks/brand-monitoring-next.md)，正式开放条件见 [M0 运行手册](docs/operations/m0-runbook.md)。
 
@@ -37,18 +37,8 @@ pnpm dev
 
 ## 质量检查
 
-```bash
-pnpm lint
-pnpm typecheck
-pnpm build
-pnpm check:i18n
-pnpm db:ddl:check
-python docs/tools/validate_docs.py
-```
-
-`pnpm build` 可离线执行。应用启动后，运行 `pnpm test:live` 回读 `tmp/dev/` 说明中的持久化账号和品牌。按需从工作台补充浏览器实测。 [交付验证](.agents/skills/verify-delivery/SKILL.md)
-
-修改 Schema 时同步生成双方言迁移和全量 DDL。 [数据库部署说明](docs/architecture/database-deployment.md)
+改代码或配置执行[基础门禁](AGENTS.md#验证与交付)，生产构建可离线运行。按[改动类型](.agents/skills/verify-delivery/SKILL.md#工程门禁)叠加专项检查和实测。
+结构生成、升级与全量 DDL 见[数据库变更](.agents/skills/database-change/SKILL.md)。
 
 ## 项目文档
 

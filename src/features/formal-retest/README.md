@@ -1,10 +1,6 @@
 # 正式观察功能与检查点实现
 
-[模块约定](AGENTS.md) · [代码索引](../../../docs/architecture/code-index.md) · [正式观察规格](../../../docs/specs/M1.md#s-m1-06)
-
-## 用户路径
-
-用户按品牌建立正式观察计划，连接冻结题集、页面干预和实际业务日期。到达检查点后查看采样覆盖、共同题和各指标是否具有正式资格，并保留混杂因素和停止原因。
+[模块约定](AGENTS.md) · [专项验证](AGENTS.md#verification)
 
 ## 实现链
 
@@ -22,4 +18,4 @@
 - 观察状态与干预批次状态不同步时，分别核对指定页面结果、实际最晚时间和已保存计划的输入。
 - 重评同一检查点时查新追加的评定及历史记录，验证展示的是预期版本。
 
-`pnpm test:live` 回读既有正式观察。到期、实际批次与写入需具备对应的真实记录和授权。
+追溯　[检查点指标门槛](../../../docs/tasks/M1-148-checkpoint-metric-gate.md) · [正式观察授权](../../../docs/tasks/M1-196-formal-retest-authorization.md) · [业务日检查点](../../../docs/tasks/M1-283-checkpoint-business-date.md)

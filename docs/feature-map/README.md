@@ -1,20 +1,23 @@
-# GeoPro 功能地图（Feature Map）
+# GeoPro 功能地图
 
-轻量级业务寻址黄页：用于定位页面路由、弹窗/交互组件、API 接口及后端 Service/DAO。
+已知路径、组件或 API 时直接搜目标分表的匹配行。用反引号包住路由可排除子路径。
 
-> **按需加载原则**：先根据任务所属路由域或业务领域，只读取下表对应的 **1 份**模块地图；禁止全量预读所有分表。
+```bash
+rg -F '`/dashboard/monitoring/new`' docs/feature-map/monitoring-optimization.md
+```
 
 ## 模块分表索引
 
-| 业务域 | 覆盖路由范围 | 模块地图 | 页面数 |
-| --- | --- | --- | --- |
-| 公开/账号/品牌/助理 | `/`、`/login`、`/account-access`、`/dashboard`、`/dashboard/brands/*`、`/dashboard/assistant/*` | [brands-assistant.md](brands-assistant.md) | 20 |
-| 监测与优化 | `/dashboard/monitoring/*`、`/dashboard/optimization/*` | [monitoring-optimization.md](monitoring-optimization.md) | 14 |
-| 内容生产与素材 | `/dashboard/content/*` | [content.md](content.md) | 12 |
-| 复测报告与商业交付 | `/dashboard/reports/*`、`/dashboard/commercial/*` | [reports-commercial.md](reports-commercial.md) | 12 |
-| 系统设置与平台维护 | `/dashboard/settings/*`、`/dashboard/maintenance/*` | [settings-maintenance.md](settings-maintenance.md) | 12 |
+只查目标域。每行从产品名称对应到页面、弹窗或交互、API 及领域代码。
+
+| 路由或领域 | 分表 |
+| --- | --- |
+| 首页、登录、账号找回、工作台、品牌、助理 | [brands-assistant](brands-assistant.md) |
+| monitoring、optimization | [monitoring-optimization](monitoring-optimization.md) |
+| content | [content](content.md) |
+| reports、commercial | [reports-commercial](reports-commercial.md) |
+| settings、admin、maintenance | [settings-maintenance](settings-maintenance.md) |
 
 ## 维护与防腐烂校验
 
-- **同步规则**：新增或删除 `src/app/**/page.tsx`、调整 `src/features/<domain>/` 目录、或增删重要 `Dialog`/`Sheet`/API 时，顺手更新对应分表中的 1 行。
-- **自动校验**：执行 `pnpm check:feature-map`（校验 100% 页面覆盖、无重复/幽灵路由、所有 `src/...` 路径真实存在且单文件 <= 120 行）。
+页面、路由、模块目录或重要弹窗、API 变化时更新对应行。执行 `pnpm check:feature-map`，由 `scripts/check-feature-map.mjs` 统计页面和路径。保持全覆盖、无重复、无失效引用，单文件不超过 120 行。

@@ -1,10 +1,6 @@
 # 品牌功能与生命周期实现
 
-[模块约定](AGENTS.md) · [代码索引](../../../docs/architecture/code-index.md) · [开发环境联调](../../../docs/tasks/brand-monitoring-next.md#dev-live-data)
-
-## 用户路径
-
-用户从工作台建档、暂存草稿、打开品牌详情或查看旧版本。获准角色维护事实和题集并进入监测。负责人通过独立页面预览删除影响、确认冻结或在期限内恢复。
+[模块约定](AGENTS.md) · [专项验证](AGENTS.md#verification)
 
 ## 实现链
 
@@ -22,4 +18,4 @@
 - 旧草稿无法继续时，检查原步骤、归属和预期修订，回读结果中出现的实际冲突。
 - 冻结或清除后先查真正的生命周期状态，再检查详情、事实和旧文件的可见范围。
 
-运行 `pnpm test:live` 回读私有交接注明的真实品牌。写入、恢复和清除另按实际获准范围验收。
+追溯　[开发数据走查](../../../docs/tasks/brand-monitoring-next.md#dev-live-data) · [品牌保留策略](../../../docs/tasks/M0-122-retention-policy.md)

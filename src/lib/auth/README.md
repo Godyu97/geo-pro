@@ -1,10 +1,6 @@
 # 账号功能与认证实现
 
-[模块约定](AGENTS.md) · [代码索引](../../../docs/architecture/code-index.md)
-
-## 用户路径
-
-登录用户进入工作台，已有草稿和获准的返回位置可继续操作。账号设置保存显示称呼。账户访问页处理邮箱验证和找回密码，状态和失败提示按请求语言展示。
+[模块约定](AGENTS.md) · [专项验证](AGENTS.md#verification)
 
 ## 实现链
 
@@ -22,4 +18,4 @@
 - 替换账号后，用新的服务端请求核对身份。返回位置和上次表单提交分别检查。
 - 查邮箱受理时先确认部署配置，再跟到收到的状态。实际会话、恢复期限和账号资格由相应用例继续判断。
 
-用登记的现有账号运行 `pnpm test:live`，检查正常会话与组外访问。其他动作的回读条件见 [模块 Verification](AGENTS.md#verification)。
+追溯　[会话验收](../../../docs/tasks/B02-auth-session.md) · [邮件历史验收](../../../docs/tasks/B17-account-email-recovery.md)

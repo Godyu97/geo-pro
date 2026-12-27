@@ -1,12 +1,11 @@
 schema: spec-driven
 skillsScope: project
 
-# 当前项目工作流由 OpenSpec 2.3.0 和项目内 .agents/skills/ 提供。
 context: |
-  从仓库根 AGENTS.md 按任务加载模块约定与验证入口。
-  产品行为、需求 ID 和验收由 docs/README.md 与 docs/product-map.json 定位。
-  依赖方向见 docs/architecture/code-map.md，代码定位见 docs/architecture/code-index.md。
-  选择实际存在的活动变更执行同步或归档。归档保留当时的工件和证据。
+  复用根 AGENTS.md 和已读约定，按当前动作取目标模块与适用验证。
+  产品行为按 docs/README.md 查对应合同。docs/product-map.json 只查目标 ID、验收与直接依赖。
+  未知依赖查 docs/architecture/code-map.md，未知符号查 docs/architecture/code-index.md。
+  仅查选定活动变更及相关主规格。同步或归档前核对变更存在，归档保留当时的工件和证据。
 
 rules:
   proposal:
