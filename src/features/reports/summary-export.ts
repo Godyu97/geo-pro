@@ -14,6 +14,8 @@ import { snapshotCostSchema, snapshotLaborSchema, type SnapshotCost, type Snapsh
 import {
   conclusionSentence,
   executionSentence,
+  formatEffectivePointText,
+  type FrozenPublication,
   readExecution,
   readMetricConclusions,
   readVisits,
@@ -146,11 +148,6 @@ const snapshotDocSchema = z.object({
     before: windowBoundsSchema,
     after: windowBoundsSchema,
   }).optional(),
-  publication: z.object({
-    id: z.string(),
-    effectiveAt: z.string(),
-    verification: z.string(),
-  }).nullable().optional(),
   comparisons: z.object({
     mention_rate: metricBlockSchema.optional(),
     recommendation_rate: metricBlockSchema.optional(),
@@ -216,7 +213,7 @@ export type ComparisonSummaryData = {
     before: z.infer<typeof windowSearchEligibilitySchema>;
     after: z.infer<typeof windowSearchEligibilitySchema>;
   };
-  publication: { id: string; effectiveAt: string; verification: string } | null;
+  publication: FrozenPublication | null;
   execution: ExecutionReading;
   visits: VisitReading;
   business: SnapshotBusinessView;
@@ -341,7 +338,7 @@ export function extractComparisonSummaryData(input: SnapshotSummaryInput): Compa
     aggregation: doc?.aggregation?.trim() || "question_equal_weight",
     windows: doc?.windows ?? null,
     ...(doc?.search_eligibility ? { searchEligibility: doc.search_eligibility } : {}),
-    publication: doc?.publication ?? null,
+    publication: execution.state === "verified" ? execution.publication : null,
     execution,
     visits,
     business,
@@ -401,17 +398,6 @@ function formatWindowText(
   t: ReturnType<typeof reportsCatalog>["t"],
 ) {
   return `${t("summaryWindowRange", { start: window.start, endExclusive: window.endExclusive })} · ${timezone}`;
-}
-
-function formatEffectivePointText(
-  publication: ComparisonSummaryData["publication"],
-  t: ReturnType<typeof reportsCatalog>["t"],
-) {
-  if (!publication) return t("summaryEffectiveNone");
-  return t("summaryEffectiveVerified", {
-    effectiveAt: publication.effectiveAt,
-    publicationId: publication.id,
-  });
 }
 
 function buildEffectiveLimitations(
@@ -506,7 +492,7 @@ export function renderComparisonSummaryMarkdown(input: SnapshotSummaryInput, loc
     `- **${t("timezoneLabel")}**: ${data.timezone}`,
     `- **${t("summaryWindowBefore")}**: ${data.windows ? formatWindowText(data.windows.before, data.timezone, t) : t("summaryWindowAbsent")}`,
     `- **${t("summaryWindowAfter")}**: ${data.windows ? formatWindowText(data.windows.after, data.timezone, t) : t("summaryWindowAbsent")}`,
-    `- **${t("summaryEffectivePoint")}**: ${formatEffectivePointText(data.publication, t)}`,
+    `- **${t("summaryEffectivePoint")}**: ${formatEffectivePointText(data.execution, t)}`,
     `- **${t("summaryContract")}**: ${t("summaryContractValue", { metricsVersion: data.metricsVersion, aggregation: data.aggregation })}`,
   ];
 
@@ -644,7 +630,7 @@ export function renderComparisonSummaryHtml(input: SnapshotSummaryInput, locale:
     [t("timezoneLabel"), data.timezone],
     [t("summaryWindowBefore"), data.windows ? formatWindowText(data.windows.before, data.timezone, t) : t("summaryWindowAbsent")],
     [t("summaryWindowAfter"), data.windows ? formatWindowText(data.windows.after, data.timezone, t) : t("summaryWindowAbsent")],
-    [t("summaryEffectivePoint"), formatEffectivePointText(data.publication, t)],
+    [t("summaryEffectivePoint"), formatEffectivePointText(data.execution, t)],
     [t("summaryContract"), t("summaryContractValue", { metricsVersion: data.metricsVersion, aggregation: data.aggregation })],
   ];
 

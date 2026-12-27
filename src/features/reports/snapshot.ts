@@ -5,7 +5,7 @@ import { isLocale } from "../../lib/i18n/locale.ts";
 import { createTranslator } from "../../lib/i18n/translate.ts";
 import { businessFeedbackLines, type SnapshotBusinessFeedback } from "./business-feedback.ts";
 import { presentSnapshotCost } from "./cost-copy.ts";
-import { conclusionSentence, executionSentence, readExecution, readVisits, visitSentences } from "./reading.ts";
+import { conclusionSentence, executionSentence, frozenPublicationSchema, readExecution, readVisits, visitSentences, type FrozenPublication } from "./reading.ts";
 import type { SnapshotCost, SnapshotLabor } from "./cost.ts";
 import { snapshotGrade, snapshotMetrics, type SnapshotComparisons, type SnapshotMetric } from "./snapshot-comparisons.ts";
 import { resolveLoopGate } from "./rules.ts";
@@ -31,11 +31,7 @@ export type SnapshotPayloadInput = {
     before: { start: string; endExclusive: string };
     after: { start: string; endExclusive: string };
   };
-  publication: null | {
-    id: string;
-    effectiveAt: string;
-    verification: string;
-  };
+  publication: FrozenPublication | null;
   createdAt: string;
   predecessorId?: string | null;
   limitations?: string[];
@@ -84,14 +80,20 @@ export function buildSnapshotDocument(input: SnapshotPayloadInput) {
   const grade = snapshotGrade(input.metrics);
   const locale = isLocale(input.locale) ? input.locale : "zh-CN";
   const t = createTranslator(locale, locale === "en" ? en.reports : zhCN.reports, zhCN.reports);
-  const hasVerifiedPublication = input.intent === "business_loop" && input.publication?.verification === "verified";
+  // Project only the safe snapshot fields, even when the caller has a richer evidence record.
+  const publication = input.intent === "business_loop" && input.publication
+    ? frozenPublicationSchema.parse(input.publication) : null;
+  const hasVerifiedPublication = publication !== null;
   const loopCompleted = input.loopCompleted && resolveLoopGate({
-    requestedIntent: input.intent, effectiveAt: hasVerifiedPublication ? input.publication?.effectiveAt : null, grade,
+    requestedIntent: input.intent, effectiveAt: publication?.effectiveAt, grade,
   }).loopCompleted;
   const limitations = [
     ...(input.limitations ?? []),
+    ...(publication?.verification === "verified_manual" ? [t("manualEvidenceLimit")] : []),
+    ...(publication?.verification === "verified" ? [t("publicationGradeUnknown")] : []),
     t(grade === "exploratory" ? "summaryGradeExploratory" : "summaryGradeIncomparable"),
     t(loopCompleted ? "snapshotLoopObservation"
+      : input.intent === "business_loop" && !publication ? "executionUnavailable"
       : hasVerifiedPublication && grade === "incomparable" ? "snapshotLoopInsufficient" : "snapshotLoopDiagnostic"),
     ...(sourceMissing ? [t("snapshotMissingEvidence")] : []),
   ];
@@ -124,7 +126,7 @@ export function buildSnapshotDocument(input: SnapshotPayloadInput) {
       official_site_citation_rate: metricBlock(input.metrics.comparisons.official_site_citation_rate),
     },
     evidence: input.metrics.evidence,
-    publication: input.publication,
+    publication,
     cost: input.cost,
     labor: input.labor,
     ...(input.businessFeedback ? { business_feedback: input.businessFeedback } : {}),
@@ -213,7 +215,7 @@ export function renderSnapshotHtml(document: ReturnType<typeof buildSnapshotDocu
   <p>Grade: ${escape(document.grade)} · Intent: ${escape(document.intent)} · Loop completed: ${document.loop_completed}</p>
   <section id="execution">
     <h2>${escape(t("layerExecution"))}</h2>
-    <p>${escape(execution)}</p>
+    <p style="overflow-wrap:anywhere">${escape(execution)}</p>
   </section>
   <h2>${escape(t("layerVisibility"))}</h2>
   ${eligibility}

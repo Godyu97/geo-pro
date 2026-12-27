@@ -38,10 +38,10 @@ import {
 } from "./cost.ts";
 import { compareWindows, computeD7DueAt, isD7WindowNotDue, matchesD7TodoSettlement, resolveLoopGate, type D7SnapshotSettlementCandidate } from "./rules.ts";
 import { readSnapshotBusiness, summarizeBusinessFeedback, type SnapshotBusinessView } from "./business-feedback.ts";
-import { readExecution, readMetricConclusions, readVisits, type ExecutionReading, type MetricConclusion, type VisitReading } from "./reading.ts";
+import { readExecution, readMetricConclusions, readVisits, type ExecutionReading, type FrozenPublication, type MetricConclusion, type VisitReading } from "./reading.ts";
 import { buildSnapshotDocument, fingerprintBytes, renderSnapshotHtml } from "./snapshot.ts";
 import { loadSnapshotComparisons, snapshotGrade, snapshotMetrics, type SnapshotMetric } from "./snapshot-comparisons.ts";
-import { snapshotMembershipSchema, type SnapshotMembership } from "./snapshot-membership.ts";
+import { readFrozenSnapshotWindows, snapshotMembershipSchema, type SnapshotMembership } from "./snapshot-membership.ts";
 import { resolveSnapshotSamples, snapshotQuestionCounts, type SnapshotSampleSelection } from "./snapshot-samples.ts";
 import { extractComparisonSummaryData, type ComparisonSummaryData, type SnapshotSummaryInput } from "./summary-export.ts";
 import { orderedWindowBounds, readSavedWindows, readTodoProgress, suggestPublicationWindows, type SavedWindows } from "./window-observations.ts";
@@ -59,7 +59,8 @@ export async function publicationEffect(
   if (!publicationId) return { publicationId: null, effectiveAt: null, status: null };
   const row = await new ContentDao(db).getPublication(ownerId, publicationId);
   if (!row || row.brandId !== brandId) return { error: "NOT_FOUND" as const };
-  const verified = row.status === "verified_public" || row.status === "verified_manual";
+  const verified = (row.status === "verified_public" && row.evidenceGrade === "public")
+    || (row.status === "verified_manual" && row.evidenceGrade === "manual");
   return { publicationId: row.id, effectiveAt: verified ? row.effectiveAt : null, status: row.status };
 }
 
@@ -303,9 +304,7 @@ export async function requestRetest(
     };
   }
 
-  const publication = input.kind === "d7_reminder" || input.intent === "business_loop"
-    ? await publicationEffect(db, ownerId, input.brandId, input.publicationId)
-    : { publicationId: input.publicationId ?? null, effectiveAt: input.effectiveAt ?? null };
+  const publication = await publicationEffect(db, ownerId, input.brandId, input.publicationId);
   if ("error" in publication) return { error: publication.error };
 
   const now = clock();
@@ -499,12 +498,16 @@ export async function generateReport(
     return { error: "CONFLICT" as ReportError };
   }
   const business = retest.kind !== "diagnostic" && retest.intent === "business_loop";
+  let publication: FrozenPublication | null = null;
   if (business) {
     const verified = await publicationEffect(db, ownerId, input.brandId, publicationId ?? undefined);
     if (verified.error) return { error: verified.error };
-    if (!verified.effectiveAt || !effectiveAt || Date.parse(verified.effectiveAt) !== Date.parse(effectiveAt)) {
+    if (!verified.publicationId || !verified.effectiveAt || !effectiveAt
+      || Date.parse(verified.effectiveAt) !== Date.parse(effectiveAt)
+      || (verified.status !== "verified_public" && verified.status !== "verified_manual")) {
       return { error: "LOOP_NOT_READY" as ReportError };
     }
+    publication = { id: verified.publicationId, effectiveAt: verified.effectiveAt, verification: verified.status };
   }
   const windows = readSavedWindows(retest.comparisonJson);
   if (windows && (input.before.start !== windows.before.start || input.before.endExclusive !== windows.before.endExclusive
@@ -543,8 +546,7 @@ export async function generateReport(
       before: { start: input.before.start, endExclusive: input.before.endExclusive },
       after: { start: input.after.start, endExclusive: input.after.endExclusive },
     },
-    publication: business && publicationId && effectiveAt
-      ? { id: publicationId, effectiveAt, verification: "verified" } : null,
+    publication,
     createdAt: now,
     ...(await loadWindowCost(db, input.brandId, {
       before: { start: input.before.start, endExclusive: input.before.endExclusive },
@@ -614,13 +616,64 @@ export function replayRevision(snapshot: ReportSnapshotRow) {
   };
 }
 
+type FrozenRevision = { ids: SnapshotMembership; json: string };
+
+async function revisionBasis(
+  db: DatabaseConnection,
+  actorId: string,
+  previous: ReportSnapshotRow,
+  retest: ReportRetestRow,
+  input: ReviseReportInput,
+  options: SnapshotStorageOptions,
+  frozen?: FrozenRevision,
+): Promise<{ publication: FrozenPublication | null; frozenMembership?: SnapshotMembership } | { error: ReportError }> {
+  if (previous.intent !== "business_loop") return { publication: null, frozenMembership: frozen?.ids };
+  const { ownerId, brandId } = previous;
+  let publication: FrozenPublication | null = null;
+  let frozenMembership = frozen?.ids;
+  // The saved action already opened these bytes to recover membership. Direct API calls must do the same.
+  const parent = frozen ?? await readSnapshot(db, actorId, previous.id, options);
+  if ("error" in parent) return { error: parent.error };
+  if (fingerprintBytes(parent.json) !== previous.jsonSha256) return { error: "CONFLICT" };
+  const document = parseSnapshotDocument(parent.json);
+  const identity = z.object({ report_id: z.string(), brand: z.object({ id: z.string() }) }).safeParse(document);
+  if (identity.data?.report_id !== previous.id || identity.data.brand.id !== brandId) {
+    return { error: "NOT_FOUND" };
+  }
+  const execution = readExecution(document);
+  if (execution.state === "verified") {
+    publication = execution.publication;
+    if (publication.id !== retest.publicationId || !retest.effectiveAt
+      || Date.parse(publication.effectiveAt) !== Date.parse(retest.effectiveAt)) {
+      return { error: "CONFLICT" };
+    }
+    // Check ownership only. Later checks must never change the parent's grade or effective time.
+    const source = await new ContentDao(db).getPublication(ownerId, publication.id);
+    if (source?.brandId !== brandId) return { error: "NOT_FOUND" };
+  }
+  if (!frozen) {
+    const saved = await readFrozenSnapshotWindows(db, ownerId, brandId, parent.json, previous.timezone);
+    if (!saved) return { error: "SNAPSHOT_MEMBERSHIP_UNAVAILABLE" };
+    for (const side of ["before", "after"] as const) {
+      const { start, endExclusive, samples } = input[side];
+      if (start !== saved.windows[side].start || endExclusive !== saved.windows[side].endExclusive
+        || samples.length !== saved.ids[side].length
+        || samples.some((sample, index) => sample.observationId !== saved.ids[side][index])) {
+        return { error: "CONFLICT" };
+      }
+    }
+    frozenMembership = saved.ids;
+  }
+  return { publication, frozenMembership };
+}
+
 export async function reviseReport(
   db: DatabaseConnection,
   actorId: string,
   input: ReviseReportInput,
   clock: Clock = defaultClock,
   options: SnapshotStorageOptions = {},
-  frozenMembership?: SnapshotMembership,
+  frozen?: FrozenRevision,
 ) {
   const access = await authorizeReportWrite(db, actorId, input.brandId);
   if ("error" in access) return { error: access.error as ReportError };
@@ -639,18 +692,15 @@ export async function reviseReport(
   if (previous.status !== "created") return { error: "CONFLICT" as ReportError };
   const retest = await dao.findRetest(ownerId, previous.retestId);
   if (!retest || retest.brandId !== input.brandId) return { error: "NOT_FOUND" as ReportError };
-  const { publicationId, effectiveAt } = retest;
-  const verified = previous.intent === "business_loop" && publicationId && effectiveAt
-    ? await publicationEffect(db, ownerId, input.brandId, publicationId) : null;
-  const publication = verified?.effectiveAt && publicationId && effectiveAt
-    && Date.parse(verified.effectiveAt) === Date.parse(effectiveAt)
-    ? { id: publicationId, effectiveAt, verification: "verified" } : null;
+  const basis = await revisionBasis(db, actorId, previous, retest, input, options, frozen);
+  if ("error" in basis) return basis;
+  const { publication, frozenMembership } = basis;
   const bounds = orderedWindowBounds(input, previous.timezone, publication?.effectiveAt);
   if (bounds.error) return { error: bounds.error };
 
   const now = clock();
   if (publication && isD7WindowNotDue({
-    effectiveAt, timezone: previous.timezone, afterEndExclusiveMs: bounds.after.endExclusive, nowIso: now,
+    effectiveAt: publication.effectiveAt, timezone: previous.timezone, afterEndExclusiveMs: bounds.after.endExclusive, nowIso: now,
   })) return { error: "WINDOW_NOT_DUE" as ReportError };
   const metrics = await readComparisonEvidence(db, ownerId, input, {
     track: retest.track, entityVersion: previous.entityVersion, timezone: previous.timezone,

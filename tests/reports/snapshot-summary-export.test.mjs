@@ -178,6 +178,17 @@ test("deterministic comparison summary preserves scope, denominators, windows, e
   const mdZh1 = renderComparisonSummaryMarkdown(input, "zh-CN");
   const mdZh2 = renderComparisonSummaryMarkdown(input, "zh-CN");
   assert.equal(mdZh1, mdZh2);
+  for (const render of [renderComparisonSummaryMarkdown, renderComparisonSummaryHtml]) {
+    assert.match(render(input, "zh-CN"), /历史核验等级未记录/);
+    assert.match(render(input, "en"), /Historical verification method not recorded/);
+    for (const publication of [null, undefined, { ...document.publication, verification: "unknown" },
+      { ...document.publication, id: "https://private.invalid/?signature=private" },
+      { ...document.publication, effectiveAt: "invalid" }]) {
+      const missing = render({ ...input, document: { ...document, publication, loop_completed: false } }, "zh-CN");
+      assert.match(missing, /缺少可核对的发布依据/);
+      assert.doesNotMatch(missing, /公开核验|人工核验|诊断复跑|signature=private/);
+    }
+  }
   assert.match(mdZh1, /model_api/);
   assert.match(mdZh1, /Asia\/Shanghai/);
   assert.match(mdZh1, /2026-11-01 至 2026-11-08/);

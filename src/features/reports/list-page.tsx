@@ -25,7 +25,7 @@ import { businessFeedbackLines } from "./business-feedback";
 import { presentSnapshotCost } from "./cost-copy";
 import { listBrandDecisions, listReports, readFocusedSnapshot, readSnapshotSamples, snapshotViews, type ReportDecisionView, type SnapshotCostView, type SnapshotExclusion, type SnapshotSourceView, type SnapshotView } from "./commands";
 import { reportDecisionActions, type ReportDecisionAction } from "./contracts";
-import { conclusionSentence, executionSentence, visitSentences } from "./reading";
+import { conclusionSentence, executionSentence, verificationLabel, visitSentences } from "./reading";
 import { ComparisonSummaryDetail, SnapshotLimitationsBlock, SnapshotScopeMeta } from "./comparison-summary-section";
 import { PrintButton } from "./print-button";
 import { PublicationSelection, RetestMonitoringLink, TodoPrefillLink, type ComparisonPrefill } from "./publication-selection";
@@ -188,7 +188,7 @@ function SnapshotStatus({
   const legacy = snapshot.legacyLoopClaimed || view?.summary?.legacyLoopClaimed;
   const adjustHref = `/dashboard/reports?brandId=${encodeURIComponent(brandId)}#comparison-heading`;
   const stages = [
-    [t("stagePublication"), view?.execution.state === "verified" ? t("stageVerified")
+    [t("stagePublication"), view?.execution.state === "verified" ? t(verificationLabel[view.execution.publication.verification])
       : view?.execution.state === "diagnostic" ? t("publicationNoEffective") : t("stageUnknown")],
     [t("stageComparison"), historical ? t("summaryStatusSuperseded") : t("stageSaved")],
     [t("stageResult"), insufficient ? t("stageIncomparable")
@@ -1078,6 +1078,7 @@ export default async function ReportsListPage({
                     <input type="hidden" name="snapshotId" value={item.id} />
                     <input type="hidden" name="operationId" value={item.id} />
                     <Button type="submit" variant="outline" className={actionClass}>{t("reviseSnapshot")}</Button>
+                    <p className="mt-1 text-sm text-muted-foreground">{t("revisionScope")}</p>
                   </form>
                 ) : null}
                 {canWrite && item.status === "created" && view?.metric && !view.comparisons ? (

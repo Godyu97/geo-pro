@@ -60,7 +60,7 @@ function comparison(conclusion, common, before, after, delta, queries) {
   };
 }
 
-function documentFor(locale) {
+function documentFor(locale, extraPublicationFields = {}) {
   return buildSnapshotDocument({
     reportId: "report-reading",
     brandId: "brand-reading",
@@ -86,6 +86,7 @@ function documentFor(locale) {
       id: "pub-reading",
       effectiveAt: "2026-11-18T07:00:00.000Z",
       verification: "verified",
+      ...extraPublicationFields,
     },
     createdAt: "2026-11-20T00:00:00.000Z",
     cost: { status: "not_applicable", reason: "no_sampling_cost" },
@@ -93,6 +94,18 @@ function documentFor(locale) {
     businessFeedback: feedback,
   });
 }
+
+test("only the publication identity, first effective time and method can leave the evidence record", () => {
+  const doc = documentFor("en", {
+    verification: "verified_manual", screenshotRef: "private-screen", actorId: "private-actor",
+    signedUrl: "https://private.invalid/?signature=private",
+  });
+  assert.deepEqual(doc.publication, {
+    id: "pub-reading", effectiveAt: "2026-11-18T07:00:00.000Z", verification: "verified_manual",
+  });
+  assert.doesNotMatch(JSON.stringify(doc) + renderSnapshotHtml(doc), /private-screen|private-actor|signature=private/);
+  assert.throws(() => documentFor("en", { verification: "unsupported" }), { name: "ZodError" });
+});
 
 function section(html, id) {
   const start = html.indexOf(`<section id="${id}">`);
@@ -134,7 +147,7 @@ test("saved conclusions stay on their own metrics and the four layers stay apart
     recommendation_rate: "improved",
     official_site_citation_rate: "declined",
   });
-  assert.deepEqual(readExecution(saved), { state: "verified", effectiveAt: "2026-11-18T07:00:00.000Z" });
+  assert.deepEqual(readExecution(saved), { state: "verified", publication: saved.publication });
   assert.deepEqual(readVisits(saved), { state: "ready", count: 1, citations: 0 });
 
   const zh = renderSnapshotHtml(document);
@@ -158,6 +171,7 @@ test("saved conclusions stay on their own metrics and the four layers stay apart
   const visits = section(zh, "crawler-visits");
   const inquiries = section(zh, "business-feedback");
   assert.match(execution, /已核验发布，生效时间 2026-11-18T07:00:00\.000Z/);
+  assert.match(execution, /历史核验等级未记录/);
   assert.match(execution, /不是可见性结论/);
   assert.equal(execution.includes("观察改善"), false);
   assert.match(visits, /爬虫访问观察 1/);

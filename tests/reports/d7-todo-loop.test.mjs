@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { verifyPublication } from "../../src/features/content/commands.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import {
   generateReport,
@@ -8,6 +9,7 @@ import {
   readSnapshot,
   readSnapshotSummaryInput,
   readFocusedSnapshot,
+  reviseReport,
 } from "../../src/features/reports/commands.ts";
 import { computeD7DueAt, isD7WindowNotDue, matchesD7TodoSettlement, expectedD7WindowBounds } from "../../src/features/reports/rules.ts";
 import {
@@ -22,7 +24,7 @@ import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { testDatabase } from "../maintenance/helpers.mjs";
 import { seedVerifiedPublication } from "./publication-fixture.mjs";
 import { extractComparisonSummaryData, renderComparisonSummaryMarkdown, renderComparisonSummaryHtml } from "../../src/features/reports/summary-export.ts";
-import { correctRecommendation, saveComparisonFixture } from "./saved-observations.mjs";
+import { correctRecommendation, saveComparisonFixture, saveLegacySnapshot } from "./saved-observations.mjs";
 
 const storageEnv = {
   S3_ENDPOINT: "http://127.0.0.1:9",
@@ -173,6 +175,115 @@ test("D+7 matches every frozen dimension and all four boundaries across a DST ch
 });
 
 for (const kind of ["sqlite", "postgresql"]) {
+  test(`${kind}: reports freeze verification, even after a manual publication becomes public`, async (t) => {
+    const fixture = await testDatabase(kind);
+    t.after(() => fixture.cleanup());
+    const db = fixture.connection;
+    const effectiveAt = "2026-11-08T13:00:00.000Z";
+    const now = "2026-11-21T12:00:00.000Z";
+    const clock = () => now;
+    const options = { env: storageEnv, storage: memoryStorage(), now: new Date(now) };
+    const owner = await account(db, "Owner");
+    const brandId = await createBrand(db, owner, "Report verification", now);
+    const otherOwner = await account(db, "Other owner");
+    const other = await createBrand(db, otherOwner, "Other brand", now);
+    assert.ok((await grantBrandMember(db, otherOwner, { userId: owner, brandId: other, role: "member", expiresAt: null }, now)).grant);
+    const members = await saveComparisonFixture(db, owner, brandId);
+    const publicationId = await seedVerifiedPublication(db, owner, brandId, effectiveAt, "manual");
+    const compare = {
+      brandId, intent: "business_loop", track: "model_api", timezone: "Asia/Shanghai",
+      beforeStart: "2026-10-25", beforeEnd: "2026-11-08", afterStart: "2026-11-09", afterEnd: "2026-11-16",
+      publicationId, locale: "zh-CN",
+    };
+    const foreign = await requestSavedComparison(db, owner, { ...compare, brandId: other, operationId: randomUUID() }, clock);
+    assert.equal(foreign.error, "NOT_FOUND");
+
+    async function generate(intent = "business_loop") {
+      const saved = await requestSavedComparison(db, owner, { ...compare, intent, operationId: randomUUID() }, clock);
+      assert.equal(saved.error, undefined);
+      const result = await generateSavedSnapshot(db, owner, {
+        brandId, retestId: saved.retest.id, operationId: randomUUID(), locale: "zh-CN",
+      }, clock, options);
+      assert.equal(result.error, undefined);
+      return result.snapshot.id;
+    }
+
+    async function check(snapshotId, verification) {
+      const opened = await readSnapshot(db, owner, snapshotId, options);
+      const doc = JSON.parse(opened.json);
+      const expected = verification ? { id: publicationId, effectiveAt, verification } : null;
+      assert.deepEqual(doc.publication, expected);
+      assert.equal(doc.loop_completed, Boolean(verification));
+      const { view } = await readFocusedSnapshot(db, owner, { brandId, snapshotId }, options);
+      assert.deepEqual(view.summary.publication, expected);
+      assert.deepEqual(view.execution, expected ? { state: "verified", publication: expected } : { state: "diagnostic" });
+      const { summaryInput } = await readSnapshotSummaryInput(db, owner, snapshotId, options);
+      const manual = verification === "verified_manual";
+      for (const locale of ["zh-CN", "en"]) {
+        const zh = locale === "zh-CN";
+        const label = !verification ? (zh ? /诊断复跑/ : /Diagnostic rerun/)
+          : manual ? (zh ? /人工核验/ : /Manually verified/) : (zh ? /公开核验/ : /Publicly verified/);
+        for (const body of [renderComparisonSummaryMarkdown(summaryInput, locale),
+          renderComparisonSummaryHtml(summaryInput, locale), ...(locale === doc.locale ? [opened.html] : [])]) {
+          assert.match(body, label);
+          if (manual) assert.match(body, zh ? /无法证明匿名访客/ : /does not establish public access/);
+          assert.equal(body.includes(publicationId), Boolean(verification));
+          assert.equal(body.includes(effectiveAt), Boolean(verification));
+          assert.doesNotMatch(body, /private-report-screen|private-reviewer-note|screenshotRef|actorId/);
+        }
+      }
+      assert.doesNotMatch(opened.json, /private-report-screen|private-reviewer-note|screenshotRef|actorId/);
+      if (manual) assert.match(doc.limitations.join(" "), doc.locale === "en" ? /anonymous visitors/ : /匿名访客/);
+      return opened;
+    }
+
+    await check(await generate("diagnostic"), null);
+    const snapshotId = await generate();
+    const parent = await check(snapshotId, "verified_manual");
+    const changed = await verifyPublication(db, owner, {
+      action: "verify-publication", brandId, publicationId, operationId: randomUUID(),
+      fixturePage: { accessClass: "public", httpStatus: 200, title: "Authorized Report Guide", bodyText: "Synthetic 100 CNY" },
+    }, clock);
+    assert.equal(changed.status, "verified_public");
+    assert.equal(changed.effectiveAt, effectiveAt);
+    await check(await generate(), "verified_public");
+    const revision = { brandId, snapshotId, operationId: randomUUID(), locale: "en" };
+    assert.equal((await reviseSavedSnapshot(db, owner, { ...revision, brandId: other }, clock, options)).error, "NOT_FOUND");
+    const frozen = JSON.parse(parent.json);
+    const wrongWindow = await reviseReport(db, owner, {
+      ...revision, action: "revise-report", metric: "recommendation_rate",
+      before: members.before, after: members.after,
+    }, clock, options);
+    assert.equal(wrongWindow.error, "CONFLICT");
+    const revised = await reviseSavedSnapshot(db, owner, revision, clock, options);
+    assert.equal(revised.error, undefined);
+    const child = await check(revised.snapshot.id, "verified_manual");
+    const next = JSON.parse(child.json);
+    assert.equal(next.predecessor_id, snapshotId);
+    assert.deepEqual(next.windows, frozen.windows);
+    assert.deepEqual(next.window_observation_ids, frozen.window_observation_ids);
+    // Current public status cannot fill gaps in an older parent or promote its generic "verified" marker.
+    for (const publication of [null, { ...frozen.publication, verification: "verified" }]) {
+      const legacy = await saveLegacySnapshot(db, owner, brandId, parent.snapshot.retestId, {
+        ...frozen, publication, loop_completed: false,
+      });
+      const successor = await reviseSavedSnapshot(db, owner, {
+        ...revision, snapshotId: legacy.id, operationId: randomUUID(),
+      }, clock, options);
+      assert.equal(successor.error, undefined);
+      const files = await readSnapshot(db, owner, successor.snapshot.id, options);
+      assert.deepEqual(JSON.parse(files.json).publication, publication);
+      assert.match(files.html, publication ? /Historical verification method not recorded/ : /lacks the evidence/);
+      assert.doesNotMatch(files.html, /Publicly verified/);
+      assert.equal((await readSnapshot(db, owner, legacy.id, options)).json, legacy.json);
+    }
+    const original = await check(snapshotId, "verified_manual");
+    for (const format of ["json", "html"]) {
+      assert.equal(original[format], parent[format]);
+      assert.equal(original.snapshot[format + "Sha256"], parent.snapshot[format + "Sha256"]);
+    }
+  });
+
   test(`${kind}: D+7 todo blocks early settlement, advances to due, completes with snapshot echo and zero auto-charge, and enforces roles`, async (t) => {
     const fixture = await testDatabase(kind);
     t.after(() => fixture.cleanup());

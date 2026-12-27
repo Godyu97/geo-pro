@@ -7,6 +7,7 @@ import {
   confirmBrief,
   generateBatch,
   saveBriefDraft,
+  submitManualEvidence,
   submitPublication,
   submitReview,
 } from "../../src/features/content/commands.ts";
@@ -14,7 +15,7 @@ import {
 const time = "2026-11-20T12:00:00.000Z";
 const clock = () => time;
 
-export async function seedVerifiedPublication(db, ownerId, brandId, effectiveAt = "2026-11-08T12:00:00.000Z") {
+export async function seedVerifiedPublication(db, ownerId, brandId, effectiveAt = "2026-11-08T12:00:00.000Z", method = "public") {
   const claimText = "Synthetic 100 CNY";
   const factId = randomUUID();
   const factClock = () => new Date(time);
@@ -105,13 +106,23 @@ export async function seedVerifiedPublication(db, ownerId, brandId, effectiveAt 
     channelDeclaration: "Synthetic authorized publication",
     operationId: randomUUID(),
     fixturePage: {
-      accessClass: "public",
+      accessClass: method === "manual" ? "login_wall" : "public",
       httpStatus: 200,
       title: "Authorized Report Guide",
       bodyText: `Price is ${claimText}`,
     },
   }, () => effectiveAt);
   assert.equal(pub.error, undefined);
-  assert.equal(pub.status, "verified_public");
+  if (method === "manual") {
+    assert.equal(pub.status, "access_limited");
+    const manual = await submitManualEvidence(db, ownerId, {
+      action: "submit-manual-evidence", brandId, publicationId: pub.publicationId, operationId: randomUUID(),
+      screenshotRef: "private-report-screen", pageMarker: "https://reports-auth.example.com/guide",
+      observedAt: effectiveAt, bodyExcerpt: claimText, reviewerNote: "private-reviewer-note",
+    }, () => effectiveAt);
+    assert.equal(manual.status, "verified_manual");
+  } else {
+    assert.equal(pub.status, "verified_public");
+  }
   return pub.publicationId;
 }

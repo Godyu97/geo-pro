@@ -20,7 +20,7 @@ const conclusionKey = {
 } as const;
 
 export type ExecutionReading =
-  | { state: "verified"; effectiveAt: string }
+  | { state: "verified"; publication: FrozenPublication }
   | { state: "diagnostic" }
   | { state: "absent" }
   | { state: "unavailable" };
@@ -30,10 +30,19 @@ export type VisitReading =
   | { state: "absent" }
   | { state: "unavailable" };
 
-const publicationSchema = z.object({
-  effectiveAt: z.string().min(1).max(80),
-  verification: z.string().min(1).max(40),
+export const frozenPublicationSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  effectiveAt: z.iso.datetime({ offset: true }),
+  verification: z.enum(["verified_manual", "verified_public", "verified"]),
 });
+
+export type FrozenPublication = z.infer<typeof frozenPublicationSchema>;
+
+export const verificationLabel = {
+  verified_manual: "publicationVerifiedManual",
+  verified_public: "publicationVerifiedPublic",
+  verified: "publicationGradeUnknown",
+} as const;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -76,10 +85,12 @@ export function readExecution(saved: unknown): ExecutionReading {
   const hasPublication = Object.hasOwn(doc, "publication");
   if (!hasIntent && !hasLoop && !hasPublication) return { state: "absent" };
   if (!hasLoop || !hasPublication || typeof doc.loop_completed !== "boolean") return { state: "unavailable" };
-  if (doc.publication === null) return doc.loop_completed ? { state: "unavailable" } : { state: "diagnostic" };
-  const parsed = publicationSchema.safeParse(doc.publication);
-  if (!parsed.success || parsed.data.verification !== "verified") return { state: "unavailable" };
-  return { state: "verified", effectiveAt: parsed.data.effectiveAt };
+  if (doc.intent === "diagnostic") {
+    return !doc.loop_completed && doc.publication === null ? { state: "diagnostic" } : { state: "unavailable" };
+  }
+  const parsed = frozenPublicationSchema.safeParse(doc.publication);
+  if (!parsed.success || (hasIntent && doc.intent !== "business_loop")) return { state: "unavailable" };
+  return { state: "verified", publication: parsed.data };
 }
 
 /** Crawler visits stay in their own layer. A missing block is not filled in as zero. */
@@ -100,9 +111,20 @@ export function conclusionSentence(locale: string, conclusion: MetricConclusion)
   return t("conclusionSentence", { label: t(conclusionKey[conclusion]), causality: t("conclusionCausality") });
 }
 
+export function formatEffectivePointText(reading: ExecutionReading, t: ReturnType<typeof reportsTranslator>["t"]) {
+  if (reading.state === "diagnostic") return t("summaryEffectiveNone");
+  if (reading.state !== "verified") return t("executionUnavailable");
+  const { id, verification, effectiveAt } = reading.publication;
+  return t("summaryEffectiveVerified", { effectiveAt, publicationId: id, grade: t(verificationLabel[verification]) });
+}
+
 export function executionSentence(locale: string, reading: ExecutionReading): string {
   const { t } = reportsTranslator(locale);
-  if (reading.state === "verified") return t("executionVerified", { effectiveAt: reading.effectiveAt });
+  if (reading.state === "verified") {
+    const point = formatEffectivePointText(reading, t);
+    const record = t("executionVerified", { point });
+    return reading.publication.verification === "verified_manual" ? [record, t("manualEvidenceLimit")].join(" ") : record;
+  }
   if (reading.state === "diagnostic") return t("executionDiagnostic");
   if (reading.state === "absent") return t("executionAbsent");
   return t("executionUnavailable");

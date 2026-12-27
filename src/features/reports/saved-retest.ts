@@ -407,5 +407,5 @@ export async function reviseSavedSnapshot(
     metric: "recommendation_rate",
     brandName: await brandName(db, ownerId, input.brandId, brand.id),
     note: "analysis-label-correction",
-  }, clock, options, ids);
+  }, clock, options, { ids, json: opened.json });
 }

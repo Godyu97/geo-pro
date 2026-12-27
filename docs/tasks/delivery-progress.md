@@ -1,5 +1,11 @@
 # 需求交付进度
 
+**2026-12-27 [#384 报告快照与分析修订保留核验依据](https://github.com/Godyu97/geo-pro/issues/384)。** 对应 AC-M0-11-2/3、AC-M0-12-3。生成时核对同品牌发布状态与证据等级，仅冻结发布编号、首次核验生效点和核验方式。详情、打印、原件与摘要标出人工证据的访问限制。旧版 `verified` 标明历史等级未记录，发布依据缺失时提示无法核对。修订校验父版 JSON 摘要、归属和复测关联，保留原发布依据、双窗成员和前驱。沿用[设计图](../ui-design/issue-384/design-summary.svg)，实装在原卡片内展示，列表同时标出核验方式，修订说明紧邻操作。
+
+- 工程通过 `pnpm lint`（2 条既有告警）、`pnpm typecheck`、`pnpm build`、`pnpm check:i18n`、`pnpm test:i18n`（7/7）、`pnpm check:feature-map`、`python docs/tools/validate_docs.py` 和 `git diff --check`。报告、授权、D+7、原件、阅读与摘要定向 31/31。隔离 PostgreSQL、SQLite3 验证人工转公开后新报告用公开等级，旧版修订仍为人工，生效点与申报时间不同，父版 JSON/HTML 字节与 SHA-256 不变。覆盖跨品牌拒绝、错窗、诊断、旧版缺项及私密字段排除。全量 `pnpm test:reports` 52/56，`formal-confounders` 和 `formal-stops` 的 4 项失败在基线 639e0c8 同样复现，SQLite3 参数 27 无法绑定，PostgreSQL 拒绝 undefined。
+- 持久 PostgreSQL `pnpm env:check` 15/15。原 `pnpm test:live` 因清单与认证来源不一致中止，本地构建与临时同源清单运行原回读套件 31/31。主品牌仅有 1 份诊断快照。负责人、只读成员在中英文各 375、768、1440px 验证列表和详情、语言切换、刷新、键盘焦点与打印样式。负责人下载 JSON、HTML 和两种摘要，切换语言原件字节相同。只读成员与组外账号四种下载均返回 404，组外和跨品牌详情无快照内容。
+- **待真实数据复验。** 两个登记品牌共 4 条人工核验记录，官方与消费者轨道预检建议后窗均无回答，未见公开核验记录。待有获准的公开核验记录及两类发布的双窗回答后，从报告页生成、刷新并下载，原发布状态变更后仅修订分析，再查原件校验值及子版成员。持久 SQLite3 未覆盖。未触发付费采样、外部发布或正式复测。
+
 **2026-12-27 [#383 28 天经营闭环按同一次改进追溯](https://github.com/Godyu97/geo-pro/issues/383)。** 对应 AC-M0-07-3、AC-M0-12-2。工作台与品牌详情保留品牌阶段统计和阻塞项。按快照的发布编号与生效点核对批准记录、任务和窗口内合格回答，支持 Brief 或任务直接关联发布。完整路径优先，同级取生效较晚者。人工核验维持人工等级。见[设计图](../ui-design/issue-383/design-loop.svg)，实装保留原卡片的阶段明细、时间和可换行徽章。
 
 - 工程通过 `pnpm lint`（2 条既有告警）、`pnpm typecheck`、`pnpm build`、`pnpm check:i18n`、`pnpm test:i18n`、`pnpm check:feature-map`。闭环、首页、范围与搜索资格定向 18/18。隔离 PostgreSQL、SQLite3 在基线 f911966 均复现跨稿误报，修复后覆盖首日零点与前 1 毫秒、直接关联、追加证据、同稿不同发布、等级隔离、合成回答及被替代快照。授权后 9 条 SQL，未读报告文件。SQLite3 查询计划使用品牌、归属和主键索引，开发 PostgreSQL 小表多为顺序扫描。扩展 `pnpm test:evidence` 103/105，双方言官网引用合同的 AI 草案用例缺少 consumerSearchEvidence 参数，在基线单独复现，未改无关用例。

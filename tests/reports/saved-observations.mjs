@@ -103,7 +103,7 @@ export async function saveLegacySnapshot(db, ownerId, brandId, retestId, histori
   const html = "<!doctype html><h1>Historical recommendation rate</h1><p>CNY 3 minor units</p>";
   const sha = (value) => createHash("sha256").update(value).digest("hex");
   await new ReportDao(db).insertSnapshot({
-    id, brandId, ownerId, retestId, status: "created", grade: "exploratory", intent: "diagnostic",
+    id, brandId, ownerId, retestId, status: "created", grade: "exploratory", intent: document.intent ?? "diagnostic",
     loopCompleted: 0, predecessorId: null, entityVersion: 1, timezone: "Asia/Shanghai", locale: "en",
     sourceMissing: 0, jsonBytes: json, htmlBytes: html, jsonSha256: sha(json), htmlSha256: sha(html),
     operationId: randomUUID(), createdAt: "2026-11-17T12:00:00.000Z", htmlObjectId: null, jsonObjectId: null,

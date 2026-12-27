@@ -2,7 +2,7 @@ import type { Locale } from "@/lib/i18n/locale";
 import type { Messages } from "@/lib/i18n/server";
 import { businessFeedbackLines } from "./business-feedback";
 import { presentSnapshotCost } from "./cost-copy";
-import { conclusionSentence, executionSentence, visitSentences } from "./reading";
+import { conclusionSentence, executionSentence, formatEffectivePointText, visitSentences } from "./reading";
 import {
   summaryMetricLabelKeys,
   type ComparisonSummaryData,
@@ -39,12 +39,7 @@ export function SnapshotScopeMeta({
   summary: ComparisonSummaryData;
   t: ReportsTranslator;
 }) {
-  const effectiveText = summary.publication
-    ? t("summaryEffectiveVerified", {
-      effectiveAt: summary.publication.effectiveAt,
-      publicationId: summary.publication.id,
-    })
-    : t("summaryEffectiveNone");
+  const effectiveText = formatEffectivePointText(summary.execution, t);
 
   return (
     <div className="mt-3 space-y-2 rounded-lg border bg-muted/40 p-3 text-xs leading-5 sm:text-sm print:border-neutral-300 print:bg-white">
@@ -138,7 +133,7 @@ export function ComparisonSummaryDetail({
 
       <section className="space-y-1 print:break-inside-avoid" aria-labelledby={`summary-exec-${summary.snapshotId}`}>
         <h3 id={`summary-exec-${summary.snapshotId}`} className="text-sm font-semibold">{t("layerExecution")}</h3>
-        <p className="text-sm leading-6 text-muted-foreground print:text-neutral-700">
+        <p className="text-sm leading-6 text-muted-foreground [overflow-wrap:anywhere] print:text-neutral-700">
           {executionSentence(locale, summary.execution)}
         </p>
       </section>
