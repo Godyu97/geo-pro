@@ -29,6 +29,7 @@ import {
   savedComparisonSchema,
   savedComparisonPreviewSchema,
 } from "../../src/features/reports/saved-retest.ts";
+import { seedVerifiedPublication } from "./publication-fixture.mjs";
 import { orderedWindowBounds, suggestPublicationWindows, windowObservationsQuery } from "../../src/features/reports/window-observations.ts";
 
 const time = "2026-11-20T12:00:00.000Z";
@@ -658,6 +659,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(listed.error, "NOT_FOUND");
 
     // D+7 reminder without auto charge
+    const verifiedAt = "2026-11-18T07:00:00.000Z";
+    const verifiedId = await seedVerifiedPublication(db, owner, brandId, verifiedAt);
     const d7 = await requestRetest(db, owner, {
       action: "request-retest",
       brandId,
@@ -668,12 +671,13 @@ for (const kind of ["sqlite", "postgresql"]) {
       timezone: "Asia/Shanghai",
       entityVersion: 1,
       before: shared.before,
-      publicationId: randomUUID(),
-      effectiveAt: "2026-11-18T07:00:00.000Z",
+      publicationId: verifiedId,
+      effectiveAt: "2026-10-01T00:00:00.000Z",
       locale: "zh-CN",
       metric: "recommendation_rate",
     }, clock);
     assert.equal(d7.error, undefined);
+    assert.equal(d7.retest.effectiveAt, verifiedAt);
     assert.equal(d7.progressOnly, true);
     assert.equal(d7.todo.autoCharge, 0);
     assert.equal(d7.retest.status, "scheduled");

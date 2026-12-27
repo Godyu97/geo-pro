@@ -5,6 +5,7 @@ import {
 } from "../evidence/search-eligibility.ts";
 import { fullDayComparisonWindows } from "../formal-retest/rules.ts";
 import { isTimeZone, localWindowId, windowBounds } from "../sampling-plans/due-window.ts";
+import { orderedWindowBounds } from "./window-observations.ts";
 import type { WindowSample } from "./contracts.ts";
 import type { ReportConclusion, ReportGrade } from "./types.ts";
 
@@ -297,22 +298,101 @@ export type LoopGate = {
   reason: string | null;
 };
 
-/** Business-loop reports require a verified publication effective_at. */
+/** Overall report grade across metrics: exploratory if at least one metric qualifies. */
+export function resolveComparisonGrade(grades: readonly ReportGrade[]): ReportGrade {
+  return grades.includes("exploratory") ? "exploratory" : "incomparable";
+}
+
+/** Business-loop reports require a verified publication effective_at and a comparable grade. */
 export function resolveLoopGate(input: {
   requestedIntent: "business_loop" | "diagnostic";
   effectiveAt: string | null | undefined;
+  grade?: ReportGrade;
 }): LoopGate {
   if (input.requestedIntent === "diagnostic") {
     return { allowedIntent: "diagnostic", loopCompleted: false, reason: null };
   }
-  if (!input.effectiveAt) {
+  if (!input.effectiveAt || !Number.isFinite(Date.parse(input.effectiveAt))) {
     return {
       allowedIntent: "diagnostic",
       loopCompleted: false,
       reason: "publication-not-verified",
     };
   }
+  if (!input.grade) return { allowedIntent: "business_loop", loopCompleted: false, reason: null };
+  if (input.grade === "incomparable") {
+    return {
+      allowedIntent: "business_loop",
+      loopCompleted: false,
+      reason: "comparison-incomparable",
+    };
+  }
   return { allowedIntent: "business_loop", loopCompleted: true, reason: null };
+}
+
+/** Local calendar midnights, including time zones with daylight saving changes. */
+export function expectedD7WindowBounds(effectiveAt: string, timezone: string) {
+  if (!isTimeZone(timezone) || !Number.isFinite(Date.parse(effectiveAt))) return null;
+  const day = localWindowId(effectiveAt, timezone);
+  if (!day) return null;
+  const bounds = orderedWindowBounds(fullDayComparisonWindows(day, "d7"), timezone);
+  return bounds.error ? null : bounds;
+}
+
+export type D7TodoSettlementCandidate = {
+  brandId: string;
+  publicationId: string | null;
+  effectiveAt: string | null;
+  track: "model_api" | "consumer_ui";
+  timezone: string;
+  entityVersion: number;
+  dueAt: string;
+};
+
+export type D7SnapshotSettlementCandidate = Omit<D7TodoSettlementCandidate, "dueAt"> & {
+  intent: "business_loop" | "diagnostic";
+  grade: ReportGrade;
+  loopCompleted: boolean;
+  bounds: {
+    before: { start: number; endExclusive: number };
+    after: { start: number; endExclusive: number };
+  };
+};
+
+/** Strictly match a D+7 todo against a comparable business-loop snapshot across all 7 dimensions. */
+export function matchesD7TodoSettlement(input: {
+  todo: D7TodoSettlementCandidate;
+  snapshot: D7SnapshotSettlementCandidate;
+  nowIso: string;
+}): boolean {
+  const { todo, snapshot, nowIso } = input;
+  if (snapshot.intent !== "business_loop" || snapshot.grade !== "exploratory" || !snapshot.loopCompleted) {
+    return false;
+  }
+  if (todo.brandId !== snapshot.brandId) return false;
+  if (!todo.publicationId || !snapshot.publicationId || todo.publicationId !== snapshot.publicationId) return false;
+  if (!todo.effectiveAt || !snapshot.effectiveAt) return false;
+  const todoEffectiveMs = Date.parse(todo.effectiveAt);
+  const snapEffectiveMs = Date.parse(snapshot.effectiveAt);
+  if (!Number.isFinite(todoEffectiveMs) || !Number.isFinite(snapEffectiveMs) || todoEffectiveMs !== snapEffectiveMs) {
+    return false;
+  }
+  if (todo.track !== snapshot.track) return false;
+  if (!isTimeZone(todo.timezone) || todo.timezone !== snapshot.timezone) return false;
+  if (todo.entityVersion !== snapshot.entityVersion) return false;
+
+  const expected = expectedD7WindowBounds(todo.effectiveAt, todo.timezone);
+  if (!expected) return false;
+
+  const nowMs = Date.parse(nowIso);
+  const todoDueMs = Date.parse(todo.dueAt);
+  if (!Number.isFinite(nowMs) || !Number.isFinite(todoDueMs)) return false;
+  if (todoDueMs !== expected.after.endExclusive || nowMs < todoDueMs) return false;
+
+  return snapshot.bounds.before.start === expected.before.start
+    && snapshot.bounds.before.endExclusive === expected.before.endExclusive
+    && snapshot.bounds.after.start === expected.after.start
+    && snapshot.bounds.after.endExclusive === expected.after.endExclusive;
 }
 
 /**

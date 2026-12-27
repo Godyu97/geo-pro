@@ -7,8 +7,8 @@ import { businessFeedbackLines, type SnapshotBusinessFeedback } from "./business
 import { presentSnapshotCost } from "./cost-copy.ts";
 import { conclusionSentence, executionSentence, readExecution, readVisits, visitSentences } from "./reading.ts";
 import type { SnapshotCost, SnapshotLabor } from "./cost.ts";
-import { snapshotMetrics, type SnapshotComparisons, type SnapshotMetric } from "./snapshot-comparisons.ts";
-import type { ReportGrade } from "./types.ts";
+import { snapshotGrade, snapshotMetrics, type SnapshotComparisons, type SnapshotMetric } from "./snapshot-comparisons.ts";
+import { resolveLoopGate } from "./rules.ts";
 
 export const snapshotMetricLabels = {
   mention_rate: "metricMention",
@@ -80,14 +80,20 @@ function metricBlock({ result, excludedSamples, unavailable }: SnapshotCompariso
 }
 
 export function buildSnapshotDocument(input: SnapshotPayloadInput) {
-  const sourceMissing = input.metrics.comparisons.recommendation_rate.result.sourceMissing;
-  const grade: ReportGrade = snapshotMetrics.some((metric) => input.metrics.comparisons[metric].result.grade === "exploratory")
-    ? "exploratory" : "incomparable";
+  const sourceMissing = snapshotMetrics.some((metric) => input.metrics.comparisons[metric].result.sourceMissing);
+  const grade = snapshotGrade(input.metrics);
+  const locale = isLocale(input.locale) ? input.locale : "zh-CN";
+  const t = createTranslator(locale, locale === "en" ? en.reports : zhCN.reports, zhCN.reports);
+  const hasVerifiedPublication = input.intent === "business_loop" && input.publication?.verification === "verified";
+  const loopCompleted = input.loopCompleted && resolveLoopGate({
+    requestedIntent: input.intent, effectiveAt: hasVerifiedPublication ? input.publication?.effectiveAt : null, grade,
+  }).loopCompleted;
   const limitations = [
     ...(input.limitations ?? []),
-    grade === "exploratory" ? "小样本探索，不代表稳定趋势" : "共同可判断题不足 3，不可比较",
-    input.loopCompleted ? "存在核验生效点，可记经营闭环观察" : "无核验生效或仅为诊断复跑，经营闭环未完成",
-    ...(sourceMissing ? ["部分源证据缺失，快照仍保留原字节但标注来源不可复核"] : []),
+    t(grade === "exploratory" ? "summaryGradeExploratory" : "summaryGradeIncomparable"),
+    t(loopCompleted ? "snapshotLoopObservation"
+      : hasVerifiedPublication && grade === "incomparable" ? "snapshotLoopInsufficient" : "snapshotLoopDiagnostic"),
+    ...(sourceMissing ? [t("snapshotMissingEvidence")] : []),
   ];
 
   return {
@@ -103,7 +109,7 @@ export function buildSnapshotDocument(input: SnapshotPayloadInput) {
     },
     grade,
     intent: input.intent,
-    loop_completed: input.loopCompleted,
+    loop_completed: loopCompleted,
     metrics_version: "metrics-v3",
     aggregation: "question_equal_weight",
     causality: "not_established",
@@ -123,7 +129,8 @@ export function buildSnapshotDocument(input: SnapshotPayloadInput) {
     labor: input.labor,
     ...(input.businessFeedback ? { business_feedback: input.businessFeedback } : {}),
     limitations,
-    next_action: input.loopCompleted ? "按探索结论安排下一轮动作，不把观察写成因果" : "完成发布核验后再申请经营闭环报告",
+    next_action: t(loopCompleted ? "snapshotNextObservation"
+      : hasVerifiedPublication && grade === "incomparable" ? "stageInsufficient" : "snapshotNextDiagnostic"),
     source_missing: sourceMissing,
   };
 }

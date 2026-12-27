@@ -176,6 +176,14 @@ export class ReportDao {
     );
   }
 
+  async findTodoForRetest(ownerId: string, retestId: string) {
+    const [row] = await this.query(
+      `SELECT ${todoColumns} FROM report_todo WHERE owner_id = ? AND retest_id = ?`,
+      [ownerId, retestId],
+    );
+    return row ? todoRow.parse(row) : null;
+  }
+
   async listTodos(ownerId: string, brandId: string, limit = 20) {
     const rows = await this.query(
       `SELECT ${todoColumns} FROM report_todo WHERE owner_id = ? AND brand_id = ?
@@ -190,23 +198,32 @@ export class ReportDao {
     brandId: string,
     publicationId: string,
     track: "model_api" | "consumer_ui",
+    timezone: string,
+    entityVersion: number,
   ) {
     const openTodoRow = z.object({
       id: z.string(),
+      brandId: z.string(),
       retestId: z.string(),
       dueAt: z.string(),
-      status: z.enum(["scheduled", "due"]),
-      progressJson: z.string(),
+      publicationId: z.string().nullable(),
+      effectiveAt: z.string().nullable(),
+      track: z.enum(["model_api", "consumer_ui"]),
+      timezone: z.string(),
+      entityVersion: z.number().int(),
     });
     const rows = await this.query(
-      `SELECT t.id, t.retest_id AS "retestId", t.due_at AS "dueAt", t.status, t.progress_json AS "progressJson"
+      `SELECT t.id, t.brand_id AS "brandId", t.retest_id AS "retestId", t.due_at AS "dueAt",
+         r.publication_id AS "publicationId",
+         r.effective_at AS "effectiveAt", r.track, r.timezone, r.entity_version AS "entityVersion"
        FROM report_todo t
        JOIN report_retest r ON r.id = t.retest_id AND r.owner_id = t.owner_id AND r.brand_id = t.brand_id
        WHERE t.owner_id = ? AND t.brand_id = ? AND t.kind = 'd7_reminder'
          AND t.status IN ('scheduled', 'due')
-         AND r.publication_id = ? AND r.track = ?
+         AND r.kind = 'd7_reminder' AND r.intent = 'business_loop'
+         AND r.publication_id = ? AND r.track = ? AND r.timezone = ? AND r.entity_version = ?
        ORDER BY t.due_at ASC, t.id ASC`,
-      [ownerId, brandId, publicationId, track],
+      [ownerId, brandId, publicationId, track, timezone, entityVersion],
     );
     return z.array(openTodoRow).parse(rows);
   }
@@ -218,17 +235,45 @@ export class ReportDao {
     retestId: string;
     progressJson: string;
     updatedAt: string;
-  }) {
-    await this.query(
+  }): Promise<boolean> {
+    const updated = await this.query(
       `UPDATE report_todo SET status = 'done', progress_json = ?, updated_at = ?
-       WHERE id = ? AND owner_id = ? AND brand_id = ? AND status IN ('scheduled', 'due')`,
-      [input.progressJson, input.updatedAt, input.id, input.ownerId, input.brandId],
+       WHERE id = ? AND owner_id = ? AND brand_id = ? AND retest_id = ? AND status IN ('scheduled', 'due')
+       RETURNING id`,
+      [input.progressJson, input.updatedAt, input.id, input.ownerId, input.brandId, input.retestId],
     );
+    if (updated.length !== 1) return false;
     await this.query(
       `UPDATE report_retest SET status = 'completed', block_reason = NULL, updated_at = ?
        WHERE id = ? AND owner_id = ? AND brand_id = ? AND kind = 'd7_reminder'`,
       [input.updatedAt, input.retestId, input.ownerId, input.brandId],
     );
+    return true;
+  }
+
+  async listSnapshotRevisionLinks(ownerId: string, brandId: string, originals: string[]) {
+    if (!originals.length) return [];
+    const rows = await this.query(
+      `WITH RECURSIVE revisions(original, id, status, grade) AS (
+         SELECT predecessor_id, id, status, grade FROM report_snapshot
+         WHERE owner_id = ? AND brand_id = ? AND predecessor_id IN (${originals.map(() => "?").join(",")})
+         UNION
+         SELECT r.original, s.id, s.status, s.grade FROM report_snapshot s
+         JOIN revisions r ON r.id = s.predecessor_id
+         WHERE s.owner_id = ? AND s.brand_id = ?
+       ) SELECT original, id, grade FROM revisions WHERE status = 'created'`,
+      [ownerId, brandId, ...originals, ownerId, brandId],
+    );
+    return z.array(z.object({ original: z.string(), id: z.string(), grade: reportGradeSchema })).parse(rows);
+  }
+
+  async listCompletedTodoProgress(ownerId: string, brandId: string) {
+    const rows = await this.query(
+      `SELECT progress_json AS "progressJson" FROM report_todo
+       WHERE owner_id = ? AND brand_id = ? AND kind = 'd7_reminder' AND status = 'done'`,
+      [ownerId, brandId],
+    );
+    return z.array(todoRow.pick({ progressJson: true })).parse(rows);
   }
 
   async listRetestsByIds(ownerId: string, brandId: string, retestIds: readonly string[]): Promise<ReportRetestRow[]> {

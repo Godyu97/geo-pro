@@ -5,7 +5,6 @@ import { z } from "zod";
 import { queryWithParameters, type DatabaseConnection, type QueryConnection } from "../../lib/db/connection.ts";
 import { BrandDao } from "../brands/dao.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { isTimeZone } from "../sampling-plans/due-window.ts";
 import type { ReportError, WindowSample } from "./contracts.ts";
 import { reportIntentSchema, reportTrackSchema } from "./contracts.ts";
 import { ReportDao } from "./dao.ts";
@@ -14,14 +13,16 @@ import {
   generateReport,
   publicationEffect,
   readSnapshot,
+  replayGeneratedSnapshot,
+  replayRevision,
   requestRetest,
   reviseReport,
   type SnapshotStorageOptions,
 } from "./commands.ts";
 import { computeD7DueAt, isD7WindowNotDue, resolveLoopGate } from "./rules.ts";
-import { loadSnapshotComparisons } from "./snapshot-comparisons.ts";
+import { loadSnapshotComparisons, snapshotGrade } from "./snapshot-comparisons.ts";
 import { readFrozenSnapshotWindows } from "./snapshot-membership.ts";
-import { inspectWindowBounds, orderedWindowBounds, readSavedWindows, windowObservationsQuery, windowSampleLimit, type SavedWindows, type WindowRangeError } from "./window-observations.ts";
+import { inspectWindowBounds, orderedWindowBounds, readSavedComparison, readSavedWindows, windowObservationsQuery, windowSampleLimit, type SavedWindows, type WindowRangeError } from "./window-observations.ts";
 
 const day = z.iso.date();
 const localeSchema = z.enum(["zh-CN", "en"]).default("zh-CN");
@@ -183,11 +184,17 @@ export async function requestSavedComparison(
   const dao = new ReportDao(db);
   const existing = await dao.findRetestByOperation(input.brandId, input.operationId);
   if (existing) {
+    const saved = readSavedComparison(existing.comparisonJson);
+    if (existing.kind === "d7_reminder") return { error: "CONFLICT" as ReportError };
+    const grade = saved?.grade ?? (await dao.findCreatedSnapshotForRetest(ownerId, existing.id))?.grade;
     return {
       retest: existing,
       comparison: null,
-      loopCompleted: existing.intent === "business_loop" && Boolean(existing.effectiveAt),
-      downgraded: false,
+      grade,
+      loopCompleted: resolveLoopGate({
+        requestedIntent: existing.intent, effectiveAt: existing.effectiveAt, grade,
+      }).loopCompleted,
+      downgraded: input.intent === "business_loop" && existing.intent === "diagnostic",
       reused: true,
     };
   }
@@ -223,6 +230,8 @@ export async function requestSavedComparison(
     return { error: "SERVICE_UNAVAILABLE" as ReportError };
   }
 
+  const grade = snapshotGrade(metrics);
+  const result = resolveLoopGate({ requestedIntent: input.intent, effectiveAt: publication.effectiveAt, grade });
   const comparison = metrics.comparisons.recommendation_rate.result;
   const retestId = randomUUID();
   await dao.insertRetest({
@@ -230,7 +239,7 @@ export async function requestSavedComparison(
     brandId: input.brandId,
     ownerId,
     kind: gate.allowedIntent === "diagnostic" ? "diagnostic" : "exploratory",
-    status: comparison.grade === "incomparable" ? "inconclusive" : "completed",
+    status: grade === "incomparable" ? "inconclusive" : "completed",
     intent: gate.allowedIntent,
     track: input.track,
     timezone: input.timezone,
@@ -240,8 +249,8 @@ export async function requestSavedComparison(
     publicationId: publication.effectiveAt ? publication.publicationId : null,
     effectiveAt: publication.effectiveAt,
     operationId: input.operationId,
-    comparisonJson: JSON.stringify({ source: "saved-observations", windows, comparison }),
-    blockReason: gate.reason,
+    comparisonJson: JSON.stringify({ source: "saved-observations", windows, grade, comparison }),
+    blockReason: result.reason,
     createdAt: now,
     updatedAt: now,
   });
@@ -250,7 +259,8 @@ export async function requestSavedComparison(
   return {
     retest,
     comparison,
-    loopCompleted: gate.loopCompleted,
+    grade,
+    loopCompleted: result.loopCompleted,
     downgraded: input.intent === "business_loop" && gate.allowedIntent === "diagnostic",
     reused: false,
   };
@@ -267,13 +277,6 @@ export async function requestSavedReminder(
   const ownerId = access.ownerId;
   const brand = await ownedBrand(db, ownerId, input.brandId);
   if (!brand) return { error: "NOT_FOUND" as ReportError };
-  const publication = await publicationEffect(db, ownerId, input.brandId, input.publicationId);
-  if ("error" in publication) return { error: publication.error };
-  if (!publication.effectiveAt || !publication.publicationId
-    || (publication.status !== "verified_public" && publication.status !== "verified_manual")) {
-    return { error: "LOOP_NOT_READY" as ReportError };
-  }
-  if (!isTimeZone(input.timezone)) return { error: "INVALID_INPUT" as ReportError };
   return requestRetest(db, actorId, {
     action: "request-retest",
     brandId: input.brandId,
@@ -288,8 +291,7 @@ export async function requestSavedReminder(
       endExclusive: "1970-01-02",
       samples: [carrier(input.track, brand.entityVersion, "00000000-0000-4000-8000-000000000000")],
     },
-    publicationId: publication.publicationId,
-    effectiveAt: publication.effectiveAt,
+    publicationId: input.publicationId,
     locale: input.locale,
     metric: "recommendation_rate",
   }, clock);
@@ -315,6 +317,8 @@ export async function generateSavedSnapshot(
   const dao = new ReportDao(db);
   const retest = await dao.findRetest(ownerId, input.retestId);
   if (!retest || retest.brandId !== input.brandId) return { error: "NOT_FOUND" as ReportError };
+  const existing = await dao.findSnapshotByOperation(input.brandId, input.operationId);
+  if (existing) return replayGeneratedSnapshot(existing, retest.id);
   if (retest.kind === "d7_reminder") {
     const now = (clock ?? (() => new Date().toISOString().replace(/\.\d{3}Z$/, ".000Z")))();
     if (retest.effectiveAt && !computeD7DueAt(retest.effectiveAt, retest.timezone, now).due) {
@@ -370,7 +374,7 @@ export async function reviseSavedSnapshot(
   if (!current || current.brandId !== input.brandId) return { error: "NOT_FOUND" as ReportError };
   const existing = await dao.findSnapshotByOperation(input.brandId, input.operationId);
   if (existing) return existing.predecessorId === current.id
-    ? { snapshot: existing, previous: null, reused: true }
+    ? replayRevision(existing)
     : { error: "CONFLICT" as ReportError };
   if (current.status !== "created") return { error: "CONFLICT" as ReportError };
   const retest = await dao.findRetest(ownerId, current.retestId);

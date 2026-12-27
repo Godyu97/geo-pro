@@ -1,0 +1,256 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1320" width="1440" height="1320" role="img" aria-labelledby="title desc">
+  <title id="title">Issue #382 D+7 待办核销与不可比报告闭环状态设计图</title>
+  <desc id="desc">展示 /dashboard/reports 分开呈现已核验发布、已保存比较、已有可比结果与待办完成四个层次，覆盖不可比业务闭环快照保留与补证入口、部分指标满足探索门槛、历史/修订版追溯、375px 窄屏回流与角色权限隔离。</desc>
+  <style>
+    text { font-family: Arial, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #1b2433; }
+    .mono { font-family: "SFMono-Regular", Consolas, monospace; }
+    .muted { fill: #526075; }
+    .primary { fill: #4f46c5; }
+    .sec-text { fill: #3730a3; }
+    .ok-text { fill: #0f6b47; }
+    .warn-text { fill: #92400e; }
+    .danger { fill: #b42318; }
+    .white { fill: #ffffff; }
+    .h1 { font-size: 20px; font-weight: 700; }
+    .h2 { font-size: 14px; font-weight: 700; }
+    .h3 { font-size: 12.5px; font-weight: 700; }
+    .body { font-size: 12px; }
+    .sm { font-size: 11px; }
+    .xs { font-size: 10px; }
+  </style>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="1440" height="1320" fill="#f4f6fb"/>
+
+  <!-- Header -->
+  <rect x="32" y="20" width="1376" height="58" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <rect x="48" y="35" width="28" height="28" rx="8" fill="#eceafd"/>
+  <text x="62" y="54" text-anchor="middle" class="sec-text h2">G</text>
+  <text x="88" y="45" class="h1">复测与报告 · D+7 待办核销与不可比闭环状态分离 (#382)</text>
+  <text x="88" y="64" class="muted sm">设计基准：ui-visual-v1 · 仅使用字段名、空态与脱敏占位 · 无外链与脚本</text>
+  <rect x="1156" y="35" width="112" height="28" rx="8" fill="#eceafd"/>
+  <text x="1212" y="53" text-anchor="middle" class="sec-text sm" font-weight="600">zh-CN / en</text>
+  <rect x="1278" y="35" width="114" height="28" rx="8" fill="#eef1f8"/>
+  <text x="1335" y="53" text-anchor="middle" class="muted sm" font-weight="600">无外链静态稿</text>
+
+  <!-- PANEL A: Desktop 1440px /dashboard/reports -->
+  <rect x="32" y="96" width="960" height="848" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="56" y="124" class="h2">A · 桌面端（1440px）· /dashboard/reports（列表与聚焦详情复用四层状态条）</text>
+  <text x="56" y="142" class="muted sm">四个事实层次彼此独立：已核验发布 ≠ 已保存比较 ≠ 已有可比结果 ≠ 待办完成</text>
+
+  <!-- A1: Incomparable business_loop snapshot card -->
+  <rect x="56" y="158" width="912" height="258" rx="12" fill="#fbfcfe" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="180" class="h3">A1 · 不可比快照（business_loop · 三项指标共同非品牌题均不足 3 道）</text>
+  <text x="72" y="198" class="body" font-weight="600">incomparable · business_loop · 闭环 否</text>
+  <text x="72" y="214" class="muted xs">created · 未生成结果保持 N/A（绝不显示 0pp）</text>
+
+  <!-- 4-layer status strip -->
+  <rect x="72" y="226" width="212" height="58" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="84" y="244" class="muted xs">1 · 已核验发布</text>
+  <text x="84" y="262" class="ok-text sm" font-weight="700">已核验 · &lt;effectiveAt&gt;</text>
+  <text x="84" y="276" class="muted xs">执行记录，不代表可见性结果</text>
+
+  <rect x="294" y="226" width="212" height="58" rx="8" fill="#eceafd" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="306" y="244" class="muted xs">2 · 已保存比较</text>
+  <text x="306" y="262" class="sec-text sm" font-weight="700">快照已留存（created）</text>
+  <text x="306" y="276" class="muted xs">不可变 JSON / HTML 原字节</text>
+
+  <rect x="516" y="226" width="212" height="58" rx="8" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
+  <text x="528" y="244" class="muted xs">3 · 已有可比结果</text>
+  <text x="528" y="262" class="warn-text sm" font-weight="700">不可比较（0/3 指标达标）</text>
+  <text x="528" y="276" class="muted xs">共同可判断题 &lt; 3 · N/A</text>
+
+  <rect x="738" y="226" width="214" height="58" rx="8" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
+  <text x="750" y="244" class="muted xs">4 · 待办完成</text>
+  <text x="750" y="262" class="warn-text sm" font-weight="700">未完成 · 证据不足</text>
+  <text x="750" y="276" class="muted xs">不核销 D+7 待办</text>
+
+  <!-- Exclusions summary -->
+  <rect x="72" y="294" width="880" height="44" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="86" y="313" class="xs" font-weight="600">排除明细保留（role="region" / 列表）</text>
+  <text x="86" y="329" class="muted xs">&lt;queryId&gt; · 另一窗缺少对应题 / 题版本已变更 / 原生引用字段不完整 · 提及率 N/A · 推荐率 N/A · 官网引用率 N/A</text>
+
+  <!-- Recovery actions -->
+  <rect x="72" y="348" width="880" height="54" rx="8" fill="#ffffff" stroke="#c7d2fe" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="86" y="366" class="xs sec-text" font-weight="600">补证与恢复入口（仅 owner / member 可见写入口；read_only / 跨组 admin 仅显示只读说明）</text>
+  <rect x="86" y="373" width="108" height="22" rx="6" fill="#4f46c5"/>
+  <text x="140" y="388" text-anchor="middle" class="white xs" font-weight="600">调整对比范围</text>
+  <rect x="202" y="373" width="116" height="22" rx="6" fill="#eef1f8" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="260" y="388" text-anchor="middle" class="xs" font-weight="600">去监测补采样本</text>
+  <rect x="326" y="373" width="116" height="22" rx="6" fill="#eef1f8" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="384" y="388" text-anchor="middle" class="xs" font-weight="600">去采集助手补证</text>
+  <rect x="450" y="373" width="116" height="22" rx="6" fill="#eef1f8" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="508" y="388" text-anchor="middle" class="xs" font-weight="600">查看已保存回答</text>
+  <text x="582" y="388" class="muted xs">Tab 可直达 #comparison-heading</text>
+
+  <!-- A2: Partial exploratory snapshot card -->
+  <rect x="56" y="432" width="912" height="176" rx="12" fill="#fbfcfe" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="454" class="h3">A2 · 部分指标满足探索门槛（例如仅提及率 ≥ 3 题，推荐率 / 官网引用率不足 3 题）</text>
+  <text x="72" y="472" class="body" font-weight="600">exploratory · business_loop · 闭环 是</text>
+
+  <rect x="72" y="484" width="212" height="54" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="84" y="502" class="muted xs">1 · 已核验发布</text>
+  <text x="84" y="520" class="ok-text sm" font-weight="700">已核验 · &lt;effectiveAt&gt;</text>
+
+  <rect x="294" y="484" width="212" height="54" rx="8" fill="#eceafd" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="306" y="502" class="muted xs">2 · 已保存比较</text>
+  <text x="306" y="520" class="sec-text sm" font-weight="700">快照已留存（created）</text>
+
+  <rect x="516" y="484" width="212" height="54" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="528" y="502" class="muted xs">3 · 已有可比结果</text>
+  <text x="528" y="520" class="ok-text sm" font-weight="700">探索可比（1/3 指标达标）</text>
+
+  <rect x="738" y="484" width="214" height="54" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="750" y="502" class="muted xs">4 · 待办完成</text>
+  <text x="750" y="520" class="ok-text sm" font-weight="700">可核销匹配的 D+7 待办</text>
+
+  <rect x="72" y="548" width="286" height="46" rx="8" fill="#ffffff" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="84" y="566" class="xs" font-weight="600">提及率 · 3/4 共同题（探索可比）</text>
+  <text x="84" y="582" class="ok-text xs">观察改善 / 下降 / 无变化 · &lt;delta_pp&gt;（不建因果）</text>
+
+  <rect x="369" y="548" width="286" height="46" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="381" y="566" class="xs" font-weight="600">推荐率 · 2/4 共同题（不可比较）</text>
+  <text x="381" y="582" class="muted xs">N/A · 共同可判断题不足 3 道</text>
+
+  <rect x="666" y="548" width="286" height="46" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="678" y="566" class="xs" font-weight="600">官网引用率 · 1/4 共同题（不可比较）</text>
+  <text x="678" y="582" class="muted xs">N/A · 共同可判断题不足 3 道</text>
+
+  <!-- A3: D+7 Todo card states -->
+  <rect x="56" y="624" width="912" height="156" rx="12" fill="#fbfcfe" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="646" class="h3">A3 · D+7 站内待办卡片（显示实体版本、完整 D+7 窗口排除 D0 及严格核销规则）</text>
+
+  <!-- Due todo -->
+  <rect x="72" y="658" width="434" height="106" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1"/>
+  <rect x="84" y="670" width="76" height="20" rx="6" fill="#fef3c7"/>
+  <text x="122" y="684" text-anchor="middle" class="warn-text xs" font-weight="700">到期可复测</text>
+  <text x="170" y="684" class="xs" font-weight="600">官方 API · &lt;due&gt;（&lt;timezone&gt;）</text>
+  <text x="84" y="704" class="muted xs">实体 v&lt;N&gt; · 基线 [&lt;D0-14&gt;, &lt;D0&gt;) · 后窗 [&lt;D0+1&gt;, &lt;D0+8&gt;)（不含 D0）</text>
+  <text x="84" y="720" class="muted xs">仅同品牌、发布、生效点、轨道、时区、实体版本及完整窗口的可比快照可核销</text>
+  <rect x="84" y="732" width="142" height="22" rx="6" fill="#4f46c5"/>
+  <text x="155" y="747" text-anchor="middle" class="white xs" font-weight="600">按冻结范围发起复测</text>
+  <rect x="234" y="732" width="150" height="22" rx="6" fill="#eef1f8" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="309" y="747" text-anchor="middle" class="xs" font-weight="600">预填基线与 D+7 窗口</text>
+
+  <!-- Done todo with superseded / insufficient evidence warning -->
+  <rect x="518" y="658" width="434" height="106" rx="8" fill="#ffffff" stroke="#c7d2fe" stroke-width="1"/>
+  <rect x="530" y="670" width="58" height="20" rx="6" fill="#ecfdf5"/>
+  <text x="559" y="684" text-anchor="middle" class="ok-text xs" font-weight="700">已完成</text>
+  <text x="598" y="684" class="xs" font-weight="600">仅核销一次 · 重放仍指向原快照</text>
+  <text x="530" y="704" class="sec-text xs" font-weight="600">已核销 · 关联原快照（&lt;grade&gt;） → 查看原快照</text>
+  <rect x="530" y="714" width="410" height="38" rx="6" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
+  <text x="540" y="730" class="warn-text xs" font-weight="600">role="note" · 修订/旧版提示（不改写原文件字节）</text>
+  <text x="540" y="744" class="warn-text xs">原快照证据不足 / 已被修订 → 查看最新修订版（&lt;latestGrade&gt;）</text>
+
+  <!-- A4: Retest card strip -->
+  <rect x="56" y="796" width="912" height="130" rx="12" fill="#fbfcfe" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="818" class="h3">A4 · 复测请求卡片（区分已保存比较、可比等级与快照状态）</text>
+  <rect x="72" y="830" width="434" height="80" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="84" y="850" class="xs" font-weight="700">exploratory · inconclusive · business_loop</text>
+  <text x="84" y="868" class="muted xs">窗口：&lt;beforeStart&gt;–&lt;beforeEnd&gt; / &lt;afterStart&gt;–&lt;afterEnd&gt;（&lt;tz&gt;）</text>
+  <text x="84" y="886" class="warn-text xs">不可比较（&lt; 3 道共同非品牌题）· 待生成快照 · 不核销待办</text>
+  <rect x="388" y="876" width="104" height="22" rx="6" fill="#eef1f8" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="440" y="891" text-anchor="middle" class="xs" font-weight="600">生成报告快照</text>
+
+  <rect x="518" y="830" width="434" height="80" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="530" y="850" class="xs" font-weight="700">diagnostic · completed · diagnostic</text>
+  <text x="530" y="868" class="muted xs">无核验生效点 · 仅诊断复跑</text>
+  <text x="530" y="886" class="muted xs">探索可比 · 已生成快照 · 诊断复跑不完成经营闭环</text>
+
+  <!-- PANEL B: Narrow 375px Reflow -->
+  <rect x="1016" y="96" width="392" height="848" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1040" y="124" class="h2">B · 窄屏回流（375px）</text>
+  <text x="1040" y="142" class="muted sm">单列堆叠、零横向溢出、按钮换行完整可见</text>
+
+  <!-- Mobile frame -->
+  <rect x="1062" y="160" width="300" height="752" rx="20" fill="#f4f6fb" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="1078" y="178" width="268" height="296" rx="12" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="1092" y="200" class="xs" font-weight="700">incomparable · business_loop · 闭环 否</text>
+  <rect x="1092" y="212" width="240" height="44" rx="7" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="1102" y="229" class="muted xs">1 · 已核验发布</text>
+  <text x="1102" y="246" class="ok-text xs" font-weight="700">已核验 · &lt;effectiveAt&gt;</text>
+
+  <rect x="1092" y="262" width="240" height="44" rx="7" fill="#eceafd" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="1102" y="279" class="muted xs">2 · 已保存比较</text>
+  <text x="1102" y="296" class="sec-text xs" font-weight="700">快照已留存（created）</text>
+
+  <rect x="1092" y="312" width="240" height="44" rx="7" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
+  <text x="1102" y="329" class="muted xs">3 · 已有可比结果</text>
+  <text x="1102" y="346" class="warn-text xs" font-weight="700">不可比较（0/3 指标达标）</text>
+
+  <rect x="1092" y="362" width="240" height="44" rx="7" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
+  <text x="1102" y="379" class="muted xs">4 · 待办完成</text>
+  <text x="1102" y="396" class="warn-text xs" font-weight="700">未完成 · 证据不足</text>
+
+  <rect x="1092" y="414" width="240" height="24" rx="6" fill="#4f46c5"/>
+  <text x="1212" y="430" text-anchor="middle" class="white xs" font-weight="600">调整对比范围（#comparison）</text>
+  <rect x="1092" y="442" width="116" height="22" rx="6" fill="#eef1f8" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="1150" y="457" text-anchor="middle" class="xs">补采样本</text>
+  <rect x="1216" y="442" width="116" height="22" rx="6" fill="#eef1f8" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="1274" y="457" text-anchor="middle" class="xs">采集助手补证</text>
+
+  <!-- Mobile D+7 Todo -->
+  <rect x="1078" y="490" width="268" height="196" rx="12" fill="#ffffff" stroke="#fcd34d" stroke-width="1"/>
+  <rect x="1092" y="504" width="76" height="18" rx="5" fill="#fef3c7"/>
+  <text x="1130" y="517" text-anchor="middle" class="warn-text xs" font-weight="700">到期可复测</text>
+  <text x="1092" y="538" class="xs" font-weight="600">官方 API · 实体 v&lt;N&gt;</text>
+  <text x="1092" y="556" class="muted xs">基线 [&lt;D0-14&gt;, &lt;D0&gt;)</text>
+  <text x="1092" y="572" class="muted xs">后窗 [&lt;D0+1&gt;, &lt;D0+8&gt;)（不含 D0）</text>
+  <text x="1092" y="592" class="muted xs">仅完整窗口且至少一项可比才核销</text>
+  <rect x="1092" y="608" width="240" height="28" rx="6" fill="#4f46c5"/>
+  <text x="1212" y="626" text-anchor="middle" class="white xs" font-weight="600">按冻结范围发起复测监测</text>
+  <rect x="1092" y="644" width="240" height="28" rx="6" fill="#eef1f8" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="1212" y="662" text-anchor="middle" class="xs" font-weight="600">预填基线与 D+7 窗口对比</text>
+
+  <!-- Mobile Legacy warning -->
+  <rect x="1078" y="702" width="268" height="188" rx="12" fill="#fffbeb" stroke="#fcd34d" stroke-width="1"/>
+  <text x="1092" y="724" class="warn-text xs" font-weight="700">历史旧版提示（role="note"）</text>
+  <text x="1092" y="746" class="warn-text xs">该历史快照曾标记闭环完成，但三项</text>
+  <text x="1092" y="762" class="warn-text xs">指标共同可判断题均不足 3 道。</text>
+  <text x="1092" y="782" class="muted xs">原 JSON / HTML 文件字节未修改。</text>
+  <text x="1092" y="802" class="muted xs">导出摘要（MD / HTML）同步提示</text>
+  <text x="1092" y="818" class="muted xs">证据不足，且不计当前可比完成。</text>
+  <rect x="1092" y="838" width="240" height="30" rx="6" fill="#ffffff" stroke="#fcd34d" stroke-width="1"/>
+  <text x="1212" y="857" text-anchor="middle" class="warn-text xs" font-weight="600">查看最新修订版（若有）</text>
+
+  <!-- PANEL C: Permissions & Strict Settlement Matrix -->
+  <rect x="32" y="962" width="1376" height="328" rx="14" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="56" y="990" class="h2">C · 核销匹配维度与角色权限边界（列表 / 详情 / JSON / HTML / 摘要保持一致）</text>
+
+  <!-- Left box: 7 matching dimensions -->
+  <rect x="56" y="1008" width="664" height="260" rx="10" fill="#fbfcfe" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="72" y="1032" class="h3">严格核销 7 维核对（任一不符均保持 todo 为 due，零新增运行/扣费）</text>
+  <text x="72" y="1056" class="sm">1. brandId 一致</text>
+  <text x="348" y="1056" class="sm">5. timezone 一致（IANA）</text>
+  <text x="72" y="1078" class="sm">2. publicationId 一致（非空）</text>
+  <text x="348" y="1078" class="sm">6. entityVersion 一致</text>
+  <text x="72" y="1100" class="sm">3. effectiveAt 精确瞬时一致</text>
+  <text x="348" y="1100" class="sm">7. 完整 D+7 窗口精确匹配：</text>
+  <text x="72" y="1122" class="muted sm">4. track 一致（model_api / consumer_ui）</text>
+  <text x="348" y="1122" class="muted sm">[D0-14, D0) 与 [D0+1, D0+8)（排除 D0）</text>
+  <rect x="72" y="1140" width="632" height="54" rx="8" fill="#fef2f2" stroke="#fecaca" stroke-width="1"/>
+  <text x="86" y="1161" class="danger xs" font-weight="700">禁止核销的反例</text>
+  <text x="86" y="1180" class="danger xs">包含 D0 · 错位窗口 · 仅结束日较晚 · 跨轨 · 不同时区/实体 · 其他发布 · 诊断复跑 · 未到期 · 不可比</text>
+  <rect x="72" y="1204" width="632" height="48" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="86" y="1225" class="ok-text xs" font-weight="700">允许核销且仅核销一次</text>
+  <text x="86" y="1242" class="ok-text xs">已到期 + 已核验发布 + 至少一项指标达探索门槛（含下降/不变）→ RETURNING id 原子核销并固定原快照</text>
+
+  <!-- Right box: Role permissions -->
+  <rect x="740" y="1008" width="644" height="260" rx="10" fill="#fbfcfe" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="756" y="1032" class="h3">角色权限矩阵（与 #339 / 报告授权一致）</text>
+
+  <rect x="756" y="1048" width="612" height="48" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="770" y="1069" class="sm" font-weight="700">owner / member</text>
+  <text x="770" y="1086" class="muted xs">可见四层状态、复测/提醒表单、不可比恢复入口（调范围/补采/采集助手/看回答）与快照下载</text>
+
+  <rect x="756" y="1104" width="612" height="48" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="770" y="1125" class="sm" font-weight="700">read_only / 跨组 platform admin</text>
+  <text x="770" y="1142" class="muted xs">仅可读四层状态、待办、排除项与关联快照；隐藏写表单/补采/采集助手链接；写接口返回 403 / 404</text>
+
+  <rect x="756" y="1160" width="612" height="48" rx="8" fill="#ffffff" stroke="#e1e6f2" stroke-width="1"/>
+  <text x="770" y="1181" class="sm" font-weight="700">outsider（组外账号）</text>
+  <text x="770" y="1198" class="muted xs">API 返回 HTTP 404，页面提示 NOT_FOUND，零泄露品牌/发布/快照/待办内容</text>
+
+  <rect x="756" y="1216" width="612" height="36" rx="8" fill="#eceafd" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="770" y="1238" class="sec-text xs" font-weight="600">键盘焦点：所有恢复链接/修订版链接带 focus-visible ring；调整范围聚焦 #comparison-heading</text>
+</svg>

@@ -30,7 +30,7 @@ import { ComparisonSummaryDetail, SnapshotLimitationsBlock, SnapshotScopeMeta } 
 import { PrintButton } from "./print-button";
 import { PublicationSelection, RetestMonitoringLink, TodoPrefillLink, type ComparisonPrefill } from "./publication-selection";
 import { ReportEntryPanel, type ReportPublicationOption } from "./report-entry-panel";
-import { readSavedWindows, suggestPublicationWindows } from "./window-observations";
+import { readSavedComparison, suggestPublicationWindows } from "./window-observations";
 import { m0StageGate } from "./m0-stage-gate";
 import { snapshotMetricLabels } from "./snapshot";
 import { sampleWindowLabels, snapshotReadHref, snapshotSamplesHref, SnapshotDenominators, SnapshotSampleResults } from "./snapshot-sample-section";
@@ -155,7 +155,7 @@ function SnapshotExclusions({
 }) {
   if (excluded.length === 0) return null;
   return (
-    <div className="mt-3 break-words">
+    <div role="region" aria-label={t("excludedHeading")} className="mt-3 break-words">
       <p className="font-medium">{t("excludedHeading")}</p>
       <ul className="mt-1 space-y-1 text-muted-foreground">
         {excluded.map((item) => {
@@ -169,6 +169,61 @@ function SnapshotExclusions({
           );
         })}
       </ul>
+    </div>
+  );
+}
+
+function SnapshotStatus({
+  snapshot, view, canWrite, t,
+}: {
+  snapshot: ReportSnapshotRow & { legacyLoopClaimed?: boolean };
+  view?: SnapshotView;
+  canWrite: boolean;
+  t: Awaited<ReturnType<typeof getTranslator<"reports">>>;
+}) {
+  const { brandId, grade, status, intent } = snapshot;
+  const comparable = view?.summary?.comparisons?.filter((metric) => metric.grade === "exploratory").length;
+  const historical = status === "superseded";
+  const insufficient = grade === "incomparable";
+  const legacy = snapshot.legacyLoopClaimed || view?.summary?.legacyLoopClaimed;
+  const adjustHref = `/dashboard/reports?brandId=${encodeURIComponent(brandId)}#comparison-heading`;
+  const stages = [
+    [t("stagePublication"), view?.execution.state === "verified" ? t("stageVerified")
+      : view?.execution.state === "diagnostic" ? t("publicationNoEffective") : t("stageUnknown")],
+    [t("stageComparison"), historical ? t("summaryStatusSuperseded") : t("stageSaved")],
+    [t("stageResult"), insufficient ? t("stageIncomparable")
+      : comparable ? t("stageQualified", { count: comparable }) : t("summaryGradeExploratory")],
+    [t("stageTodo"), !view ? t("stageUnknown") : !view.settledTodo ? t("stageUnsettled")
+      : historical || insufficient ? t("stageHistorical") : t("stageSettled")],
+  ];
+  return (
+    <div className="mt-3 space-y-2">
+      <dl className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4" data-report-stages="">
+        {stages.map(([label, value]) => (
+          <div key={label} className="min-w-0 rounded-lg border bg-muted/30 p-3 [overflow-wrap:anywhere]">
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="mt-1 font-medium">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {insufficient ? (
+        <p role="note" className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
+          {t(legacy ? "summaryLegacyIncomparableLoopNotice" : "stageInsufficient")}
+        </p>
+      ) : null}
+      {intent === "diagnostic" ? <p className="text-muted-foreground">{t("stageDiagnostic")}</p> : null}
+      {view?.revision ? (
+        <Link className={relatedClass} href={snapshotReadHref(brandId, view.revision.id)} prefetch={false}>
+          {t("stageRevision", { grade: view.revision.grade })}
+        </Link>
+      ) : null}
+      {insufficient && !historical && canWrite ? (
+        <div className="flex flex-wrap gap-2 print:hidden">
+          <Button asChild className={actionClass}><a href={adjustHref}>{t("stageAdjust")}</a></Button>
+          <Link className={relatedClass} href={`/dashboard/monitoring/capture?brandId=${brandId}`} prefetch={false}>{t("stageCapture")}</Link>
+          <Link className={relatedClass} href={`/dashboard/monitoring/answers?brandId=${brandId}`} prefetch={false}>{t("stageAnswers")}</Link>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -568,6 +623,7 @@ export default async function ReportsListPage({
               </dd>
             </div>
           </dl>
+          <SnapshotStatus snapshot={requestedSnapshot} view={focusedView} canWrite={canWriteFocused} t={t} />
           <SnapshotSourceNote source={focusedView?.source} t={t} />
           {focusedSummary ? (
             <ComparisonSummaryDetail summary={focusedSummary} locale={locale} t={t} />
@@ -800,20 +856,31 @@ export default async function ReportsListPage({
           <p className={emptyClass}>{t("empty")}</p>
         ) : (
           <ul className="space-y-3">
-            {result.retests.map((item) => (
-              <li key={item.id} className={itemClass}>
-                <p className="break-words font-medium">{item.kind} · {item.status} · {item.intent}</p>
-                <p className="mt-1 break-all text-muted-foreground">{item.id}</p>
-                {canWrite && readSavedWindows(item.comparisonJson) && !openRetests.has(item.id)
-                  && (item.status === "completed" || item.status === "inconclusive") ? (
-                  <form action={generateSavedSnapshotAction} className="mt-3">
-                    <input type="hidden" name="brandId" value={brandId} />
-                    <input type="hidden" name="retestId" value={item.id} />
-                    <Button type="submit" variant="outline" className={actionClass}>{t("generateSnapshot")}</Button>
-                  </form>
-                ) : null}
-              </li>
-            ))}
+            {result.retests.map((item) => {
+              const saved = readSavedComparison(item.comparisonJson);
+              return (
+                <li key={item.id} className={itemClass}>
+                  <p className="break-words font-medium">{item.kind} · {item.status} · {item.intent}</p>
+                  <p className="mt-1 break-all text-muted-foreground">{item.id}</p>
+                  {saved ? (
+                    <p className="mt-2 break-words">
+                      {t("stageSaved")} · {saved.windows.before.start} – {saved.windows.before.endExclusive}
+                      {" / "}{saved.windows.after.start} – {saved.windows.after.endExclusive} · {item.timezone}
+                      {saved.grade ? ` · ${t(saved.grade === "exploratory" ? "summaryGradeExploratory" : "summaryGradeIncomparable")}` : null}
+                      {item.intent === "diagnostic" ? ` · ${t("stageDiagnostic")}` : null}
+                    </p>
+                  ) : null}
+                  {canWrite && saved && !openRetests.has(item.id)
+                    && (item.status === "completed" || item.status === "inconclusive") ? (
+                    <form action={generateSavedSnapshotAction} className="mt-3">
+                      <input type="hidden" name="brandId" value={brandId} />
+                      <input type="hidden" name="retestId" value={item.id} />
+                      <Button type="submit" variant="outline" className={actionClass}>{t("generateSnapshot")}</Button>
+                    </form>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
@@ -825,7 +892,9 @@ export default async function ReportsListPage({
         ) : (
           <ul className="space-y-3">
             {result.todos.map((item) => {
-              const statusLabel = item.status === "due"
+              const original = item.completedSnapshot;
+              const historical = original && (original.status === "superseded" || !original.loopCompleted);
+              const statusLabel = historical ? t("stageHistorical") : item.status === "due"
                 ? t("todoStatusDue")
                 : item.status === "done"
                   ? t("todoStatusDone")
@@ -838,7 +907,7 @@ export default async function ReportsListPage({
                 ? item.dueAt
                 : formatDateTime(locale, dueDate, item.timezone);
               const pub = item.publication;
-              const verifiedPub = pub && pub.effectiveAt
+              const verifiedPub = pub && item.windows && pub.effectiveAt
                 && (pub.status === "verified_public" || pub.status === "verified_manual")
                 ? pub
                 : null;
@@ -904,10 +973,23 @@ export default async function ReportsListPage({
                       })}
                     </p>
                   ) : null}
+                  {item.windows && item.entityVersion ? (
+                    <p className="break-words text-muted-foreground">{t("stageWindows", {
+                      version: item.entityVersion, before: item.windows.before.start, beforeEnd: item.windows.before.endExclusive,
+                      after: item.windows.after.start, afterEnd: item.windows.after.endExclusive,
+                    })}</p>
+                  ) : null}
+                  {item.status === "due" ? <p className="text-muted-foreground">{t("stageDueRule")}</p> : null}
+                  {original?.grade === "incomparable" ? <p role="note">{t("summaryLegacyIncomparableLoopNotice")}</p> : null}
+                  {original?.revision ? (
+                    <Link className={relatedClass} href={snapshotReadHref(brandId, original.revision.id)} prefetch={false}>
+                      {t("stageRevision", { grade: original.revision.grade })}
+                    </Link>
+                  ) : null}
                   {item.status === "done" && item.completedSnapshot && completedSnapshotHref ? (
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <p className="break-words text-muted-foreground">
-                        {t("todoCompletedSnapshot", { grade: item.completedSnapshot.grade })}
+                        {t(historical ? "stageHistoricalLink" : "todoCompletedSnapshot", { grade: item.completedSnapshot.grade })}
                       </p>
                       <Link
                         href={completedSnapshotHref}
@@ -979,6 +1061,7 @@ export default async function ReportsListPage({
                   {t("snapshotStatus", { status: item.status })}
                   {item.predecessorId ? ` · ${t("snapshotPrevious", { id: item.predecessorId })}` : ""}
                 </p>
+                <SnapshotStatus snapshot={item} view={view} canWrite={canWrite} t={t} />
                 <SnapshotSourceNote source={view?.source ?? result.sources[item.id]} t={t} />
                 {view?.summary ? <SnapshotScopeMeta summary={view.summary} t={t} /> : null}
                 <SnapshotReading id={item.id} brandId={brandId} view={view} locale={locale} t={t} />

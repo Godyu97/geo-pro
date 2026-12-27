@@ -340,7 +340,10 @@ for (const kind of ["sqlite", "postgresql"]) {
       afterStart: "2026-11-08",
     }, clock);
     assert.equal(saved.error, undefined);
-    assert.equal(saved.loopCompleted, true);
+    // The chosen UTC-12 time zone differs from the frozen Shanghai protocol.
+    assert.equal(saved.grade, "incomparable");
+    assert.equal(saved.retest.status, "inconclusive");
+    assert.equal(saved.loopCompleted, false);
     assert.equal(saved.retest.ownerId, owner);
     assert.equal(saved.retest.publicationId, publicationId);
 
@@ -371,6 +374,11 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(openedByMember.error, undefined);
     const firstJson = openedByMember.json;
     const firstHtml = openedByMember.html;
+    assert.equal(generated.loopCompleted, false);
+    assert.equal(generated.snapshot.loopCompleted, 0);
+    assert.equal(JSON.parse(firstJson).loop_completed, false);
+    assert.match(firstHtml, /Loop completed: false/);
+    assert.equal((await listReports(db, member, brandId, 20, options)).todos[0].status, "due");
 
     // 4. Member saves next-round decision; decidedBy records member while ownerId stays brand owner
     const decisionClock = () => "2026-11-26T03:00:00.000Z";

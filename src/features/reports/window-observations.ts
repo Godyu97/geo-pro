@@ -14,9 +14,11 @@ const savedWindows = z.object({
 const savedRecord = z.object({
   source: z.literal("saved-observations"),
   windows: savedWindows,
+  grade: z.enum(["exploratory", "incomparable"]).optional(),
 });
 
 export type SavedWindows = z.infer<typeof savedWindows>;
+export type SavedComparisonMeta = { windows: SavedWindows; grade: "exploratory" | "incomparable" | null };
 
 export function suggestPublicationWindows(
   publication: { status: PublicationStatus; effectiveAt: string | null },
@@ -96,14 +98,18 @@ export function windowObservationsQuery(
   };
 }
 
-export function readSavedWindows(comparisonJson: string | null): SavedWindows | null {
+export function readSavedComparison(comparisonJson: string | null): SavedComparisonMeta | null {
   if (!comparisonJson) return null;
   try {
     const parsed = savedRecord.safeParse(JSON.parse(comparisonJson));
-    return parsed.success ? parsed.data.windows : null;
+    return parsed.success ? { windows: parsed.data.windows, grade: parsed.data.grade ?? null } : null;
   } catch {
     return null;
   }
+}
+
+export function readSavedWindows(comparisonJson: string | null): SavedWindows | null {
+  return readSavedComparison(comparisonJson)?.windows ?? null;
 }
 
 const progressRecord = z.object({

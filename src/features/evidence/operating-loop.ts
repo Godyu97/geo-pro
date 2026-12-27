@@ -422,11 +422,15 @@ export function evaluateOperatingLoop(
     publicComparableSnapshots.length > 0 ? publicComparableSnapshots : comparableBusinessSnapshots,
     (s) => s.createdAt,
   );
-  const diagnosticOnlySnapshots = activeSnapshotsIn28d.filter(
-    (s) => s.intent === "diagnostic" || s.loopCompleted === 0 || !s.publicationId || !s.effectiveAt,
-  );
   const incomparableBusinessSnapshots = activeSnapshotsIn28d.filter(
-    (s) => s.intent === "business_loop" && s.loopCompleted === 1 && s.grade === "incomparable",
+    (s) => s.intent === "business_loop"
+      && s.grade === "incomparable"
+      && s.publicationId !== null
+      && s.effectiveAt !== null,
+  );
+  const diagnosticOnlySnapshots = activeSnapshotsIn28d.filter(
+    (s) => s.intent === "diagnostic" || !s.publicationId || !s.effectiveAt
+      || (s.loopCompleted === 0 && s.grade !== "incomparable"),
   );
   const latestAnySnapshot = latestBy(activeSnapshotsIn28d, (s) => s.createdAt);
   const stage5Status: LoopStageStatus = comparableBusinessSnapshots.length > 0

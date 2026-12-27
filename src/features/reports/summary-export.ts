@@ -201,6 +201,7 @@ export type ComparisonSummaryData = {
   grade: "exploratory" | "incomparable";
   intent: "business_loop" | "diagnostic";
   loopCompleted: boolean;
+  legacyLoopClaimed: boolean;
   track: string | null;
   timezone: string;
   createdAt: string;
@@ -265,7 +266,9 @@ export function extractComparisonSummaryData(input: SnapshotSummaryInput): Compa
 
   const grade = doc?.grade ?? input.grade;
   const intent = doc?.intent ?? input.intent;
-  const loopCompleted = doc?.loop_completed ?? input.loopCompleted;
+  const rawLoopCompleted = doc?.loop_completed ?? input.loopCompleted;
+  const legacyLoopClaimed = rawLoopCompleted && grade === "incomparable";
+  const loopCompleted = rawLoopCompleted && grade !== "incomparable";
   const sourceMissing = input.sourceMissing || Boolean(doc?.source_missing);
 
   const comparisons: SummaryMetricComparison[] | null = doc?.comparisons
@@ -312,6 +315,7 @@ export function extractComparisonSummaryData(input: SnapshotSummaryInput): Compa
 
   const rawLimitations = (doc?.limitations ?? [])
     .map((line) => line.trim())
+    .filter((line) => !(legacyLoopClaimed && (line === zhCN.reports.snapshotLoopObservation || line === en.reports.snapshotLoopObservation)))
     .filter((line) => line.length > 0 && (!input.share || !hasGuaranteeCopy(line)));
 
   const brandName = doc?.brand?.name?.trim() || input.brandName;
@@ -328,6 +332,7 @@ export function extractComparisonSummaryData(input: SnapshotSummaryInput): Compa
     grade,
     intent,
     loopCompleted,
+    legacyLoopClaimed,
     track: input.track ?? inferTrackFromEvidence(doc?.evidence),
     timezone: doc?.timezone?.trim() || input.timezone,
     createdAt: doc?.created_at?.trim() || input.createdAt,
@@ -344,7 +349,7 @@ export function extractComparisonSummaryData(input: SnapshotSummaryInput): Compa
     comparisons: comparisons && comparisons.length > 0 ? comparisons : null,
     legacyMetric: doc?.metric ?? null,
     limitations: rawLimitations,
-    nextAction: doc?.next_action?.trim() || null,
+    nextAction: legacyLoopClaimed ? null : doc?.next_action?.trim() || null,
     sourceMissing,
     missingObservationCount: input.missingObservationCount,
     ...(input.share ? { share: input.share } : {}),
@@ -420,6 +425,10 @@ function buildEffectiveLimitations(
   if (!lines.includes(causalityLine)) lines.push(causalityLine);
   const missingLine = formatSourceMissingText(data.sourceMissing, data.missingObservationCount, t);
   if (missingLine && !lines.includes(missingLine)) lines.push(missingLine);
+  if (data.legacyLoopClaimed) {
+    const legacyLine = t("summaryLegacyIncomparableLoopNotice");
+    if (!lines.includes(legacyLine)) lines.push(legacyLine);
+  }
   return lines;
 }
 

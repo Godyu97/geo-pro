@@ -6,19 +6,23 @@ import {
   generateReport,
   listReports,
   readSnapshot,
+  readSnapshotSummaryInput,
+  readFocusedSnapshot,
 } from "../../src/features/reports/commands.ts";
-import { computeD7DueAt, isD7WindowNotDue } from "../../src/features/reports/rules.ts";
+import { computeD7DueAt, isD7WindowNotDue, matchesD7TodoSettlement, expectedD7WindowBounds } from "../../src/features/reports/rules.ts";
 import {
   generateSavedSnapshot,
   requestSavedComparison,
   requestSavedReminder,
+  reviseSavedSnapshot,
 } from "../../src/features/reports/saved-retest.ts";
 import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import { ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { queryWithParameters } from "../../src/lib/db/connection.ts";
 import { testDatabase } from "../maintenance/helpers.mjs";
 import { seedVerifiedPublication } from "./publication-fixture.mjs";
-import { saveComparisonFixture } from "./saved-observations.mjs";
+import { extractComparisonSummaryData, renderComparisonSummaryMarkdown, renderComparisonSummaryHtml } from "../../src/features/reports/summary-export.ts";
+import { correctRecommendation, saveComparisonFixture } from "./saved-observations.mjs";
 
 const storageEnv = {
   S3_ENDPOINT: "http://127.0.0.1:9",
@@ -138,6 +142,34 @@ test("computeD7DueAt honors brand timezone calendar days", () => {
     afterEndExclusiveMs: Date.parse("2026-11-15T16:00:00.000Z"),
     nowIso: "2026-11-15T16:00:00.000Z",
   }), false);
+});
+
+test("D+7 matches every frozen dimension and all four boundaries across a DST change", () => {
+  const scope = {
+    brandId: randomUUID(), publicationId: randomUUID(), effectiveAt: "2026-10-30T10:00:00.000Z",
+    track: "model_api", timezone: "America/Los_Angeles", entityVersion: 1,
+  };
+  const dueAt = "2026-11-07T08:00:00.000Z";
+  const bounds = expectedD7WindowBounds(scope.effectiveAt, scope.timezone);
+  assert.equal(bounds.after.start, Date.parse("2026-10-31T07:00:00Z"));
+  assert.equal(bounds.after.endExclusive, Date.parse(dueAt));
+  const todo = { ...scope, dueAt };
+  const snapshot = { ...scope, bounds, intent: "business_loop", grade: "exploratory", loopCompleted: true };
+  const matches = (changes, nowIso = dueAt) => matchesD7TodoSettlement({ todo, snapshot: { ...snapshot, ...changes }, nowIso });
+  assert.ok(matches({}));
+  assert.ok(!matches({}, "2026-11-07T07:59:59.999Z"));
+  for (const change of [
+    { brandId: randomUUID() }, { publicationId: randomUUID() }, { effectiveAt: "2026-10-30T10:00:01Z" },
+    { track: "consumer_ui" }, { timezone: "America/Vancouver" }, { entityVersion: 2 },
+    { intent: "diagnostic" }, { grade: "incomparable" }, { loopCompleted: false },
+  ]) assert.equal(matches(change), false);
+  for (const side of ["before", "after"]) {
+    for (const edge of ["start", "endExclusive"]) {
+      const moved = structuredClone(bounds);
+      moved[side][edge] += edge === "start" ? -86400000 : 86400000;
+      assert.equal(matches({ bounds: moved }), false, side + edge);
+    }
+  }
 });
 
 for (const kind of ["sqlite", "postgresql"]) {
@@ -277,31 +309,67 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(dueTodo.progress.remainingFullDays, 0);
     assert.equal(dueTodo.progress.progressOnly, false);
 
-    // 4. Submit same-scope comparison and generate snapshot at t1; verify todo completion echo and zero auto-charge.
-    const saved = await requestSavedComparison(db, owner, {
-      brandId,
-      operationId: randomUUID(),
-      intent: "business_loop",
-      track: "model_api",
-      timezone: "Asia/Shanghai",
-      beforeStart: "2026-10-25",
-      beforeEnd: "2026-11-08",
-      afterStart: "2026-11-09",
-      afterEnd: "2026-11-16",
-      publicationId,
-      locale: "zh-CN",
-    }, () => t1);
-    assert.equal(saved.error, undefined);
-    assert.equal(saved.loopCompleted, true);
+    const compare = {
+      brandId, intent: "business_loop", track: "model_api", timezone: "Asia/Shanghai",
+      beforeStart: "2026-10-25", beforeEnd: "2026-11-08", afterStart: "2026-11-09", afterEnd: "2026-11-16",
+      publicationId, locale: "zh-CN",
+    };
+    async function save(overrides = {}) {
+      const input = { ...compare, operationId: randomUUID(), ...overrides };
+      const saved = await requestSavedComparison(db, owner, input, () => t1);
+      assert.equal(saved.error, undefined);
+      const generate = { brandId, operationId: randomUUID(), retestId: saved.retest.id, locale: "zh-CN" };
+      const generated = await generateSavedSnapshot(db, owner, generate, () => t1, optionsAt(t1));
+      assert.equal(generated.error, undefined);
+      assert.equal(generated.loopCompleted, saved.loopCompleted);
+      assert.equal(generated.snapshot.grade, saved.grade);
+      const replay = await requestSavedComparison(db, owner, input, () => t1);
+      assert.equal(replay.loopCompleted, saved.loopCompleted);
+      assert.equal(replay.retest.id, saved.retest.id);
+      const again = await generateSavedSnapshot(db, owner, generate, () => t1, optionsAt(t1));
+      assert.equal(again.snapshot.id, generated.snapshot.id);
+      assert.equal(again.loopCompleted, saved.loopCompleted);
+      return generated;
+    }
 
-    const generated = await generateSavedSnapshot(db, owner, {
-      brandId,
-      operationId: randomUUID(),
-      retestId: saved.retest.id,
-      locale: "zh-CN",
-    }, () => t1, optionsAt(t1));
-    assert.equal(generated.error, undefined);
+    // A comparable diagnostic or a wider window must not clear the reminder.
+    assert.equal((await save({ intent: "diagnostic" })).loopCompleted, false);
+    assert.equal((await save({ afterEnd: "2026-11-17" })).grade, "exploratory");
+    assert.equal((await listReports(db, owner, brandId, 20, optionsAt(t1))).todos[0].status, "due");
+
+    // Drop below three assessable questions on both previously comparable metrics.
+    const observationId = fixtureData.before.samples[0].observationId;
+    await correctRecommendation(db, observationId, { mentioned: "unknown", recommended: "unknown" });
+    const incomplete = await save();
+    assert.equal(incomplete.grade, "incomparable");
+    assert.equal(incomplete.loopCompleted, false);
+    const stored = await readSnapshot(db, owner, incomplete.snapshot.id, optionsAt(t1));
+    assert.equal(JSON.parse(stored.json).loop_completed, false);
+    assert.match(stored.html, /Loop completed: false/);
+    assert.doesNotMatch(stored.html, /0[.]0pp/);
+    const { summaryInput } = await readSnapshotSummaryInput(db, owner, incomplete.snapshot.id, optionsAt(t1));
+    const summary = extractComparisonSummaryData(summaryInput);
+    assert.equal(summary.loopCompleted, false);
+    assert.ok(summary.comparisons.every((metric) => metric.deltaPp === null && metric.commonQueryCount < 3));
+    const legacy = { ...summaryInput, document: { ...summaryInput.document, loop_completed: true } };
+    assert.equal(extractComparisonSummaryData(legacy).loopCompleted, false);
+    assert.match(renderComparisonSummaryMarkdown(legacy, "zh-CN"), /旧快照曾标记/);
+    assert.match(renderComparisonSummaryHtml(legacy, "en"), /Completion is unsupported/);
+    const pending = await listReports(db, owner, brandId, 20, optionsAt(t1));
+    assert.equal(pending.todos[0].status, "due");
+    assert.equal(pending.todos[0].completedSnapshot, null);
+    assert.equal(pending.snapshots.find((row) => row.id === incomplete.snapshot.id).loopCompleted, 0);
+
+    // Mention alone qualifies. Its decline is an observation, not a reason to block settlement.
+    await correctRecommendation(db, observationId, { mentioned: "true", recommended: "unknown" });
+    const generated = await save();
     const snapshotId = generated.snapshot.id;
+    assert.equal(generated.loopCompleted, true);
+    const { view } = await readFocusedSnapshot(db, owner, { brandId, snapshotId }, optionsAt(t1));
+    assert.equal(view.settledTodo, true);
+    assert.equal(view.conclusions.mention_rate, "declined");
+    assert.equal(view.comparisons.recommendation_rate.delta_pp, null);
+    assert.equal(view.comparisons.official_site_citation_rate.delta_pp, null);
 
     const afterCounts = await counts();
     assert.equal(afterCounts.runs, initialCounts.runs, "no automatic monitoring run");
@@ -318,6 +386,41 @@ for (const kind of ["sqlite", "postgresql"]) {
 
     const snap = await readSnapshot(db, owner, snapshotId, optionsAt(t1));
     assert.equal(snap.error, undefined);
+
+    await correctRecommendation(db, observationId, { mentioned: "unknown", recommended: "unknown" });
+    const revised = await reviseSavedSnapshot(db, owner, {
+      brandId, snapshotId, operationId: randomUUID(), locale: "zh-CN",
+    }, () => t1, optionsAt(t1));
+    assert.equal(revised.snapshot.grade, "incomparable");
+    assert.equal(revised.snapshot.loopCompleted, 0);
+    assert.equal((await readSnapshot(db, owner, snapshotId, optionsAt(t1))).json, snap.json);
+    const history = (await listReports(db, owner, brandId, 20, optionsAt(t1))).todos[0].completedSnapshot;
+    assert.equal(history.id, snapshotId);
+    assert.equal(history.revision.id, revised.snapshot.id);
+    assert.equal(history.revision.grade, "incomparable");
+
+    // A second correction recovers comparability without moving the original settlement.
+    await correctRecommendation(db, observationId, { mentioned: "true", recommended: "unknown" });
+    for (const sample of fixtureData.after.samples.slice(1, 3)) {
+      await correctRecommendation(db, sample.observationId, { mentioned: "true", recommended: "unknown" });
+    }
+    const correction = { brandId, snapshotId: revised.snapshot.id, operationId: randomUUID(), locale: "en" };
+    const recovered = await reviseSavedSnapshot(db, owner, correction, () => t1, optionsAt(t1));
+    assert.equal(recovered.loopCompleted, true);
+    const replay = await reviseSavedSnapshot(db, owner, correction, () => t1, optionsAt(t1));
+    assert.equal(replay.snapshot.id, recovered.snapshot.id);
+    assert.equal(replay.loopCompleted, true);
+    const active = await readFocusedSnapshot(db, owner, { brandId, snapshotId: recovered.snapshot.id }, optionsAt(t1));
+    assert.equal(active.view.conclusions.mention_rate, "unchanged");
+    assert.equal(active.view.comparisons.mention_rate.delta_pp, 0);
+    assert.equal(active.view.settledTodo, false);
+    const original = await readFocusedSnapshot(db, owner, { brandId, snapshotId }, optionsAt(t1));
+    assert.equal(original.view.revision.id, recovered.snapshot.id);
+    assert.equal(original.view.settledTodo, true);
+    const finalCounts = await counts();
+    assert.equal(finalCounts.runs, initialCounts.runs);
+    assert.equal(finalCounts.attempts, initialCounts.attempts);
+    assert.equal(finalCounts.charges, initialCounts.charges);
 
     // 5. Permissions: read_only & cross-group admin can read done todo + snapshot; writes rejected; outsider gets NOT_FOUND.
     for (const [viewer, expectedWriteError] of [

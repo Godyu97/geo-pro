@@ -19,7 +19,7 @@ import {
 } from "../evidence/search-eligibility.ts";
 import { draftContent, primaryTypes } from "../prompts/contracts.ts";
 import { reportTrackSchema, type GenerateReportInput } from "./contracts.ts";
-import { compareWindows } from "./rules.ts";
+import { compareWindows, resolveComparisonGrade } from "./rules.ts";
 import { windowInstant } from "./window-observations.ts";
 
 export const snapshotMetrics = ["mention_rate", "recommendation_rate", "official_site_citation_rate"] as const;
@@ -384,3 +384,7 @@ export async function loadSnapshotComparisons(
 }
 
 export type SnapshotComparisons = Awaited<ReturnType<typeof loadSnapshotComparisons>>;
+
+export function snapshotGrade(metrics: SnapshotComparisons) {
+  return resolveComparisonGrade(snapshotMetrics.map((key) => metrics.comparisons[key].result.grade));
+}
