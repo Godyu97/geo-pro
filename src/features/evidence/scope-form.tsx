@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import type { AnswerListFilter } from "./answer-list";
+import type { AnswerListFilter, evidenceFilterKeys } from "./answer-list";
 import { citationSetStates } from "./contracts";
 import { KeywordField } from "./keyword-field";
 import type { OverviewPayload } from "./overview-cache";
@@ -98,6 +98,11 @@ export function conditionScopeLabel(
 
 export type AnswerListForm = {
   filter: AnswerListFilter;
+  evidenceFields: ReadonlyArray<{
+    name: (typeof evidenceFilterKeys)[number];
+    label: string;
+    options: ReadonlyMap<string, string>;
+  }>;
   clusters: ReadonlyArray<{ id: string; label: string }>;
   labels: {
     keyword: string;
@@ -330,10 +335,24 @@ export function OverviewScopeForm({
               ))}
             </select>
           </label>
+          {list.evidenceFields.map(({ name, label, options }) => (
+            <label key={name} className="w-full min-w-0 max-w-full break-words text-sm sm:w-auto">
+              <span className="mb-1 block text-muted-foreground">{label}</span>
+              <select
+                name={name}
+                key={list.filter[name] ?? ""}
+                defaultValue={list.filter[name] ?? ""}
+                className={`${fieldClass} max-w-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`}
+              >
+                <option value="">{list.labels.any}</option>
+                {Array.from(options, ([value, text]) => <option key={value} value={value}>{text}</option>)}
+              </select>
+            </label>
+          ))}
         </>
       ) : null}
       <div className="flex items-end">
-        <Button type="submit" variant="outline" className="h-auto max-w-full whitespace-normal">{t("applyFilters")}</Button>
+        <Button type="submit" variant={list ? "default" : "outline"} className={list ? "min-h-10 max-w-full whitespace-normal" : "h-auto max-w-full whitespace-normal"}>{t("applyFilters")}</Button>
       </div>
       {list ? <p id="answer-keyword-hint" className="basis-full break-words text-xs leading-5 text-muted-foreground">{list.labels.keywordHint}</p> : null}
       <p id="overview-region-hint" className="basis-full break-words text-xs leading-5 text-muted-foreground">{t("regionHint")}</p>

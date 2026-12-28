@@ -18,7 +18,6 @@ import { EvidenceDao } from "./dao.ts";
 import {
   aggregateOverviewMetrics,
   answerProtocolQuality,
-  answerQuality,
   capabilityIsExpired,
   latestCompleteCapture,
   ownedPageJudgement,
@@ -441,7 +440,8 @@ async function readOverviewForOwner(
     ...trendPlans.map(plan => plan.setId),
   ]);
   const typeByQuestionId = new Map<string, QuestionType>();
-  const samples: OverviewSample[] = [];
+  type ListFacts = Pick<OverviewPayload["answers"][number], "networkTrigger" | "eligibility" | "analysisRuleVersion">;
+  const samples: (OverviewSample & ListFacts)[] = [];
   const coverageAnswers: CoverageAnswer[] = [];
   const captured: Array<{ capturedAt: string; evidenceState: string }> = [];
   const primaryRows: Array<{ row: ScopedRow; questionKey: string; type: QuestionType }> = [];
@@ -522,12 +522,10 @@ async function readOverviewForOwner(
       "tool_execution_failed",
       "cache_substituted",
     ]);
-    const nonOfficialQuality = frozenOfficial ? null : answerProtocolQuality(coverageAnswer);
-    const protocolQualified = frozenOfficial
-      ? answerQuality(coverageAnswer).qualified
-      : consumer && (coverageAnswer.searchRequired || coverageAnswer.newSessionRequired)
-        ? nonOfficialQuality?.qualified
-        : (nonOfficialQuality?.ineligibleReasons.some((reason) => conflictReasons.has(reason)) ? false : undefined);
+    const quality = answerProtocolQuality(coverageAnswer);
+    const protocolQualified = frozenOfficial || (consumer && (coverageAnswer.searchRequired || coverageAnswer.newSessionRequired))
+      ? quality.qualified
+      : (quality.ineligibleReasons.some((reason) => conflictReasons.has(reason)) ? false : undefined);
     const isCompleteOrContested = row.observation.evidenceState === "complete" || row.observation.evidenceState === "contested";
     if (primaryTypes.has(type)) {
       const tracker = nonEligiblePrimaryByQuestion.get(questionKey) ?? { hasCompleteOrContested: false, hasDraftOrIncomplete: false };
@@ -535,7 +533,10 @@ async function readOverviewForOwner(
       else if (!isCompleteOrContested) tracker.hasDraftOrIncomplete = true;
       nonEligiblePrimaryByQuestion.set(questionKey, tracker);
     }
-    const sample: OverviewSample = {
+    const sample: OverviewSample & ListFacts = {
+      networkTrigger: quality.effectiveTrigger,
+      eligibility: quality.qualified ? "included" : "excluded",
+      analysisRuleVersion: row.analysisRuleVersion,
       observationId: row.observation.id,
       questionKey,
       questionText: row.observation.questionText,
@@ -887,6 +888,9 @@ async function readOverviewForOwner(
       observationId: item.observationId,
       questionKey: item.questionKey,
       questionText: item.questionText,
+      networkTrigger: item.networkTrigger,
+      eligibility: item.eligibility,
+      analysisRuleVersion: item.analysisRuleVersion,
       frozenQuestion: frozenQuestions.get(item.observationId) ?? null,
       sourceMode: item.sourceMode,
       region: item.region,

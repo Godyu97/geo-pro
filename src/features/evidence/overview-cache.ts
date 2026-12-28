@@ -9,7 +9,7 @@ import { networkModes } from "../capabilities/contracts.ts";
 import { priorityBuckets, taskStatuses } from "../optimization/contracts.ts";
 import { networkTriggers, sourceModes, triStateSchema } from "./contracts.ts";
 import { analysisRuleVersion } from "./rules.ts";
-import { frozenQuestionSchema } from "./answer-list.ts";
+import { eligibilitySchema, frozenQuestionSchema } from "./answer-list.ts";
 import {
   officialChannelScopeSchema,
   officialConditionScopeSchema,
@@ -18,7 +18,7 @@ import {
   type OverviewScope,
 } from "./overview-contracts.ts";
 
-export const overviewRuleVersion = "s-m0-07-v14";
+export const overviewRuleVersion = "s-m0-07-v15";
 export const overviewCacheTtlSeconds = 60;
 const chunkChars = 3500;
 const indexLimit = 30;
@@ -209,6 +209,9 @@ export const overviewPayloadSchema = z.object({
     observationId: z.string(),
     questionKey: z.string(),
     questionText: z.string(),
+    networkTrigger: z.enum(networkTriggers),
+    eligibility: eligibilitySchema,
+    analysisRuleVersion: z.string().nullable(),
     frozenQuestion: frozenQuestionSchema.extend({ version: z.number().int().positive() }).nullable(),
     sourceMode: z.enum(sourceModes),
     region: z.string(),

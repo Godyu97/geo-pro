@@ -100,7 +100,12 @@ test("return query keeps list filters and the original scope", () => {
     to: "2026-11-20T23:59:59.999Z",
   };
   const frozenQuestion = { promptSetId: randomUUID(), questionId: randomUUID() };
-  const filter = { q: "安装&维护", cluster: clusterId, frozenQuestion, mentioned: "true", recommended: "unknown", officialSiteCited: "false", citationSetState: "complete", observedRegion: "SG" };
+  for (const [key, invalid] of [["networkTrigger", "on"], ["eligibility", "true"], ["analysisRuleVersion", "<v1>"]]) {
+    assert.equal(answerListFiltersFromSearch({ [key]: invalid }).success, false);
+    assert.equal(answerListFiltersFromSearch({ [key]: [invalid, ""] }).success, false);
+    assert.equal(answerListFilterActive(answerListFiltersFromSearch({ [key]: "" }).data), false);
+  }
+  const filter = { networkTrigger: "unknown", eligibility: "excluded", analysisRuleVersion: "s-m0-06-v1", q: "安装&维护", cluster: clusterId, frozenQuestion, mentioned: "true", recommended: "unknown", officialSiteCited: "false", citationSetState: "complete", observedRegion: "SG" };
   const href = answerListPath("/dashboard/monitoring/answers", scope, filter);
   const params = Object.fromEntries(new URL(href, "http://localhost").searchParams.entries());
   assert.equal(params.track, "model_api");
@@ -140,6 +145,7 @@ test("return query keeps list filters and the original scope", () => {
   const rows = [
     item({
       questionText: "如何安装&维护这个设备",
+      networkTrigger: "unknown", eligibility: "excluded", analysisRuleVersion: "s-m0-06-v1",
       clusterId,
       frozenQuestion,
       mentioned: "true",
@@ -212,7 +218,7 @@ async function insertObservation(db, row) {
     id, observation_id, brand_id, version, entity_version, rule_version, mentioned, recommended,
     official_site_cited, evidence_span, status, revised_from, reason, reviewer_id, created_at
   ) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?, NULL, 'classified', NULL, NULL, NULL, ?)`, [
-    randomUUID(), row.id, row.brandId, analysisRuleVersion, row.mentioned, row.recommended, row.officialSiteCited, time,
+    randomUUID(), row.id, row.brandId, row.ruleVersion ?? analysisRuleVersion, row.mentioned, row.recommended, row.officialSiteCited, time,
   ]);
 }
 
@@ -415,7 +421,7 @@ for (const kind of ["sqlite", "postgresql"]) {
     const unassigned = randomUUID();
     const foreign = randomUUID();
     const rows = [
-      { id: install, questionText: "如何安装这个设备", answerText: "按说明书固定", mentioned: "true", recommended: "true", officialSiteCited: "false" },
+      { id: install, ruleVersion: "s-m0-06-v1", questionText: "如何安装这个设备", answerText: "按说明书固定", mentioned: "true", recommended: "true", officialSiteCited: "false" },
       { id: maintain, questionText: "日常维护怎么做", answerText: "定期清洁", mentioned: "true", recommended: "false", officialSiteCited: "true" },
       { id: budget, questionText: "预算大概多少", answerText: "暂无明确报价", mentioned: "true", recommended: "unknown", officialSiteCited: "false" },
       { id: parts, questionText: "配件是否通用", answerText: "需要核对密封圈型号", mentioned: "unknown", recommended: "true", officialSiteCited: "unknown" },
@@ -474,6 +480,8 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(filterAnswerList(detailed, { recommended: "false" }).some((row) => row.observationId === budget), false);
     assert.deepEqual(filterAnswerList(detailed, { q: "密封圈" }).map((row) => row.observationId), [parts]);
     assert.equal(overview.sampleCount, 5);
+    assert.deepEqual(filterAnswerList(detailed, { analysisRuleVersion: "s-m0-06-v1" }).map((a) => a.observationId), [install]);
+    assert.equal(filterAnswerList(detailed, { analysisRuleVersion }).length, 4);
     assert.equal(overview.answers.length, 5);
 
     const built = answerListContextQuery(owner, brand, [install]);

@@ -9,6 +9,7 @@ import { getLocale, getMessages, getTranslator } from "@/lib/i18n/server";
 import { brandIntakeOrigin } from "@/features/brands/intake";
 import { ApplyMockEvidenceButton } from "@/features/functional-mock/run-buttons";
 import { workspaceBrandViewer } from "../team-access/brand-scope";
+import { WorkspaceFragmentFocus } from "@/components/layout/workspace-fragment-focus";
 import { Button } from "@/components/ui/button";
 import {
   answerListFilterActive,
@@ -227,7 +228,34 @@ export default async function EvidenceAnswersPage({
   const selectionBlocked = answerList.channelSelectionRequired
     || answerList.conditionSelectionRequired
     || answerList.conditionNotFound;
+  const versions = new Set(rows.flatMap(({ analysisRuleVersion }) => analysisRuleVersion ? [analysisRuleVersion] : []));
+  if (filters.data.analysisRuleVersion) versions.add(filters.data.analysisRuleVersion);
+  const evidenceFields = [
+    {
+      name: "networkTrigger",
+      label: t("searchTrigger"),
+      options: new Map([
+        ["triggered", te("networkTriggerTriggered")],
+        ["not_triggered", te("networkTriggerNotTriggered")],
+        ["unknown", te("networkTriggerUnknown")],
+      ]),
+    },
+    {
+      name: "eligibility",
+      label: t("searchQualification"),
+      options: new Map([["included", t("includedInE")], ["excluded", t("excludedFromE")]]),
+    },
+    {
+      name: "analysisRuleVersion",
+      label: t("analysisRuleVersion"),
+      options: new Map([...versions].sort().map((version) => [version, version])),
+    },
+  ] as const;
   const activeFilters = [
+    ...evidenceFields.flatMap(({ name, label, options }) => {
+      const value = filters.data[name];
+      return value ? [{ label, value: options.get(value) ?? value }] : [];
+    }),
     { label: t("track"), value: t(sourceMode === "model_api" ? "trackApi" : "trackConsumer") },
     ...(channel ? [{
       label: t("officialChannelVersion"),
@@ -286,6 +314,7 @@ export default async function EvidenceAnswersPage({
         conditionOptions={answerList.conditionOptions}
         list={{
           filter: filters.data,
+          evidenceFields,
           clusters,
           labels: {
             keyword: t("keyword"),
@@ -380,10 +409,17 @@ export default async function EvidenceAnswersPage({
         <p className={emptyClass}>{t("noMatch")}</p>
       ) : (
         <ul className="min-w-0 space-y-3">
+          <WorkspaceFragmentFocus key={locale} prefix="answer-" />
           {visible.map((answer) => (
-            <li key={answer.observationId} id={`answer-${answer.observationId}`} className={itemClass}>
+            <li key={answer.observationId} id={`answer-${answer.observationId}`} tabIndex={-1} className={`${itemClass} scroll-mt-20 focus:ring-2 focus:ring-ring`}>
               <p className="text-sm font-medium break-words wrap-anywhere">{answer.questionText}</p>
               <dl className="mt-3 grid min-w-0 gap-2 text-xs text-muted-foreground sm:grid-cols-2 lg:grid-cols-4">
+                {evidenceFields.map(({ name, label, options }) => (
+                  <div key={name} className="min-w-0 wrap-anywhere">
+                    <dt>{label}</dt>
+                    <dd className="font-medium text-foreground">{options.get(answer[name] ?? "") ?? t("notRecorded")}</dd>
+                  </div>
+                ))}
                 <div className="min-w-0">
                   <dt className="break-words">{te("mentioned")}</dt>
                   <dd className="break-words">{te(answer.mentioned)}</dd>

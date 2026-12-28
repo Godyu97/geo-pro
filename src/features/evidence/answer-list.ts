@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { brandIdSchema } from "../brands/contracts.ts";
-import { citationSetStates, observedRegionSchema, triStateSchema, type TriState } from "./contracts.ts";
+import { citationSetStates, networkTriggers, observedRegionSchema, triStateSchema, type TriState } from "./contracts.ts";
 import { overviewScopeQuery, type OverviewUrlScope } from "./overview-contracts.ts";
 
 const keywordSchema = z.string().max(500).refine((value) => value.isWellFormed() && !value.includes("\0"));
@@ -18,6 +18,9 @@ export const frozenQuestionSchema = z.object({
   questionId: brandIdSchema,
 });
 
+export const evidenceFilterKeys = ["networkTrigger", "eligibility", "analysisRuleVersion"] as const;
+export const eligibilitySchema = z.enum(["included", "excluded"]);
+
 export const answerListFilterSchema = z.strictObject({
   q: keywordSchema.optional(),
   cluster: brandIdSchema.optional(),
@@ -27,6 +30,9 @@ export const answerListFilterSchema = z.strictObject({
   officialSiteCited: triStateSchema.optional(),
   citationSetState: z.enum(citationSetStates).optional(),
   observedRegion: observedRegionFilterSchema,
+  networkTrigger: z.enum(networkTriggers).optional(),
+  eligibility: eligibilitySchema.optional(),
+  analysisRuleVersion: z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._+-]*$/).optional(),
 });
 
 export type AnswerListFilter = z.infer<typeof answerListFilterSchema>;
@@ -43,6 +49,9 @@ export type ClusterSource = {
 };
 
 export type AnswerListMatch = {
+  networkTrigger: (typeof networkTriggers)[number];
+  eligibility: z.infer<typeof eligibilitySchema>;
+  analysisRuleVersion: string | null;
   questionText: string;
   answerText: string;
   clusterId: string | null;
@@ -68,10 +77,15 @@ function fold(value: string) {
 }
 
 export function answerListFiltersFromSearch(params: Record<string, string | string[] | undefined>) {
-  const input: Record<string, string> = {};
+  const input: Record<string, string | string[]> = {};
   for (const key of filterKeys) {
     const value = key === "cluster" ? searchValue(params, "clusterId") ?? searchValue(params, key) : searchValue(params, key);
     if (value !== undefined) input[key] = value;
+  }
+  for (const key of evidenceFilterKeys) {
+    const value = params[key];
+    if (Array.isArray(value)) input[key] = value;
+    else if (value?.trim()) input[key] = value.trim();
   }
   const { promptSetId, questionId } = params;
   const frozenQuestion = promptSetId === undefined && questionId === undefined
@@ -89,7 +103,7 @@ export function answerListFiltersFromSearch(params: Record<string, string | stri
 }
 
 export function answerListFilterActive(filter: AnswerListFilter) {
-  return Boolean(filter.q || filter.cluster || filter.frozenQuestion || filter.mentioned || filter.recommended || filter.officialSiteCited || filter.citationSetState || filter.observedRegion);
+  return evidenceFilterKeys.some((key) => filter[key]) || Boolean(filter.q || filter.cluster || filter.frozenQuestion || filter.mentioned || filter.recommended || filter.officialSiteCited || filter.citationSetState || filter.observedRegion);
 }
 
 export function matchesFrozenQuestion(item: Pick<AnswerListMatch, "frozenQuestion">, selected: NonNullable<AnswerListFilter["frozenQuestion"]>) {
@@ -99,6 +113,7 @@ export function matchesFrozenQuestion(item: Pick<AnswerListMatch, "frozenQuestio
 export function filterAnswerList<T extends AnswerListMatch>(items: readonly T[], filter: AnswerListFilter) {
   const keyword = filter.q ? fold(filter.q) : "";
   return items.filter((item) => {
+    if (evidenceFilterKeys.some((key) => filter[key] && filter[key] !== item[key])) return false;
     if (filter.frozenQuestion && !matchesFrozenQuestion(item, filter.frozenQuestion)) return false;
     if (filter.citationSetState && item.citationSetState !== filter.citationSetState) return false;
     if (keyword) {
@@ -166,6 +181,9 @@ export function answerListPath(
   params.delete("sourceMode");
   params.set("track", scope.sourceMode);
   if (scope.channel && scope.channel.includes("@")) params.set("channelId", scope.channel.split("@")[0]);
+  for (const key of evidenceFilterKeys) {
+    if (filter[key]) params.set(key, filter[key]);
+  }
   if (filter.q) params.set("q", filter.q);
   if (filter.cluster) params.set("clusterId", filter.cluster);
   if (filter.frozenQuestion) {

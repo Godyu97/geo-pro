@@ -5,6 +5,7 @@ import { BrandDao } from "../../src/features/brands/dao.ts";
 import { grantBrandMember } from "../../src/features/team-access/commands.ts";
 import { ensurePersonalGroup } from "../../src/features/team-access/platform-role.ts";
 import { answerProtocolQuality, summarizeCoverage } from "../../src/features/evidence/metrics.ts";
+import { filterAnswerList } from "../../src/features/evidence/answer-list.ts";
 import { readEvidenceOverview } from "../../src/features/evidence/overview-commands.ts";
 import {
   buildSearchConditionScope,
@@ -699,5 +700,22 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(compLegacy.searchEligibility.before.valid, 1);
     assert.equal(compLegacy.searchEligibility.before.eligible, 0);
     assert.equal(compLegacy.searchEligibility.before.ineligibleReasons.search_not_triggered, 1);
+
+    const required = await createProtocol({ searchRequired: true, searchPolicy: "auto" });
+    const requiredRun = await createRunAndObs({
+      capturedAt: "2026-11-09T10:00:00.000Z", protocol: required, items: qSpecs,
+    });
+    const requiredView = await readEvidenceOverview(db, readOnly, {
+      brandId, sourceMode: "model_api", channel: `${channelId}@1`,
+      from: "2026-11-09T00:00:00.000Z", to: "2026-11-09T23:59:59.999Z",
+    }, memoryCache(), () => "2026-11-20T00:00:00.000Z");
+    assert.equal(requiredView.searchEligibility.eligible, 1);
+    const answers = [...overview.answers, ...requiredView.answers];
+    const matches = (networkTrigger, eligibility) =>
+      filterAnswerList(answers, { networkTrigger, eligibility }).map((answer) => answer.observationId).sort();
+    assert.deepEqual(matches("unknown", "excluded"), [requiredRun.obsIds[2]]);
+    assert.deepEqual(matches("not_triggered", "included"), [autoBefore.obsIds[1], autoAfter.obsIds[1]].sort());
+    assert.deepEqual(matches("unknown", "included"), [autoBefore.obsIds[2], autoAfter.obsIds[2]].sort());
+    assert.deepEqual(matches("triggered", "included"), [autoBefore.obsIds[0], autoAfter.obsIds[0], requiredRun.obsIds[0]].sort());
   });
 }

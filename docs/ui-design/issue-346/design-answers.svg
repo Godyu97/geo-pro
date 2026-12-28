@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1110" height="640" font-family="sans-serif" font-size="15" fill="#20223c">
+<rect x="0" y="0" width="1110" height="640" rx="10" fill="#f4f5ff" stroke="#d9dcee"/>
+<text x="24" y="42" font-size="21" fill="#20223c">回答证据   /   列表筛选</text>
+<rect x="24" y="64" width="680" height="162" rx="10" fill="#fff" stroke="#d9dcee"/>
+<text x="44" y="105" font-size="14" fill="#525872">实际搜索触发</text>
+<rect x="44" y="115" width="200" height="40" rx="10" fill="#fafaff" stroke="#d9dcee"/>
+<text x="56" y="141" font-size="15" fill="#20223c">不限</text>
+<text x="218" y="139" font-size="15" fill="#20223c">⌄</text>
+<text x="260" y="105" font-size="14" fill="#525872">搜索资格</text>
+<rect x="260" y="115" width="200" height="40" rx="10" fill="#fafaff" stroke="#d9dcee"/>
+<text x="272" y="141" font-size="15" fill="#20223c">不限</text>
+<text x="434" y="139" font-size="15" fill="#20223c">⌄</text>
+<text x="476" y="105" font-size="14" fill="#525872">分析规则版本</text>
+<rect x="476" y="115" width="200" height="40" rx="10" fill="#fafaff" stroke="#d9dcee"/>
+<text x="488" y="141" font-size="15" fill="#20223c">不限</text>
+<text x="650" y="139" font-size="15" fill="#20223c">⌄</text>
+<rect x="44" y="170" width="108" height="40" rx="10" fill="#4f46c5" stroke="#d9dcee"/>
+<text x="68" y="196" font-size="15" fill="white">应用筛选</text>
+<text x="174" y="196" font-size="15" fill="#4f46c5">清除列表筛选</text>
+<rect x="24" y="254" width="680" height="192" rx="10" fill="#fff" stroke="#d9dcee"/>
+<text x="44" y="288" font-size="17" fill="#20223c">〈问题原文〉</text>
+<text x="44" y="322" font-size="15" fill="#20223c">实际搜索触发    未知      ·      排除在 E 外</text>
+<text x="44" y="353" font-size="15" fill="#20223c">分析规则版本    〈保存版本〉</text>
+<rect x="44" y="382" width="108" height="40" rx="10" fill="#4f46c5" stroke="#d9dcee"/>
+<text x="68" y="408" font-size="15" fill="white">查看证据</text>
+<text x="174" y="408" font-size="15" fill="#20223c">详情核对搜索依据 → 返回回答列表 → 定位本卡</text>
+<text x="44" y="486" font-size="15" fill="#20223c">只读成员可核对状态，隐藏原文入口。列表筛选不改变概览。</text>
+<rect x="24" y="506" width="680" height="46" rx="10" fill="#fff" stroke="#d9dcee"/>
+<text x="44" y="535" font-size="15" fill="#20223c">没有符合条件的回答</text>
+<text x="578" y="535" font-size="15" fill="#4f46c5">清除列表筛选</text>
+<rect x="24" y="562" width="680" height="46" rx="10" fill="#fff" stroke="#d9dcee"/>
+<text x="44" y="591" font-size="15" fill="#20223c">列表筛选无效，请清除后重试</text>
+<text x="578" y="591" font-size="15" fill="#4f46c5">清除列表筛选</text>
+<text x="728" y="42" font-size="21" fill="#20223c">375 px · 键盘焦点</text>
+<rect x="728" y="64" width="358" height="326" rx="10" fill="#fff" stroke="#d9dcee"/>
+<text x="748" y="105" font-size="14" fill="#525872">实际搜索触发</text>
+<rect x="748" y="115" width="318" height="40" rx="10" fill="#fafaff" stroke="#4f46c5"/>
+<text x="760" y="141" font-size="15" fill="#20223c">未知</text>
+<text x="1040" y="139" font-size="15" fill="#20223c">⌄</text>
+<text x="748" y="185" font-size="14" fill="#525872">搜索资格</text>
+<rect x="748" y="195" width="318" height="40" rx="10" fill="#fafaff" stroke="#d9dcee"/>
+<text x="760" y="221" font-size="15" fill="#20223c">排除在 E 外</text>
+<text x="1040" y="219" font-size="15" fill="#20223c">⌄</text>
+<text x="748" y="265" font-size="14" fill="#525872">分析规则版本</text>
+<rect x="748" y="275" width="318" height="40" rx="10" fill="#fafaff" stroke="#d9dcee"/>
+<text x="760" y="301" font-size="15" fill="#20223c">不限</text>
+<text x="1040" y="299" font-size="15" fill="#20223c">⌄</text>
+<rect x="748" y="328" width="108" height="40" rx="10" fill="#4f46c5" stroke="#d9dcee"/>
+<text x="772" y="354" font-size="15" fill="white">应用筛选</text>
+<text x="878" y="354" font-size="15" fill="#4f46c5">清除列表筛选</text>
+<rect x="728" y="414" width="358" height="192" rx="10" fill="#fff" stroke="#d9dcee"/>
+<text x="748" y="448" font-size="17" fill="#20223c">〈问题原文〉</text>
+<text x="748" y="482" font-size="15" fill="#20223c">实际搜索触发    未知      ·      排除在 E 外</text>
+<text x="748" y="513" font-size="15" fill="#20223c">分析规则版本    〈保存版本〉</text>
+<rect x="748" y="542" width="108" height="40" rx="10" fill="#4f46c5" stroke="#d9dcee"/>
+<text x="772" y="568" font-size="15" fill="white">查看证据</text>
+</svg>
