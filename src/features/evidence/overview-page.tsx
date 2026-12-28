@@ -1,4 +1,7 @@
 import type { ReactNode } from "react";
+import { notFound } from "next/navigation";
+import { EvidenceDao } from "./dao";
+import { OverviewTrendPanel } from "./overview-trend-panel";
 import Link from "next/link";
 import { requireSession } from "@/lib/auth/session";
 import { getConnection } from "@/lib/db/connection";
@@ -205,6 +208,7 @@ export default async function EvidenceOverviewPage({
     </Button>
   );
 
+  if (!brandId && requested) notFound();
   if (!brandId) {
     return (
       <EvidenceCanvas
@@ -253,6 +257,7 @@ export default async function EvidenceOverviewPage({
 
   const trackLabel = t(parsed.data.sourceMode === "model_api" ? "trackApi" : "trackConsumer");
   const answersHref = answerListPath("/dashboard/monitoring/answers", parsed.data, {});
+  const publications = await new EvidenceDao(connection).overviewPublications(scope.ownerId, brandId);
   const baseChannelScope = overview.channelOptions.length === 1 && !parsed.data.channel
     ? { ...parsed.data, channel: overview.channelOptions[0].value }
     : parsed.data;
@@ -426,6 +431,8 @@ export default async function EvidenceOverviewPage({
           {t("smallSample")}
         </p>
       ) : null}
+
+      <OverviewTrendPanel overview={overview} scope={parsed.data} params={params} locale={locale} publications={publications} t={t} />
 
       {selectionBlocked ? null : !showMetrics ? (
         <section className="min-w-0 rounded-2xl border border-dashed bg-card px-4 py-8 text-center sm:px-6 sm:py-10">

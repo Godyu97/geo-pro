@@ -145,3 +145,9 @@ export function overviewScopeForReturn(
 export function overviewScopePath(pathname: string, scope: OverviewUrlScope) {
   return `${pathname}?${overviewScopeQuery(scope)}`;
 }
+
+export const trendViewSchema = z.object({
+  interval: z.enum(["day", "week"]).catch("week"),
+  view: z.enum(["chart", "table"]).catch("chart"),
+  end: z.iso.date().optional().catch(undefined),
+});

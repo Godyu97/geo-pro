@@ -300,6 +300,7 @@ for (const kind of ["sqlite", "postgresql"]) {
           newSession: "true",
           productMode: "true",
           networkTrigger: "unknown",
+          consumerSearchEvidence: null,
           entityVersion: 1,
           citationSetState: "missing",
           evidenceState: "complete",
@@ -532,6 +533,17 @@ for (const kind of ["sqlite", "postgresql"]) {
         item.name,
       );
     }
+
+    // Revisions cannot turn search candidates or incomplete consumer citations into trend hits.
+    const scope = { brandId, sourceMode: "consumer_ui" };
+    const overview = await readEvidenceOverview(db, readOnly.id, scope, cache, () => time);
+    for (const series of [overview.trend.day, overview.trend.week]) {
+      assert.equal(series.length, 1);
+      assert.deepEqual(series[0].officialSiteCited, { value: 0, covered: 1, judged: 1 });
+      assert.equal(JSON.stringify(series).includes(answerBody), false);
+    }
+    const official = await readEvidenceOverview(db, owner.id, { ...scope, sourceMode: "model_api" }, cache, () => time);
+    assert.deepEqual(official.trend.week, []);
 
     const [snapshotRow] = await queryWithParameters(
       db,

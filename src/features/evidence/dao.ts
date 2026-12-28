@@ -158,6 +158,7 @@ const overviewContextSchema = z.object({
   latestPromptSetId: sqlText,
   protocolPins: sqlCount,
   protocolPinAt: sqlText,
+  trendTimezone: sqlText,
   monitoringSlots: sqlCount,
   monitoringSlotStamp: sqlCount,
   dueRuns: sqlCount,
@@ -391,6 +392,12 @@ export function answerListContextQuery(ownerId: string, brandId: string, observa
     values: [ownerId, brandId, ...observationIds] as QueryValue[],
   };
 }
+
+export const overviewPublicationsSql = `SELECT DISTINCT effective_at AS "effectiveAt", status
+       FROM content_publication
+       WHERE owner_id = ? AND brand_id = ? AND superseded_by IS NULL
+         AND effective_at IS NOT NULL AND status IN ('verified_public', 'verified_manual')
+       ORDER BY "effectiveAt", status`;
 
 export function overviewPlanLinkQuery(ownerId: string, brandId: string) {
   return {
@@ -906,6 +913,17 @@ export class EvidenceDao {
     await this.query(`DELETE FROM answer_observation WHERE brand_id = ?`, [brandId]);
   }
 
+  async overviewPublications(ownerId: string, brandId: string) {
+    const rows = await this.query(
+      overviewPublicationsSql,
+      [ownerId, brandId],
+    );
+    return z.array(z.object({
+      effectiveAt: z.iso.datetime(),
+      status: z.enum(["verified_public", "verified_manual"]),
+    })).parse(rows);
+  }
+
   async overviewReadContext(ownerId: string, brandId: string) {
     const [row] = await this.query(
       `SELECT v.name AS "name", v.content AS "content",
@@ -935,6 +953,14 @@ export class EvidenceDao {
                  ORDER BY p.created_at DESC, p.id DESC LIMIT 1) AS "latestPromptSetId",
               (SELECT COUNT(*) FROM run_protocol_pin pin WHERE pin.brand_id = b.id AND pin.owner_id = b.owner_id) AS "protocolPins",
               (SELECT COALESCE(MAX(pin.created_at), '') FROM run_protocol_pin pin WHERE pin.brand_id = b.id AND pin.owner_id = b.owner_id) AS "protocolPinAt",
+              COALESCE(
+                (SELECT sp.timezone FROM sampling_protocol sp
+                 WHERE sp.brand_id = b.id AND sp.owner_id = b.owner_id AND sp.status = 'frozen'
+                 ORDER BY sp.created_at DESC, sp.id DESC LIMIT 1),
+                (SELECT rt.timezone FROM report_retest rt
+                 WHERE rt.brand_id = b.id AND rt.owner_id = b.owner_id
+                 ORDER BY rt.updated_at DESC, rt.id DESC LIMIT 1), ''
+              ) AS "trendTimezone",
               (SELECT COUNT(*) FROM monitoring_slot ms WHERE ms.brand_id = b.id) AS "monitoringSlots",
               (SELECT COALESCE(SUM(CASE ms.status
                  WHEN 'queued' THEN 1 WHEN 'running' THEN 2 WHEN 'paused' THEN 4 WHEN 'succeeded' THEN 8
@@ -978,12 +1004,14 @@ export class EvidenceDao {
       parsed.latestPromptSetId,
       parsed.protocolPins,
       parsed.protocolPinAt,
+      parsed.trendTimezone,
       parsed.monitoringSlots,
       parsed.monitoringSlotStamp,
       parsed.dueRuns,
     ].join("|");
     return {
       name: parsed.name ?? brandId,
+      trendTimezone: parsed.trendTimezone,
       hasOfficialWebsite,
       entityVersion: parsed.entityVersion,
       revision: parsed.revision,

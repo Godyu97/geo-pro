@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { scopedWorkspaceBrandUnavailable } from "../../src/features/team-access/brand-scope.ts";
+import { aggregateTrend, segmentKey } from "../../src/features/evidence/overview-trend.ts";
 import { BrandDao } from "../../src/features/brands/dao.ts";
 import { serializeOfficialReceipt } from "../../src/lib/ai/official-sampling.ts";
 import { reviseAnalysis, submitManualEvidence } from "../../src/features/evidence/commands.ts";
@@ -10,6 +12,7 @@ import {
   citationOwnershipQuery,
   EvidenceDao,
   overviewPlanLinkQuery,
+  overviewPublicationsSql,
   scopedObservationQuery,
 } from "../../src/features/evidence/dao.ts";
 import { analysisRuleVersion, fingerprintAnswer } from "../../src/features/evidence/rules.ts";
@@ -828,7 +831,7 @@ for (const kind of ["sqlite", "postgresql"]) {
         requested_network_mode, currency, upper_minor, estimate_high_minor, customer_payable_minor,
         status, sampling_complete, created_at
       ) VALUES (?, ?, ?, ?, ?, 'model_api', ?, 1, 1, 1, 1, 1, 1, 'CN', 'zh-CN', ?, 'CNY', 10, 10, 0, 'queued', 0, ?)`,
-      [runId, brand, owner, randomUUID(), "d".repeat(64), randomUUID(), partial.requestedNetworkMode, day]);
+      [runId, brand, owner, randomUUID(), "d".repeat(64), partial.setId ?? randomUUID(), partial.requestedNetworkMode, day]);
       await queryWithParameters(db, `INSERT INTO monitoring_slot (
         id, run_id, brand_id, question_id, natural_question, channel_id, channel_version, repeat_index,
         reservation_id, status, created_at, adopted_attempt_id, late
@@ -1030,7 +1033,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       await queryWithParameters(db, `INSERT INTO sampling_slot (
         id, plan_id, brand_id, owner_id, channel_id, at, status, manual, cost_minor
       ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1)`,
-      [id, planId, brand, owner, channelId, capturedAt, extras.failed ? "failed" : "completed"]);
+      [id, planId, brand, owner, channelId, extras.capturedAt ?? capturedAt, extras.failed ? "failed" : "completed"]);
       return linkedAnswer(id, {
         version, questionId, recommended, requestedNetworkMode: "on", capturedAt,
         questionText: questionId === q1 ? "版本题一" : "版本题二",
@@ -1087,6 +1090,14 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(first.metrics.officialSiteCited.pooled.denominator, 0);
     assert.equal(first.metrics.officialSiteCited.status, "na");
     assert.equal(first.metrics.officialSiteCited.reason, "no-complete-citations");
+    for (const interval of ["day", "week"]) {
+      const points = first.trend[interval];
+      assert.equal(points.reduce((total, p) => total + p.planned, 0), 7);
+      assert.equal(points.reduce((total, p) => total + p.eligible, 0), 5);
+      assert.ok(points.every(p => p.channel === v1 && p.officialSiteCited.value === null));
+      assert.equal(second.trend[interval][0].recommended.value, 0);
+      assert.deepEqual(new Set(noVersion.trend[interval].map(p => p.channel)), new Set([v1, v2, "unknown"]));
+    }
     assert.equal(first.coverage.planned, 7);
     assert.equal(first.coverage.valid, 6);
     assert.equal(first.coverage.eligible, 5);
@@ -1105,7 +1116,11 @@ for (const kind of ["sqlite", "postgresql"]) {
     assert.equal(historical.coverage.planned, 0);
     const consumerView = await readEvidenceOverview(db, owner, { ...window, sourceMode: "consumer_ui" }, cache);
     assert.deepEqual(ids(consumerView), new Set([consumer]));
-    assert.deepEqual(await scopedView(v1, cache, await account(db)), { error: "NOT_FOUND" });
+    const outside = await account(db);
+    assert.deepEqual(await scopedView(v1, cache, outside), { error: "NOT_FOUND" });
+    const overviewPath = `/dashboard/monitoring/overview?brandId=${brand}`;
+    assert.equal(await scopedWorkspaceBrandUnavailable(db, outside, overviewPath), true);
+    assert.equal(await scopedWorkspaceBrandUnavailable(db, owner, overviewPath), false);
     const href = first.nextActions.find((action) => action.kind === "view_answers").href;
     assert.equal(new URL(href, "http://localhost").searchParams.get("channel"), v1);
 
@@ -1154,6 +1169,7 @@ for (const kind of ["sqlite", "postgresql"]) {
       assert.equal(await readOverviewCache(reader, channelKey, { ...expected, channelId }), null);
       const after = await scopedView(v1, reader);
       assert.notEqual(after.metrics.recommended.equalWeight, before.metrics.recommended.equalWeight);
+      assert.notDeepEqual(after.trend.week, before.trend.week);
       assert.equal((await scopedView(v2, reader)).metrics.recommended.equalWeight, 0);
       console.log(`${kind} ${driver} channel cache: independent hits, invalidated by revision`);
     }
@@ -1171,5 +1187,61 @@ for (const kind of ["sqlite", "postgresql"]) {
     const channelPlan = await queryWithParameters(db, `${explainPrefix}${channelQuery.sql}`, channelQuery.values);
     assert.match(JSON.stringify(channelPlan), /monitoring_slot|INDEX.*s/);
     console.log(`${kind} official channel scope P=7 V=6 E=5 Jm=5 Jr=5 Jc=0; EXPLAIN ${JSON.stringify(versionPlan)}`);
+
+    // Three calendar weeks, one set reference. The second week starts at local midnight.
+    const setId = randomUUID();
+    const times = ["2026-10-04T16:00:00.000Z", "2026-10-11T16:00:00.000Z", "2026-10-19T00:00:00.000Z"];
+    for (const [index, at] of times.entries()) {
+      const version = index === 2 ? 2 : 1;
+      const options = { setId, capturedAt: at, citationSetState: "complete" };
+      await versioned(version, q1, "true", options);
+      await versioned(version, q1, "false", options);
+      await versioned(version, q2, "true", { ...options, capturedAt: new Date(Date.parse(at) + 86400000).toISOString() });
+    }
+    const range = { ...window, from: times[0], to: "2026-10-25T15:59:59.999Z" };
+    const result = await readEvidenceOverview(db, owner, range, cache, () => now);
+    assert.deepEqual(result.trend.week.map(p => [p.date, p.channel]), [
+      ["2026-10-05", v1], ["2026-10-12", v1], ["2026-10-19", v2],
+    ]);
+    assert.equal(result.trend.day.length, 6);
+    for (const point of result.trend.week) {
+      const single = await readEvidenceOverview(db, owner, {
+        ...range, channel: point.channel, condition: point.condition.value, from: point.first, to: point.last,
+      }, cache, () => now);
+      assert.deepEqual([point.planned, point.eligible, point.samples, point.small], [3, 3, 3, true]);
+      assert.equal(point.recommended.value, 0.75);
+      for (const key of ["mentioned", "recommended", "officialSiteCited"]) {
+        const judged = single.metrics[key].perQuestion.filter(q => q.denominator);
+        assert.equal(point[key].covered, judged.length);
+        assert.equal(point[key].value, judged.reduce((sum, q) => sum + q.numerator / q.denominator, 0) / judged.length);
+      }
+    }
+    // Hold the same persisted answers constant while simulating a missing channel registry entry.
+    const kinds = t.mock.method(EvidenceDao.prototype, "channelKinds", async () => new Map());
+    try {
+      const unregistered = await readEvidenceOverview(db, owner, range, memoryCache(), () => now);
+      assert.deepEqual(unregistered.trend.week, result.trend.week.map(p => ({ ...p, planned: null, eligible: null })));
+      const separate = await readEvidenceOverview(db, owner, { ...range, sourceMode: "consumer_ui" }, memoryCache(), () => now);
+      assert.deepEqual(separate.trend.day, []);
+    } finally {
+      kinds.mock.restore();
+    }
+    assert.deepEqual(await evidence.overviewPublications(owner, brand), []);
+    const publicationPlan = await queryWithParameters(db, explainPrefix + overviewPublicationsSql, [owner, brand]);
+    assert.match(JSON.stringify(publicationPlan), /content_publication/);
   });
 }
+
+test("trend segments preserve same-day changes, gaps, and track boundaries", () => {
+  const base = { channel: "api@1", setId: "set", version: 1, entity: 1, condition: { value: "auto" } };
+  const variants = [base, { ...base, entity: 2 }, { ...base, version: 2 }, { ...base, condition: { value: "forced" } }, base];
+  const events = variants.map((options, i) => ({
+    ...options, sample: sample({ capturedAt: `2026-10-01T0${i}:00:00.000Z` }), answer: answer({}),
+  }));
+  events.push({ ...base, sample: sample({ sourceMode: "consumer_ui", mentioned: "false" }), answer: answer({}) });
+  events.push({ ...base, sample: sample({ capturedAt: "2026-10-03T00:00:00.000Z", mentioned: "unknown" }), answer: answer({}) });
+  const series = aggregateTrend(events, "Asia/Shanghai", { sourceMode: "model_api" }, "2026-12-01T00:00:00.000Z", true, () => null);
+  assert.deepEqual(series.day.slice(0, 5).map(segmentKey), variants.map(segmentKey));
+  assert.deepEqual(series.day.map(p => p.mentioned.value), [1, 1, 1, 1, 1, null]);
+  assert.equal(series.day.some(p => p.date === "2026-10-02"), false);
+});

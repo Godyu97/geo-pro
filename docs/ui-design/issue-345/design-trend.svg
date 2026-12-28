@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="570" viewBox="0 0 1120 570">
+<rect width="1120" height="570" fill="#f3f5ff"/>
+<g fill="white" stroke="#dbe0ee"><rect x="24" y="28" width="700" height="510" rx="18"/><rect x="748" y="28" width="348" height="356" rx="18"/><rect x="748" y="406" width="348" height="132" rx="18"/></g>
+<g font-family="sans-serif" font-size="15" fill="#263151">
+<text x="52" y="74" font-size="21" font-weight="bold">题等权趋势</text>
+<rect x="438" y="46" width="64" height="38" rx="9" fill="#4f46c5"/>
+<text x="455" y="71" fill="white">按周</text><text x="524" y="71">按日</text>
+<rect x="580" y="43" width="114" height="44" rx="10" fill="none" stroke="#4f46c5" stroke-width="3"/><text x="607" y="71">数据表</text>
+<text x="52" y="114">官方 API · 品牌时区 · 周一开始　　缺数与条件变化处断线</text>
+<text x="52" y="156" fill="#4f46c5">● 提及率</text><text x="202" y="156" fill="#087965">■ 推荐率</text><text x="362" y="156" fill="#a54813">▲ 官网引用率</text>
+<path d="M52 188H692M52 250H692M52 312H692" stroke="#e2e6f1"/>
+<path d="M520 177V322" stroke="#73829e" stroke-dasharray="5 4"/>
+<g fill="none" stroke-width="3"><path d="M116 232L280 210M596 230h10" stroke="#4f46c5"/><path d="M116 258L280 275M596 262h10" stroke="#087965"/><path d="M116 294L280 288M596 302h10" stroke="#a54813"/></g>
+<text x="403" y="252">N/A</text><text x="542" y="198">通道版本变更</text>
+<g text-anchor="middle"><text x="116" y="344">起始周</text><text x="280" y="344">生效日 · 公开核验</text><text x="420" y="344">缺样周</text><text x="606" y="344">新版本周</text>
+<text x="116" y="380">P / E · 样本数</text><text x="280" y="380">P / E · 样本数</text><text x="420" y="380">P / E · 样本数</text><text x="606" y="380">P / E · 样本数</text>
+<text x="116" y="410">覆盖题 / 固定题</text><text x="280" y="410">覆盖题 / 固定题</text><text x="420" y="410">N/A</text><text x="606" y="410">小样本</text></g>
+<text x="52" y="467" fill="#4f46c5">按日期查看同范围逐题明细 →</text><text x="52" y="506">示意线仅展示分段规则。发布标记只说明时间，不推断效果。</text>
+<text x="770" y="72" font-size="19" font-weight="bold">题等权趋势</text><text x="770" y="109">按周　 按日　　 <tspan fill="#4f46c5">返回图表</tspan></text>
+<text x="770" y="150">日期 / 条件　　 P / E　　 提及率 →</text>
+<path d="M770 168H1076M770 245H1076" stroke="#dae0ef"/>
+<text x="770" y="198" fill="#4f46c5">生效日　　　　计划 / 合格　 比率</text><text x="770" y="227">人工核验　　　　　　　 覆盖 / 固定</text>
+<text x="770" y="278">条件变化　　　小样本　　 N/A</text>
+<text x="770" y="351">窄屏表内横滚 · Tab 聚焦，回车切换</text>
+<text x="770" y="450">当前范围没有样本 · N/A</text><text x="770" y="480" fill="#4f46c5">调整范围</text><text x="770" y="512">读取失败　　 <tspan fill="#4f46c5">重新载入</tspan></text>
+</g></svg>

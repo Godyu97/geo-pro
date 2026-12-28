@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
+import { trendSchema } from "./overview-trend.ts";
 import { z } from "zod";
 import type { CacheStore } from "../../lib/cache/store.ts";
 import { brandIdSchema } from "../brands/contracts.ts";
@@ -17,7 +18,7 @@ import {
   type OverviewScope,
 } from "./overview-contracts.ts";
 
-export const overviewRuleVersion = "s-m0-07-v12";
+export const overviewRuleVersion = "s-m0-07-v14";
 export const overviewCacheTtlSeconds = 60;
 const chunkChars = 3500;
 const indexLimit = 30;
@@ -111,6 +112,7 @@ export const fixedQuestionCoverageSchema = z.object({
 });
 
 export const overviewPayloadSchema = z.object({
+  trend: trendSchema,
   scope: z.object({
     brandId: z.string(),
     brandName: z.string(),

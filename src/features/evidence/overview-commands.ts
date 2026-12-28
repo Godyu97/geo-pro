@@ -11,6 +11,9 @@ import { SamplingPlanDao, type SamplingPlanRecord, type SamplingSlotRecord } fro
 import { clusterForAnswer, type AnswerCluster } from "./answer-list.ts";
 import { readAnswerClusterSources } from "./answer-list-context.ts";
 import type { EvidenceError } from "./contracts.ts";
+import { aggregateTrend, type TrendEvent } from "./overview-trend.ts";
+import { defaultLoopTimezone } from "./operating-loop.ts";
+import { isTimeZone } from "../sampling-plans/due-window.ts";
 import { EvidenceDao } from "./dao.ts";
 import {
   aggregateOverviewMetrics,
@@ -177,6 +180,7 @@ async function readOverviewForOwner(
   if (!context) return denied("NOT_FOUND");
 
   const brandName = context.name;
+  const timezone = isTimeZone(context.trendTimezone) ? context.trendTimezone : defaultLoopTimezone;
   const hasOfficialWebsite = scope.hasOfficialWebsite ?? context.hasOfficialWebsite;
   const identity = overviewCacheIdentity({
     ownerId,
@@ -352,17 +356,16 @@ async function readOverviewForOwner(
     : null;
   const selectionBlocked = channelSelectionRequired || conditionSelectionRequired || conditionNotFound;
 
-  const rows = selectionBlocked
-    ? []
-    : (scope.sourceMode === "model_api" && scope.condition
-      ? scopedRows.filter((row) => row.naturalQuestion !== 0 && rowCondition(row).value === scope.condition)
-      : scopedRows);
+  const trendRows = scope.sourceMode === "model_api" && scope.condition
+    ? scopedRows.filter((row) => row.naturalQuestion !== 0 && rowCondition(row).value === scope.condition)
+    : scopedRows;
+  const rows = selectionBlocked ? [] : trendRows;
   const activeDueSlots = selectionBlocked
     ? []
     : (scope.sourceMode === "model_api" && scope.condition
       ? dueInWindowSlots.filter((slot) => slot.naturalQuestion !== 0 && slotCondition(slot).value === scope.condition)
       : dueInWindowSlots);
-  const slotIds = rows.flatMap((row) => row.questionId && row.observation.slotId ? [row.observation.slotId] : []);
+  const slotIds = trendRows.flatMap((row) => row.questionId && row.observation.slotId ? [row.observation.slotId] : []);
   const observationIds = rows.map((row) => row.observation.id);
   const [refs, ownership] = await Promise.all([
     slotIds.length ? dao.adoptedPromptRefs(ownerId, scope.brandId, slotIds) : new Map(),
@@ -372,7 +375,8 @@ async function readOverviewForOwner(
   const coverageSlots: CoveragePlanSlot[] = [];
   const inScopeDuePlanSlots: Array<{ slot: SamplingSlotRecord; relatedLinks: PlanLink[] }> = [];
   const watchedChannels: string[] = [];
-  for (const slot of selectionBlocked ? [] : scopedPlanSlots) {
+  const trendPlans: { slot: CoveragePlanSlot; link?: PlanLink; setId: string | null }[] = [];
+  for (const slot of scopedPlanSlots) {
     const kind = channelKinds.get(slot.channelId);
     if (kind !== "model_api" && kind !== "consumer_ui") continue;
     const allLinks = linksBySlot.get(slot.id) ?? [];
@@ -389,7 +393,7 @@ async function readOverviewForOwner(
     const related = scope.channel
       ? allLinks.filter((link) => link.channelId === slot.channelId && linkInScope(link, scope))
       : allLinks;
-    if (kind === scope.sourceMode) watchedChannels.push(slot.channelId);
+    if (!selectionBlocked && kind === scope.sourceMode) watchedChannels.push(slot.channelId);
     const coverageSlot: CoveragePlanSlot = {
       id: slot.id,
       at: slot.at,
@@ -398,14 +402,18 @@ async function readOverviewForOwner(
       regions: related.flatMap((item) => item.region ? [item.region] : []),
       networks: related.flatMap((item) => item.requestedNetworkMode ? [item.requestedNetworkMode] : []),
     };
-    coverageSlots.push(coverageSlot);
+    if (!selectionBlocked) coverageSlots.push(coverageSlot);
     if (
       coverageSlot.sourceMode === scope.sourceMode
       && (!scope.region || coverageSlot.regions.includes(scope.region))
       && (!scope.requestedNetworkMode || coverageSlot.networks.includes(scope.requestedNetworkMode))
       && inTimeWindow(coverageSlot.at, scope, capturedNow)
     ) {
-      inScopeDuePlanSlots.push({ slot, relatedLinks: related });
+      const link = related.find(item => item.channelId === slot.channelId && linkInScope(item, scope)
+        && (!scope.condition || linkCondition(item).value === scope.condition));
+      trendPlans.push({ slot: coverageSlot, link, setId: link?.runPromptSetId ?? link?.sheetPromptSetId
+        ?? latestPlan.get(slot.planId)?.promptSetId ?? null });
+      if (!selectionBlocked) inScopeDuePlanSlots.push({ slot, relatedLinks: related });
     }
   }
   for (const row of rows) {
@@ -426,10 +434,11 @@ async function readOverviewForOwner(
     return ids;
   });
   const sources = await readAnswerClusterSources(db, scope.brandId, [
-    ...rows.map((row) => row.promptSetId),
+    ...trendRows.map((row) => row.promptSetId),
     ...Array.from(refs.values(), (ref) => ref.promptSetId),
     ...activeDueSlots.map((slot) => slot.promptSetId),
     ...planPromptSetIds,
+    ...trendPlans.map(plan => plan.setId),
   ]);
   const typeByQuestionId = new Map<string, QuestionType>();
   const samples: OverviewSample[] = [];
@@ -440,7 +449,9 @@ async function readOverviewForOwner(
   const allObservationsByQuestion = new Set<string>();
   const ingestedSlotIds = new Set<string>();
 
-  for (const row of rows) {
+  const trendEvents: TrendEvent[] = [];
+  const byPlan = new Map<string, TrendEvent>();
+  for (const row of trendRows) {
     if (row.observation.slotId) ingestedSlotIds.add(row.observation.slotId);
     if (row.naturalQuestion === 0) continue;
     let type: QuestionType = "unknown";
@@ -477,7 +488,7 @@ async function readOverviewForOwner(
       row.observation.citationSetState,
       ownership.get(row.observation.id) ?? [],
     );
-    captured.push({ capturedAt: row.observation.capturedAt, evidenceState: row.observation.evidenceState });
+    if (!selectionBlocked) captured.push({ capturedAt: row.observation.capturedAt, evidenceState: row.observation.evidenceState });
     const coverageAnswer: CoverageAnswer = {
       planSlotId: link?.planSlotId ?? null,
       evidenceState: row.observation.evidenceState,
@@ -500,7 +511,7 @@ async function readOverviewForOwner(
         officialReceipt: row.officialReceipt,
       } : {}),
     };
-    coverageAnswers.push(coverageAnswer);
+    if (!selectionBlocked) coverageAnswers.push(coverageAnswer);
     const conflictReasons = new Set<OverviewIneligibleReason>([
       "off_triggered_conflict",
       "search_evidence_conflict",
@@ -524,7 +535,7 @@ async function readOverviewForOwner(
       else if (!isCompleteOrContested) tracker.hasDraftOrIncomplete = true;
       nonEligiblePrimaryByQuestion.set(questionKey, tracker);
     }
-    samples.push({
+    const sample: OverviewSample = {
       observationId: row.observation.id,
       questionKey,
       questionText: row.observation.questionText,
@@ -541,6 +552,26 @@ async function readOverviewForOwner(
       officialSiteCited: row.officialSiteCited ?? "unknown",
       ownedPageCited,
       hasOfficialWebsite,
+    };
+    if (!selectionBlocked) samples.push(sample);
+    const event = {
+      sample, answer: coverageAnswer,
+      channel: scope.sourceMode === "model_api" ? officialChannelKey(row.channelId, row.channelVersion) : null,
+      condition: scope.sourceMode === "model_api" ? rowCondition(row) : null,
+      setId: row.promptSetId, version: row.promptSetVersion, entity: row.observation.entityVersion,
+    };
+    trendEvents.push(event);
+    if (link) byPlan.set(link.planSlotId, event);
+  }
+
+  for (const { slot, link, setId } of trendPlans) {
+    const matched = byPlan.get(slot.id);
+    const set = setId ? sources.linked.get(setId) : undefined;
+    trendEvents.push({
+      slot, setId: matched?.setId ?? setId, version: matched?.version ?? link?.runPromptSetVersion ?? link?.sheetPromptSetVersion ?? set?.version ?? null,
+      channel: matched?.channel ?? (link?.channelVersion ? officialChannelKey(link.channelId, link.channelVersion) : null),
+      condition: matched?.condition ?? (link?.runId ? linkCondition(link) : null),
+      entity: matched?.entity ?? null,
     });
   }
 
@@ -896,7 +927,30 @@ async function readOverviewForOwner(
   }
 
   const searchEligibility = summarizeOverviewSearchEligibility(coverageAnswers);
+  // Multi-condition overviews have no combined roster. Restore the same natural
+  // questions a single-condition read would include, even without a primary flag.
+  const naturalByScope = new Map<string, Set<string>>();
+  for (const slot of dueInWindowSlots) {
+    if (slot.naturalQuestion !== 1) continue;
+    const key = JSON.stringify([slot.promptSetId, officialChannelKey(slot.channelId, slot.channelVersion), slotCondition(slot).value]);
+    const ids = naturalByScope.get(key) ?? new Set<string>();
+    ids.add(slot.questionId);
+    naturalByScope.set(key, ids);
+  }
+  const trend = aggregateTrend(trendEvents, timezone, scope, capturedNow, hasOfficialWebsite, ({ setId, version, channel, condition }, observations) => {
+    if (!setId) return null;
+    if (setId === fixedQuestionCoverage.promptSetId && version === fixedQuestionCoverage.promptSetVersion) return fixedRoster;
+    const set = sources.linked.get(setId);
+    if (!set || set.version !== version) return null;
+    const natural = naturalByScope.get(JSON.stringify([setId, channel, condition?.value]));
+    const observed = new Set(observations.filter(s => s.questionType !== "unknown" && primaryTypes.has(s.questionType)).map(s => s.questionKey));
+    if ([...observed].some(id => !set.questions.some(q => q.id === id))) return null;
+    return set.questions.filter(q => q.status === "confirmed" && primaryTypes.has(q.type)
+      && (q.primary || natural?.has(q.id) || observed.has(q.id)))
+      .map(q => ({ questionKey: q.id, questionText: q.text }));
+  });
   const payload = overviewPayloadSchema.parse({
+    trend,
     scope: {
       brandId: scope.brandId,
       brandName,
